@@ -1193,7 +1193,7 @@ def download_and_prepare_audio(
                 )
             else:
                 clean_err = (
-                    f"YouTube отклонил сессию с IP GitHub Actions, несмотря на cookies ({insp['total_rows']} строк)."
+                    f"YouTube отклонил сессию с IP VPS, несмотря на cookies ({insp['total_rows']} строк)."
                 )
         elif ("bbc" in lower_last or used_platform == "bbc") and (
             "geolocation" in lower_last
@@ -1210,7 +1210,7 @@ def download_and_prepare_audio(
             or "country" in lower_last
         ):
             clean_err = (
-                "Mixcloud ограничил доступ с IP GitHub Actions (HTTP 403/Geo-restricted). "
+                "Mixcloud ограничил доступ с IP VPS (HTTP 403/Geo-restricted). "
                 "Загрузите mixcloud_cookies в Настройках или настройте TRACKLISTS_PROXY_URL."
             )
         elif "Premieres in" in last_err:

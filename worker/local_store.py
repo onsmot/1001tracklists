@@ -24,19 +24,8 @@ from .models import (
 )
 
 
-def utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-
-
-def _normalize_chat_key(chat_id: str | int) -> str:
-    s = str(chat_id or "").strip()
-    if s.startswith("-100"):
-        return s[4:]
-    if s.startswith("-"):
-        return s[1:]
-    if s.startswith("@"):
-        return s[1:]
-    return s
+from .utils import normalize_chat_key as _normalize_chat_key
+from .utils import utc_now_iso
 
 
 class LocalStore:

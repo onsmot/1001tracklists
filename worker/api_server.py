@@ -5,13 +5,11 @@ Uses Python stdlib ThreadingHTTPServer so no extra web framework dependency is r
 
 from __future__ import annotations
 
-import hashlib
 import hmac
 import json
 import mimetypes
 import os
 import re
-import secrets
 import threading
 import time
 import urllib.parse
@@ -22,12 +20,20 @@ from typing import Any
 
 from .audio_pipeline import validate_external_media_url
 from .audio_search import search_audio_candidates
+from .auth import (
+    SESSION_TTL_SECONDS,
+    SessionManager,
+    hash_password,
+    mask_secret,
+    parse_cookies_payload,
+    verify_password,
+    verify_telegram_init_data,
+)
 from .job_runner import JobRunner, compute_cue_status
 from .local_store import LocalStore, utc_now_iso
 from .models import (
     GENRE_OPTIONS,
     AppSettings,
-    CookiesPayload,
     TrackItem,
     TracklistSummary,
 )
@@ -35,150 +41,21 @@ from .scraper import ScraperClient, assert_safe_tracklist_url, matches_genre_fil
 from .telegram_client import (
     build_telegram_post_texts,
     delete_telegram_messages,
-    escape_html,
-    notify_telegram_chat,
     telegram_request,
     update_published_telegram_post,
 )
+from .telegram_webhook import handle_telegram_update
+from .utils import normalize_chat_key
 
 MAX_JSON_BODY_BYTES = 2 * 1024 * 1024
-SESSION_TTL_SECONDS = 7 * 24 * 3600
-
 _SAFE_TRACKLIST_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{3,80}$")
-_URL_IN_TEXT_RE = re.compile(r"https?://(?:www\.)?(?:1001tracklists\.com|1001\.tl)/\S+", re.I)
+
+# Backwards-compatible alias for any callers importing the private helper name
+_parse_cookies_payload = parse_cookies_payload
+_normalize_chat_id_str = normalize_chat_key
 
 
-def mask_secret(secret: str) -> str:
-    s = (secret or "").strip()
-    if not s:
-        return ""
-    if len(s) <= 8:
-        return "••••••"
-    return f"{s[:3]}••••••{s[-3:]}"
 
-
-def hash_password(password: str) -> str:
-    salt = secrets.token_bytes(16)
-    dk = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=16384, r=8, p=1, dklen=32)
-    return f"scrypt${salt.hex()}${dk.hex()}"
-
-
-def verify_password(password: str, stored_hash: str | None) -> bool:
-    if not stored_hash or not password:
-        return False
-    parts = stored_hash.split("$")
-    if len(parts) != 3 or parts[0] != "scrypt":
-        return False
-    try:
-        salt = bytes.fromhex(parts[1])
-        expected = bytes.fromhex(parts[2])
-    except ValueError:
-        return False
-    dk = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=16384, r=8, p=1, dklen=len(expected))
-    return hmac.compare_digest(dk, expected)
-
-
-def verify_telegram_init_data(
-    init_data: str,
-    bot_token: str,
-    max_age_s: int = 86400,
-) -> dict[str, Any] | None:
-    """Verify Telegram Web App (Mini App) initData HMAC-SHA256 signature."""
-    raw = (init_data or "").strip()
-    token = (bot_token or "").strip()
-    if not raw or not token:
-        return None
-    try:
-        pairs = urllib.parse.parse_qsl(raw, keep_blank_values=True, strict_parsing=False)
-    except Exception:
-        return None
-    params: dict[str, str] = {}
-    received_hash = ""
-    for k, v in pairs:
-        if k == "hash":
-            received_hash = v.strip().lower()
-        else:
-            params[k] = v
-    if not received_hash:
-        return None
-
-    auth_date_raw = params.get("auth_date", "")
-    try:
-        auth_date = int(auth_date_raw)
-    except ValueError:
-        return None
-    if auth_date <= 0 or (time.time() - auth_date) > max_age_s:
-        return None
-
-    data_check_string = "\n".join(f"{k}={params[k]}" for k in sorted(params.keys()))
-    secret_key = hmac.new(b"WebAppData", token.encode("utf-8"), hashlib.sha256).digest()
-    calc_hash = hmac.new(secret_key, data_check_string.encode("utf-8"), hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(calc_hash, received_hash):
-        return None
-
-    user_info: dict[str, Any] = {}
-    if "user" in params:
-        try:
-            parsed_u = json.loads(params["user"])
-            if isinstance(parsed_u, dict):
-                user_info = parsed_u
-        except Exception:
-            pass
-    return {"authDate": auth_date, "user": user_info}
-
-
-def _parse_cookies_payload(raw_value: Any, kind: str) -> CookiesPayload | None:
-    if raw_value is None:
-        return None
-    content = ""
-    if isinstance(raw_value, str):
-        content = raw_value
-    elif isinstance(raw_value, dict):
-        content = str(raw_value.get("content") or "")
-    normalized = content.replace("\r\n", "\n").replace("\r", "\n").strip()
-    if not normalized:
-        return None
-    cookie_lines = []
-    for line in normalized.split("\n"):
-        t = line.strip()
-        if not t:
-            continue
-        if t.startswith("#HttpOnly_") and len(t.split("\t")) >= 6:
-            cookie_lines.append(t)
-        elif not t.startswith("#") and len(t.split("\t")) >= 6:
-            cookie_lines.append(t)
-    if not cookie_lines:
-        raise ValueError(
-            "Не найден формат Netscape cookies.txt (строки с табуляцией)."
-        )
-    domains = []
-    names = set()
-    for line in cookie_lines:
-        clean = line[len("#HttpOnly_") :] if line.startswith("#HttpOnly_") else line
-        cols = clean.split("\t")
-        domains.append((cols[0] or "").lower())
-        names.add((cols[5] or "").strip())
-
-    if kind == "youtube":
-        if not any(("youtube.com" in d or "google.com" in d) for d in domains):
-            raise ValueError("В cookies.txt нет ни одной cookie для youtube.com или google.com.")
-    elif kind == "mixcloud":
-        if not any("mixcloud.com" in d for d in domains):
-            raise ValueError("В cookies.txt нет ни одной cookie для mixcloud.com.")
-
-    final_text = normalized + "\n" if normalized.startswith("#") else f"# Netscape HTTP Cookie File\n{normalized}\n"
-    return CookiesPayload(content=final_text, line_count=len(cookie_lines), updated_at=utc_now_iso())
-
-
-def _normalize_chat_id_str(chat_id: str | int) -> str:
-    s = str(chat_id or "").strip()
-    if s.startswith("-100"):
-        return s[4:]
-    if s.startswith("-"):
-        return s[1:]
-    if s.startswith("@"):
-        return s[1:].lower()
-    return s.lower()
 
 
 def _parse_tracks_from_payload(raw_tracks: Any) -> list[TrackItem]:
@@ -195,45 +72,7 @@ def _parse_tracks_from_payload(raw_tracks: Any) -> list[TrackItem]:
     return out
 
 
-class SessionManager:
-    def __init__(self, ttl_seconds: int = SESSION_TTL_SECONDS) -> None:
-        self.ttl_seconds = ttl_seconds
-        self._lock = threading.Lock()
-        self._sessions: dict[str, float] = {}
 
-    def create(self) -> tuple[str, str]:
-        token = secrets.token_urlsafe(32)
-        exp = time.time() + self.ttl_seconds
-        with self._lock:
-            self._prune_unlocked()
-            self._sessions[token] = exp
-        exp_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(exp))
-        return token, exp_iso
-
-    def is_valid(self, token: str) -> bool:
-        if not token:
-            return False
-        now = time.time()
-        with self._lock:
-            exp = self._sessions.get(token)
-            if exp is None:
-                return False
-            if exp <= now:
-                self._sessions.pop(token, None)
-                return False
-            return True
-
-    def revoke(self, token: str) -> None:
-        if not token:
-            return
-        with self._lock:
-            self._sessions.pop(token, None)
-
-    def _prune_unlocked(self) -> None:
-        now = time.time()
-        expired = [k for k, v in self._sessions.items() if v <= now]
-        for k in expired:
-            self._sessions.pop(k, None)
 
 
 @dataclass
@@ -1152,84 +991,14 @@ def _make_handler(state: SetCastServerState) -> type[BaseHTTPRequestHandler]:
                 self._send_json(400, {"error": str(exc)})
                 return
 
-            # Acknowledge quickly; persist automatic channel forwards synchronously
-            msg = update.get("message")
-            if isinstance(msg, dict):
-                # 1) Save automatic forward mapping from target channel -> discussion group
-                if msg.get("is_automatic_forward"):
-                    fwd_chat = msg.get("forward_from_chat") or (msg.get("forward_origin") or {}).get("chat") or {}
-                    fwd_msg_id = msg.get("forward_from_message_id") or (msg.get("forward_origin") or {}).get("message_id")
-                    disc_chat_id = (msg.get("chat") or {}).get("id")
-                    disc_msg_id = msg.get("message_id")
-                    if fwd_chat.get("id") and fwd_msg_id and disc_chat_id and disc_msg_id:
-                        state.store.save_telegram_forward(
-                            channel_id=fwd_chat["id"],
-                            channel_message_id=int(fwd_msg_id),
-                            discussion_chat_id=int(disc_chat_id),
-                            discussion_message_id=int(disc_msg_id),
-                        )
-
-                # 2) Handle admin bot commands
-                text = str(msg.get("text") or "").strip()
-                chat_id = (msg.get("chat") or {}).get("id")
-                user_id = (msg.get("from") or {}).get("id")
-                if text.startswith("/") and chat_id is not None and state.is_authorized_tg_chat(chat_id, user_id):
-                    token, _ = state.store.get_telegram_credentials()
-                    cmd = text.split()[0].split("@")[0].lower()
-                    if cmd in ("/start", "/help"):
-                        notify_telegram_chat(
-                            token,
-                            str(chat_id),
-                            "<b>SetCast VPS Bot</b>\n"
-                            "/status — статус очереди и сервера\n"
-                            "/queue — последние задачи\n"
-                            "/poll — проверить свежие сеты на 1001Tracklists\n"
-                            "/publish &lt;url&gt; — поставить сет в очередь",
-                        )
-                    elif cmd in ("/status", "/queue"):
-                        qs = state.store.queue_stats()
-                        notify_telegram_chat(
-                            token,
-                            str(chat_id),
-                            f"<b>SetCast очередь</b>\n"
-                            f"В очереди: {qs['pending']}\n"
-                            f"В работе: {qs['active']}\n"
-                            f"Готово: {qs['completed']}\n"
-                            f"Ошибки: {qs['failed']}",
-                        )
-                    elif cmd == "/poll":
-                        state.wake_event.set()
-                        def _poll() -> None:
-                            try:
-                                res = state.runner.run_auto_poll_once(max_enqueue=state.max_per_run)
-                                notify_telegram_chat(
-                                    token,
-                                    str(chat_id),
-                                    f"Проверка завершена: найдено {res['scanned']}, добавлено в очередь {res['enqueued']}.",
-                                )
-                                state.wake_event.set()
-                            except Exception as exc:
-                                notify_telegram_chat(token, str(chat_id), f"Ошибка проверки: {escape_html(str(exc))}")
-                        threading.Thread(target=_poll, daemon=True).start()
-                    elif cmd == "/publish":
-                        m_url = _URL_IN_TEXT_RE.search(text)
-                        if not m_url:
-                            notify_telegram_chat(token, str(chat_id), "Укажите ссылку на 1001tracklists.com после /publish")
-                        else:
-                            try:
-                                job = state.runner.enqueue_publish_job(
-                                    tracklist_url=m_url.group(0),
-                                    send_to_telegram=True,
-                                )
-                                state.wake_event.set()
-                                notify_telegram_chat(
-                                    token,
-                                    str(chat_id),
-                                    f"Поставлено в очередь (#{job.queue_order}): {escape_html(job.tracklist_url)}",
-                                )
-                            except Exception as exc:
-                                notify_telegram_chat(token, str(chat_id), f"Ошибка: {escape_html(str(exc))}")
-
+            handle_telegram_update(
+                update,
+                store=state.store,
+                runner=state.runner,
+                wake_event=state.wake_event,
+                max_per_run=state.max_per_run,
+                is_authorized_chat=state.is_authorized_tg_chat,
+            )
             self._send_json(200, {"ok": True})
 
     return SetCastHandler

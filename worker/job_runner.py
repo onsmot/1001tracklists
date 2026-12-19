@@ -46,12 +46,8 @@ from .telegram_client import (
 )
 
 
-def _iso_after_seconds(seconds: int) -> str:
-    return (
-        (datetime.now(timezone.utc) + timedelta(seconds=max(1, seconds)))
-        .isoformat(timespec="milliseconds")
-        .replace("+00:00", "Z")
-    )
+from .utils import iso_after_seconds as _iso_after_seconds
+from .utils import parse_iso_timestamp
 
 
 def _build_custom_media_source(raw_url: str) -> MediaSource:
@@ -599,22 +595,14 @@ class JobRunner:
         now_s = time.time()
         checked = 0
 
-        def _parse_ts(val: str | None) -> float:
-            if not val:
-                return 0.0
-            try:
-                return datetime.fromisoformat(val.replace("Z", "+00:00")).timestamp()
-            except Exception:
-                return 0.0
-
         for rel in tracked:
             if checked >= 3:
                 break
-            created_ts = _parse_ts(rel.created_at or rel.updated_at)
+            created_ts = parse_iso_timestamp(rel.created_at or rel.updated_at)
             if created_ts and (now_s - created_ts) > 7 * 24 * 3600:
                 self.store.remove_tracked_release(rel.tracklist_id)
                 continue
-            updated_ts = _parse_ts(rel.updated_at)
+            updated_ts = parse_iso_timestamp(rel.updated_at)
             # Poll tracked releases calmly (at most every 6h) to avoid triggering 1001Tracklists overuse
             if updated_ts and (now_s - updated_ts) < 6 * 3600:
                 continue

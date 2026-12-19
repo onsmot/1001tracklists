@@ -16,15 +16,8 @@ from .job_runner import JobRunner
 from .local_store import LocalStore, utc_now_iso
 from .scraper import ScraperClient
 from .telegram_client import telegram_request
-
-
-def _parse_iso_ts(val: str | None) -> float:
-    if not val:
-        return 0.0
-    try:
-        return datetime.fromisoformat(val.replace("Z", "+00:00")).timestamp()
-    except Exception:
-        return 0.0
+from .utils import parse_iso_timestamp as _parse_iso_ts
+from .utils import utc_now_iso
 
 
 def _auto_register_webhook(state: SetCastServerState) -> None:
@@ -67,7 +60,7 @@ def _worker_loop(state: SetCastServerState, stop_event: threading.Event) -> None
             if (
                 settings.auto_poll_enabled
                 and state.scraper.rate_limit_remaining_seconds() <= 0
-                and int(q_stats.get("queued", 0)) < max(3, state.max_per_run)
+                and int(q_stats.get("pending", 0)) < max(3, state.max_per_run)
             ):
                 auto_state = state.store.get_auto_poll_state()
                 last_ts = _parse_iso_ts(auto_state.last_poll_at)
