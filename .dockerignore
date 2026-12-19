@@ -1,0 +1,16 @@
+.git
+.github
+node_modules
+dist
+data
+.env
+.env.*
+!.env.example
+*.log
+__pycache__
+*.pyc
+.venv
+bin
+cloudflare
+docs
+tests

@@ -1,0 +1,872 @@
+"""JobRunner: durable SQLite queue preserving direct 1001Tracklists order with failure isolation,
+per-job retries, and expanded multi-platform audio search."""
+
+from __future__ import annotations
+
+import os
+import re
+import time
+import urllib.parse
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+from .audio_pipeline import (
+    download_and_prepare_audio,
+    prepare_artwork_files,
+    sanitize_job_file_id,
+    validate_external_media_url,
+)
+from .audio_search import search_external_media_sources
+from .local_store import LocalStore, utc_now_iso
+from .models import (
+    MediaSource,
+    PublishedRecord,
+    PublishJob,
+    TrackItem,
+    TrackedRelease,
+    TracklistDetails,
+    TracklistSummary,
+)
+from .scraper import (
+    RateLimitError,
+    ScraperClient,
+    assert_safe_tracklist_url,
+    merge_summary_lists,
+    split_performer_and_title,
+)
+from .telegram_client import (
+    attach_audio_to_published_post,
+    build_telegram_post_texts,
+    compact_tracks_text,
+    format_network_error,
+    has_tracklist_timecodes,
+    publish_to_telegram,
+    update_published_telegram_post,
+)
+
+
+def _iso_after_seconds(seconds: int) -> str:
+    return (
+        (datetime.now(timezone.utc) + timedelta(seconds=max(1, seconds)))
+        .isoformat(timespec="milliseconds")
+        .replace("+00:00", "Z")
+    )
+
+
+def _build_custom_media_source(raw_url: str) -> MediaSource:
+    safe_url = validate_external_media_url(raw_url)
+    host = (urllib.parse.urlsplit(safe_url).hostname or "").lower()
+    platform, label = "direct", "Direct Audio"
+    if "soundcloud.com" in host:
+        platform, label = "soundcloud", "SoundCloud"
+    elif "podcasts.apple.com" in host:
+        platform, label = "apple", "Apple Podcasts"
+    elif "youtube.com" in host or "youtu.be" in host:
+        platform, label = "youtube", "YouTube"
+    elif "hearthis.at" in host:
+        platform, label = "hearthis", "HearThis.at"
+    elif "mixcloud.com" in host:
+        platform, label = "mixcloud", "Mixcloud"
+    elif "bbc.co.uk" in host or "bbc.com" in host:
+        platform, label = "bbc", "BBC Sounds"
+        m = re.search(
+            r"bbc\.(?:co\.uk|com)/(?:programmes|sounds/play|iplayer/episode)/([a-z0-9]{8})",
+            safe_url,
+            re.I,
+        )
+        if m:
+            safe_url = f"https://www.bbc.co.uk/programmes/{m.group(1).lower()}"
+    return MediaSource(platform=platform, url=safe_url, label=label, downloadable=True)
+
+
+def compute_cue_status(tracks: list[TrackItem]) -> str:
+    if not tracks:
+        return "none"
+    with_cues = sum(
+        1 for t in tracks if (t.cue_seconds is not None and t.cue_seconds > 0) or (t.cue_formatted and t.cue_formatted not in ("00:00", "0:00"))
+    )
+    if with_cues == 0:
+        return "none"
+    if with_cues >= max(1, len(tracks) - 1):
+        return "complete"
+    return "partial"
+
+
+def build_direct_order_batch(
+    ordered_from_site: list[TracklistSummary],
+    is_seen_fn: Any,
+    max_enqueue: int = 8,
+) -> list[TracklistSummary]:
+    """Select up to max_enqueue unseen sets in the EXACT direct order shown on 1001Tracklists."""
+    unseen = [item for item in ordered_from_site if not is_seen_fn(item)]
+    return unseen[: max(0, max_enqueue)]
+
+
+class JobRunner:
+    """Orchestrates scrape -> multi-platform audio search/download -> Telegram -> SQLite WAL store."""
+
+    def __init__(self, store: LocalStore, scraper: ScraperClient) -> None:
+        self.store = store
+        self.scraper = scraper
+
+    def get_job(self, job_id: str) -> PublishJob | None:
+        return self.store.get_job(job_id)
+
+    def all_jobs(self, limit: int = 100) -> list[PublishJob]:
+        return self.store.load_jobs(limit)
+
+    def _update_job(self, job_id: str, **patch: Any) -> PublishJob | None:
+        existing = self.store.get_job(job_id)
+        if not existing:
+            return None
+        for k, v in patch.items():
+            setattr(existing, k, v)
+        existing.updated_at = utc_now_iso()
+        self.store.save_job(existing)
+        return existing
+
+    def remove_job(self, job_id: str) -> None:
+        self.store.delete_job(job_id)
+
+    def retry_job(self, job_id: str) -> PublishJob | None:
+        job = self.store.get_job(job_id)
+        if not job:
+            return None
+        job.status = "queued"
+        job.progress_text = "В очереди (повторный запуск)..."
+        job.error = None
+        job.retry_count = 0
+        job.next_retry_at = None
+        job.updated_at = utc_now_iso()
+        self.store.save_job(job)
+        return job
+
+    def enqueue_publish_job(
+        self,
+        *,
+        tracklist_url: str,
+        tracklist_id: str = "",
+        title: str = "",
+        performer: str = "",
+        artwork_url: str = "",
+        audio_format: str = "",
+        publish_mode: str = "",
+        send_to_telegram: bool = True,
+        custom_audio_url: str = "",
+        custom_artwork_url: str = "",
+        is_exclusive: bool = False,
+        batch_id: str | None = None,
+        queue_order: int | None = None,
+        max_retries: int = 2,
+    ) -> PublishJob:
+        safe_url = assert_safe_tracklist_url(tracklist_url)
+        validated_custom = validate_external_media_url(custom_audio_url.strip()) if custom_audio_url.strip() else None
+        clean_custom_art = custom_artwork_url.strip() or None
+        settings = self.store.get_settings()
+
+        m_id = re.search(r"/tracklist/([a-z0-9]+)/", safe_url, re.I) or re.match(
+            r"^https?://1001\.tl/([a-z0-9]+)", safe_url, re.I
+        )
+        canonical_id = tracklist_id or (m_id.group(1) if m_id else "")
+
+        if canonical_id:
+            for j in self.store.load_jobs(200):
+                if j.tracklist_id == canonical_id and j.status not in ("completed", "failed"):
+                    return j
+
+        job_id = f"job_{int(time.time() * 1000)}_{os.urandom(3).hex()}"
+        tl_id = canonical_id or job_id
+        now = utc_now_iso()
+        order_val = queue_order if (queue_order is not None and queue_order > 0) else self.store.next_queue_order()
+        job = PublishJob(
+            id=job_id,
+            tracklist_id=tl_id,
+            tracklist_url=safe_url,
+            title=title or "Загрузка метаданных треклиста...",
+            performer=performer or "",
+            artwork_url=clean_custom_art or artwork_url or "",
+            format=audio_format or settings.audio_format,
+            publish_mode=publish_mode or settings.publish_mode,
+            send_to_telegram=send_to_telegram,
+            custom_audio_url=validated_custom,
+            custom_artwork_url=clean_custom_art,
+            status="queued",
+            progress_text="В очереди на обработку...",
+            track_count=0,
+            queue_order=order_val,
+            batch_id=batch_id,
+            retry_count=0,
+            max_retries=max(0, max_retries),
+            created_at=now,
+            updated_at=now,
+        )
+        self.store.save_job(job)
+        self.store.mark_tracklist_seen(
+            tracklist_id=tl_id,
+            url=safe_url,
+            title=job.title,
+            is_exclusive=is_exclusive,
+            status="queued",
+        )
+        return job
+
+    def _download_with_expanded_search(
+        self,
+        *,
+        job_id: str,
+        details: TracklistDetails,
+        media_sources: list[MediaSource],
+        audio_format: str,
+        artwork_url: str,
+        use_mtproto: bool,
+        custom_audio_url: str | None,
+    ) -> Any:
+        dl_dir = self.store.data_dir / "downloads"
+        common = dict(
+            job_id=job_id,
+            audio_format=audio_format,
+            title=details.set_title,
+            performer=details.performer,
+            album=details.title,
+            genre=details.genres,
+            date=details.date,
+            artwork_url=artwork_url,
+            allow_large_mtproto=use_mtproto,
+            youtube_cookies_path=self.store.get_youtube_cookies_path(),
+            mixcloud_cookies_path=self.store.get_mixcloud_cookies_path(),
+            proxy_url=self.scraper.proxy_url,
+            data_dir=self.store.data_dir,
+            on_stage=lambda st, txt: self._update_job(job_id, status=st, progress_text=txt),
+        )
+
+        downloadable = [s for s in media_sources if s.downloadable]
+        first_err: Exception | None = None
+
+        if downloadable or custom_audio_url:
+            try:
+                return download_and_prepare_audio(media_sources=media_sources, **common)
+            except Exception as exc:
+                first_err = exc
+                print(
+                    f"[jobRunner] Primary sources failed for {details.id}, trying expanded multi-platform search: {exc}"
+                )
+
+        # Expanded search across HearThis.at, Mixcloud, Apple Podcasts, SoundCloud, YouTube
+        self._update_job(
+            job_id,
+            status="downloading",
+            progress_text="Поиск аудио на HearThis, SoundCloud, Mixcloud, Apple Podcasts, YouTube...",
+        )
+        existing_urls = {s.url for s in media_sources}
+        extra_sources = search_external_media_sources(
+            title=details.set_title or details.title,
+            performer=details.performer,
+            date=details.date,
+            duration=details.duration,
+            proxy_url=self.scraper.proxy_url,
+            existing_urls=existing_urls,
+        )
+        if extra_sources:
+            print(
+                f"[jobRunner] Found {len(extra_sources)} external audio candidate(s) for {details.id}: "
+                + ", ".join(f"{s.platform}:{s.url}" for s in extra_sources)
+            )
+            return download_and_prepare_audio(media_sources=extra_sources, **common)
+
+        if first_err is not None:
+            raise first_err
+        raise RuntimeError(
+            "Аудиопоток не найден ни на странице 1001Tracklists, ни на внешних площадках."
+        )
+
+    def run_next_job(self) -> bool:
+        """Process at most one runnable queued job in strict queue_order ASC.
+        Failures are isolated to that single job and NEVER cancel the rest of the batch."""
+        job = self.store.get_next_runnable_job()
+        if not job:
+            return False
+        cached_details = self.store.get_cached_tracklist_details(job.tracklist_id)
+        if not job.custom_audio_url and cached_details is None and self.scraper.rate_limit_remaining_seconds() > 0:
+            return False
+
+        job_id = job.id
+        dl_dir = self.store.data_dir / "downloads"
+        print(f"[jobRunner] Processing job {job_id} (order={job.queue_order}, tl={job.tracklist_id}): {job.title}")
+        try:
+            if cached_details is not None:
+                details = cached_details
+                self._update_job(
+                    job_id,
+                    status="downloading",
+                    progress_text="Треклист и ссылки уже в базе — перехожу к аудио...",
+                    next_retry_at=None,
+                )
+            else:
+                self._update_job(
+                    job_id,
+                    status="scraping",
+                    progress_text="Разовый сбор треклиста, таймкодов и медиассылок...",
+                    next_retry_at=None,
+                )
+                try:
+                    details = self.scraper.fetch_tracklist_details(job.tracklist_url)
+                    self.store.save_tracklist_details(details)
+                except RateLimitError:
+                    if job.custom_audio_url:
+                        fb_title = job.title or "DJ Set"
+                        perf, s_title = split_performer_and_title(fb_title)
+                        details = TracklistDetails(
+                            id=job.tracklist_id,
+                            url=job.tracklist_url,
+                            title=fb_title,
+                            performer=job.performer or perf,
+                            set_title=s_title,
+                            artwork_url=job.artwork_url or "",
+                        )
+                    else:
+                        raise
+
+            # Respect any manual cue points already tagged in the Telegram Mini App
+            manual_cues = self.store.get_cue_points(details.id or job.tracklist_id)
+            cue_status = compute_cue_status(details.tracks)
+            if manual_cues and isinstance(manual_cues.get("tracks"), list) and manual_cues["tracks"]:
+                details.tracks = [
+                    TrackItem.from_dict(t) for t in manual_cues["tracks"] if isinstance(t, dict)
+                ]
+                cue_status = str(manual_cues.get("cueStatus") or "manual")
+
+            media_sources = (
+                [_build_custom_media_source(job.custom_audio_url), *details.media_sources]
+                if job.custom_audio_url
+                else details.media_sources
+            )
+            eff_art = job.custom_artwork_url or details.artwork_url or job.artwork_url
+
+            self._update_job(
+                job_id,
+                tracklist_id=details.id or job.tracklist_id,
+                title=details.title,
+                performer=details.performer,
+                artwork_url=eff_art,
+                track_count=len(details.tracks),
+            )
+
+            settings = self.store.get_settings()
+            mt_creds = self.store.get_mtproto_credentials()
+            use_mtproto = (mt_creds is not None) if job.send_to_telegram else True
+
+            audio_paths: list[str] = []
+            total_size_bytes = 0
+            bitrate_kbps = 192
+            duration_seconds = 3600
+            source_platform = "direct"
+            cover_hq_path: str | None = None
+            thumb_path: str | None = None
+            audio_warning: str | None = None
+
+            try:
+                prep = self._download_with_expanded_search(
+                    job_id=job_id,
+                    details=details,
+                    media_sources=media_sources,
+                    audio_format=job.format,
+                    artwork_url=eff_art,
+                    use_mtproto=use_mtproto,
+                    custom_audio_url=job.custom_audio_url,
+                )
+                audio_paths = prep.audio_paths
+                total_size_bytes = prep.total_size_bytes
+                bitrate_kbps = prep.bitrate_kbps
+                duration_seconds = prep.duration_seconds
+                source_platform = prep.source_platform
+                cover_hq_path = prep.cover_hq_path
+                thumb_path = prep.thumb_path
+            except Exception as audio_exc:
+                if not job.send_to_telegram:
+                    raise
+                audio_warning = str(audio_exc)
+                print(
+                    f"[jobRunner] Audio unavailable for {details.id}, publishing post without audio and continuing queue: {audio_warning}"
+                )
+                if eff_art:
+                    cover_hq_path, thumb_path = prepare_artwork_files(
+                        eff_art, sanitize_job_file_id(job_id), dl_dir
+                    )
+
+            self._update_job(
+                job_id,
+                file_size_bytes=total_size_bytes,
+                bitrate_kbps=bitrate_kbps,
+                duration_seconds=duration_seconds,
+                source_platform=source_platform,
+                download_ready=len(audio_paths) > 0,
+            )
+
+            tg_msg_id: int | None = None
+            tg_msg_url: str | None = None
+
+            if job.send_to_telegram:
+                token, channel_id = self.store.get_telegram_credentials()
+                if not token or not channel_id:
+                    raise RuntimeError("Telegram Bot Token или Channel ID не настроены.")
+
+                self._update_job(
+                    job_id,
+                    status="uploading",
+                    progress_text=(
+                        f"Отправка в Telegram ({total_size_bytes / 1024 / 1024:.1f} МБ)..."
+                        if audio_paths
+                        else "Публикация релиза в Telegram (без аудио)..."
+                    ),
+                )
+                tg_res = publish_to_telegram(
+                    token=token,
+                    channel_id=channel_id,
+                    details=details,
+                    audio_paths=audio_paths,
+                    cover_hq_path=cover_hq_path,
+                    thumb_path=thumb_path,
+                    duration_seconds=duration_seconds,
+                    publish_mode=job.publish_mode,
+                    settings=settings,
+                    mtproto=mt_creds,
+                    on_session_updated=self.store.update_mtproto_session,
+                    forward_resolver=lambda ch_id, msg_id: self.store.resolve_telegram_forward(
+                        ch_id, msg_id, timeout_s=20.0
+                    ),
+                    on_progress=lambda txt: self._update_job(job_id, status="uploading", progress_text=txt),
+                )
+                tg_msg_id = tg_res["messageId"]
+                tg_msg_url = tg_res.get("messageUrl")
+
+                self.store.save_history_record(
+                    PublishedRecord(
+                        id=job_id,
+                        tracklist_id=details.id,
+                        tracklist_url=details.url,
+                        title=details.title,
+                        performer=details.performer,
+                        genres=details.genres,
+                        date=details.date,
+                        artwork_url=eff_art,
+                        format=job.format,
+                        bitrate_kbps=bitrate_kbps,
+                        file_size_bytes=total_size_bytes,
+                        duration_seconds=duration_seconds,
+                        track_count=len(details.tracks),
+                        source_platform=source_platform,
+                        publish_mode=job.publish_mode,
+                        telegram_channel_id=tg_res["channelId"],
+                        telegram_message_id=tg_msg_id,
+                        telegram_photo_message_id=tg_res.get("photoMessageId"),
+                        telegram_audio_message_id=tg_res.get("audioMessageId"),
+                        telegram_tracklist_target=tg_res.get("tracklistTarget"),
+                        telegram_message_url=tg_msg_url,
+                        tracks=details.tracks,
+                        cue_status=cue_status,
+                        published_at=utc_now_iso(),
+                    )
+                )
+
+                self.store.mark_tracklist_seen(
+                    tracklist_id=details.id,
+                    url=details.url,
+                    title=details.title,
+                    status="published",
+                )
+
+                has_audio = len(audio_paths) > 0
+                has_tc = has_tracklist_timecodes(details.tracks)
+                if not has_audio or not has_tc:
+                    self.store.save_tracked_release(
+                        TrackedRelease(
+                            tracklist_id=details.id,
+                            url=details.url,
+                            title=details.title,
+                            performer=details.performer,
+                            artwork_url=eff_art,
+                            has_audio=has_audio,
+                            has_timecodes=has_tc,
+                            telegram_message_id=tg_res.get("audioMessageId") or tg_msg_id,
+                            telegram_audio_message_id=tg_res.get("audioMessageId"),
+                            telegram_tracklist_target=tg_res.get("tracklistTarget"),
+                            updated_at=utc_now_iso(),
+                        )
+                    )
+                else:
+                    self.store.remove_tracked_release(details.id)
+
+                for temp_f in (*audio_paths, cover_hq_path, thumb_path):
+                    if temp_f:
+                        Path(temp_f).unlink(missing_ok=True)
+
+            done_text = (
+                "Опубликовано без аудио (поставлено в доотслеживание)"
+                if (job.send_to_telegram and audio_warning)
+                else ("Опубликовано в Telegram-канал" if job.send_to_telegram else "Аудиофайл готов к скачиванию")
+            )
+            self._update_job(
+                job_id,
+                status="completed",
+                progress_text=done_text,
+                error=None,
+                next_retry_at=None,
+                telegram_message_id=tg_msg_id,
+                telegram_message_url=tg_msg_url,
+            )
+            print(
+                f"[jobRunner] Completed job {job_id} ({job.tracklist_id}): {job.title}"
+                f"{' [without audio]' if audio_warning else ''}"
+            )
+            return True
+        except RateLimitError as exc:
+            cooldown_s = max(int(self.scraper.rate_limit_remaining_seconds()), 300)
+            cooldown_min = max(1, (cooldown_s + 59) // 60)
+            msg = str(exc)
+            print(
+                f"[jobRunner] Global 1001Tracklists anti-bot pause triggered on {job_id} ({job.tracklist_id}); "
+                f"keeping job queued (retry_count={job.retry_count}) and pausing queue for ~{cooldown_min} min"
+            )
+            self._update_job(
+                job_id,
+                status="queued",
+                next_retry_at=_iso_after_seconds(cooldown_s),
+                progress_text=f"Пауза из-за антибота 1001Tracklists (повтор через ~{cooldown_min} мин, порядок сохранён)",
+                error=msg,
+            )
+            # Pause the queue loop calmly instead of failing all remaining jobs in a burst.
+            return False
+        except Exception as exc:
+            msg = format_network_error(exc) if "fetch" in str(exc).lower() else str(exc)
+            next_attempt = int(job.retry_count or 0) + 1
+            if next_attempt <= int(job.max_retries or 0):
+                backoff_s = 60 * next_attempt
+                retry_at = _iso_after_seconds(backoff_s)
+                print(
+                    f'[jobRunner] Transient failure on job {job_id} ({job.tracklist_id}), '
+                    f'scheduling retry {next_attempt}/{job.max_retries} in {backoff_s}s; continuing queue: {msg}'
+                )
+                self._update_job(
+                    job_id,
+                    status="queued",
+                    retry_count=next_attempt,
+                    next_retry_at=retry_at,
+                    progress_text=f"Ошибка ({next_attempt}/{job.max_retries}) — повтор через {backoff_s} сек, очередь продолжается",
+                    error=msg,
+                )
+            else:
+                print(
+                    f'[jobRunner] Job {job_id} ({job.tracklist_id}) permanently failed after {next_attempt} attempt(s); '
+                    f'continuing with remaining queue: {msg}'
+                )
+                self._update_job(
+                    job_id,
+                    status="failed",
+                    retry_count=next_attempt,
+                    next_retry_at=None,
+                    progress_text="Ошибка обработки (остальная очередь продолжена)",
+                    error=msg,
+                )
+                self.store.mark_tracklist_seen(
+                    tracklist_id=job.tracklist_id,
+                    url=job.tracklist_url,
+                    title=job.title,
+                    status="failed",
+                    last_error=msg,
+                )
+            # NEVER defer or cancel remaining queued jobs!
+            return True
+
+    def run_queue(self, pace_seconds: float = 8.0) -> int:
+        processed = 0
+        while self.run_next_job():
+            processed += 1
+            if pace_seconds > 0 and self.store.get_next_runnable_job() is not None:
+                time.sleep(pace_seconds)
+        return processed
+
+    def run_tracked_releases_check_once(self) -> None:
+        token, channel_id = self.store.get_telegram_credentials()
+        if not token or not channel_id:
+            return
+        tracked = self.store.get_tracked_releases()
+        if not tracked:
+            return
+
+        settings = self.store.get_settings()
+        mt_creds = self.store.get_mtproto_credentials()
+        now_s = time.time()
+        checked = 0
+
+        def _parse_ts(val: str | None) -> float:
+            if not val:
+                return 0.0
+            try:
+                return datetime.fromisoformat(val.replace("Z", "+00:00")).timestamp()
+            except Exception:
+                return 0.0
+
+        for rel in tracked:
+            if checked >= 3:
+                break
+            created_ts = _parse_ts(rel.created_at or rel.updated_at)
+            if created_ts and (now_s - created_ts) > 7 * 24 * 3600:
+                self.store.remove_tracked_release(rel.tracklist_id)
+                continue
+            updated_ts = _parse_ts(rel.updated_at)
+            # Poll tracked releases calmly (at most every 6h) to avoid triggering 1001Tracklists overuse
+            if updated_ts and (now_s - updated_ts) < 6 * 3600:
+                continue
+
+            record = self.store.get_history_record(rel.tracklist_id)
+            if not record:
+                self.store.remove_tracked_release(rel.tracklist_id)
+                continue
+
+            next_has_audio = rel.has_audio or bool(record.file_size_bytes > 0 and record.telegram_audio_message_id)
+            next_has_tc = rel.has_timecodes or has_tracklist_timecodes(record.tracks or [])
+
+            checked += 1
+            cached_details = self.store.get_cached_tracklist_details(rel.tracklist_id)
+            if next_has_tc and cached_details is not None:
+                # We already have the tracklist & timecodes; only search external audio without hitting 1001Tracklists
+                details = cached_details
+            elif self.scraper.rate_limit_remaining_seconds() > 0:
+                if cached_details is None:
+                    continue
+                details = cached_details
+            else:
+                try:
+                    details = self.scraper.fetch_tracklist_details(rel.url, force_refresh=not next_has_tc)
+                    self.store.save_tracklist_details(details)
+                except RateLimitError:
+                    if cached_details is None:
+                        break
+                    details = cached_details
+                except Exception:
+                    if cached_details is None:
+                        continue
+                    details = cached_details
+
+            next_record = record
+
+            if not next_has_audio:
+                temp_id = f"upd_{rel.tracklist_id}_{int(time.time() * 1000)}"
+                candidate_sources = [s for s in details.media_sources if s.downloadable]
+                if not candidate_sources:
+                    candidate_sources = search_external_media_sources(
+                        title=details.set_title or details.title,
+                        performer=details.performer,
+                        date=details.date or record.date or "",
+                        duration=details.duration,
+                        proxy_url=self.scraper.proxy_url,
+                    )
+                if candidate_sources:
+                    try:
+                        prep = download_and_prepare_audio(
+                            job_id=temp_id,
+                            media_sources=candidate_sources,
+                            audio_format=record.format or settings.audio_format,
+                            title=details.set_title,
+                            performer=details.performer,
+                            album=details.title,
+                            genre=details.genres or record.genres,
+                            date=details.date or record.date or "",
+                            artwork_url=record.artwork_url or details.artwork_url,
+                            allow_large_mtproto=mt_creds is not None,
+                            youtube_cookies_path=self.store.get_youtube_cookies_path(),
+                            mixcloud_cookies_path=self.store.get_mixcloud_cookies_path(),
+                            proxy_url=self.scraper.proxy_url,
+                            data_dir=self.store.data_dir,
+                        )
+                        if prep.audio_paths:
+                            attached = attach_audio_to_published_post(
+                                token=token,
+                                channel_id=record.telegram_channel_id or channel_id,
+                                record=next_record,
+                                details=details,
+                                audio_paths=prep.audio_paths,
+                                thumb_path=prep.thumb_path,
+                                duration_seconds=prep.duration_seconds,
+                                settings=settings,
+                                mtproto=mt_creds,
+                                on_session_updated=self.store.update_mtproto_session,
+                            )
+                            next_record = (
+                                self.store.update_history_record(
+                                    rel.tracklist_id,
+                                    bitrateKbps=prep.bitrate_kbps,
+                                    fileSizeBytes=prep.total_size_bytes,
+                                    durationSeconds=prep.duration_seconds,
+                                    sourcePlatform=prep.source_platform,
+                                    tracks=[t.to_dict() for t in (details.tracks or next_record.tracks or [])],
+                                    trackCount=len(details.tracks) if details.tracks else next_record.track_count,
+                                    cueStatus=compute_cue_status(details.tracks or next_record.tracks or []),
+                                    telegramChannelId=attached["channelId"],
+                                    telegramAudioMessageId=attached.get("audioMessageId"),
+                                    telegramTracklistTarget=(
+                                        attached["tracklistTarget"].to_dict()
+                                        if attached.get("tracklistTarget")
+                                        else None
+                                    ),
+                                )
+                                or next_record
+                            )
+                            next_has_audio = True
+                            if has_tracklist_timecodes(details.tracks):
+                                next_has_tc = True
+                        for temp_f in (*prep.audio_paths, prep.cover_hq_path, prep.thumb_path):
+                            if temp_f:
+                                Path(temp_f).unlink(missing_ok=True)
+                    except Exception:
+                        pass
+
+            if not next_has_tc and has_tracklist_timecodes(details.tracks):
+                try:
+                    _, tracklist_html, full_caption_html = build_telegram_post_texts(
+                        url=next_record.tracklist_url,
+                        date=details.date or next_record.date or "",
+                        genres=details.genres or next_record.genres,
+                        tracks=details.tracks,
+                        settings=settings,
+                    )
+                    has_audio_msg = bool(next_record.telegram_audio_message_id)
+                    target_placement: str | None = None
+                    if has_audio_msg and tracklist_html:
+                        if len(tracklist_html) <= 1024:
+                            target_placement = "audio_caption"
+                        else:
+                            compacted, _ = compact_tracks_text(tracklist_html, 1010)
+                            if len(compacted) <= 1024:
+                                tracklist_html = compacted
+                                target_placement = "audio_caption"
+                            else:
+                                target_placement = "messages"
+
+                    if tracklist_html and (next_record.telegram_tracklist_target or target_placement):
+                        tg_upd = update_published_telegram_post(
+                            token=token,
+                            channel_id=next_record.telegram_channel_id or channel_id,
+                            record=next_record,
+                            tracklist_html=tracklist_html,
+                            full_caption_html=full_caption_html,
+                            target_placement=target_placement,
+                        )
+                        next_record = (
+                            self.store.update_history_record(
+                                rel.tracklist_id,
+                                trackCount=len(details.tracks),
+                                tracks=[t.to_dict() for t in details.tracks],
+                                cueStatus=compute_cue_status(details.tracks),
+                                telegramChannelId=tg_upd["channelId"],
+                                telegramPhotoMessageId=tg_upd.get("photoMessageId"),
+                                telegramAudioMessageId=tg_upd.get("audioMessageId"),
+                                telegramTracklistTarget=(
+                                    tg_upd["tracklistTarget"].to_dict()
+                                    if tg_upd.get("tracklistTarget")
+                                    else None
+                                ),
+                            )
+                            or next_record
+                        )
+                        next_has_tc = True
+                except Exception:
+                    pass
+
+            if next_has_audio and next_has_tc:
+                self.store.remove_tracked_release(rel.tracklist_id)
+            else:
+                rel.has_audio = next_has_audio
+                rel.has_timecodes = next_has_tc
+                rel.telegram_audio_message_id = next_record.telegram_audio_message_id
+                rel.telegram_tracklist_target = next_record.telegram_tracklist_target
+                self.store.save_tracked_release(rel)
+
+            if checked < 3:
+                time.sleep(15.0)
+
+    def run_auto_poll_once(self, max_enqueue: int = 8) -> dict[str, Any]:
+        settings = self.store.get_settings()
+        token, channel_id = self.store.get_telegram_credentials()
+        if not token or not channel_id:
+            return {"scanned": 0, "enqueued": 0, "feed_items": []}
+
+        max_enqueue = max(1, min(30, max_enqueue))
+        genres_to_check = settings.auto_publish_genres if settings.auto_publish_genres else [""]
+        total_scanned = 0
+        candidates_map: dict[str, TracklistSummary] = {}
+        last_err: Exception | None = None
+
+        for slug in genres_to_check:
+            try:
+                items = self.scraper.fetch_latest_tracklists(genre_slug=slug)
+                total_scanned += len(items)
+                for it in items:
+                    if it.id not in candidates_map:
+                        candidates_map[it.id] = it
+            except Exception as exc:
+                last_err = exc
+                print(
+                    f'[jobRunner] autoPoll failed for genre "{slug or "all"}": {format_network_error(exc)}'
+                )
+
+        if total_scanned == 0 and last_err is not None:
+            raise last_err
+
+        ordered_from_site = list(candidates_map.values())
+        main_feed: list[TracklistSummary] = []
+        if len(genres_to_check) > 1:
+            try:
+                main_feed = self.scraper.fetch_latest_tracklists(genre_slug="")
+                rank = {it.id: idx for idx, it in enumerate(main_feed)}
+                ordered_from_site.sort(key=lambda it: rank.get(it.id, 10_000))
+            except Exception:
+                pass
+        elif genres_to_check == [""]:
+            main_feed = ordered_from_site
+
+        def _is_seen(item: TracklistSummary) -> bool:
+            return self.store.is_tracklist_seen_or_handled(item.id)
+
+        batch = build_direct_order_batch(ordered_from_site, _is_seen, max_enqueue=max_enqueue)
+        batch_id = f"batch_{int(time.time())}_{os.urandom(2).hex()}" if batch else None
+        unseen_total = sum(1 for it in ordered_from_site if not _is_seen(it))
+        print(
+            f"[jobRunner] autoPoll summary: genres={','.join(g or 'all' for g in genres_to_check)}, "
+            f"scanned={total_scanned}, candidates={len(ordered_from_site)}, unseen={unseen_total}, enqueuing={len(batch)} (direct order)"
+        )
+
+        base_order = self.store.next_queue_order()
+        enqueued = 0
+        for idx, item in enumerate(batch):
+            self.enqueue_publish_job(
+                tracklist_id=item.id,
+                tracklist_url=item.url,
+                title=item.title,
+                artwork_url=item.artwork_url,
+                audio_format=settings.audio_format,
+                publish_mode=settings.publish_mode,
+                send_to_telegram=True,
+                is_exclusive=bool(item.kicker),
+                batch_id=batch_id,
+                queue_order=base_order + idx,
+            )
+            enqueued += 1
+
+        feed_for_cache = merge_summary_lists(main_feed, ordered_from_site) if main_feed else ordered_from_site
+        if feed_for_cache:
+            self.store.save_feed_cache(feed_for_cache[:60], source="vps")
+        return {"scanned": total_scanned, "enqueued": enqueued, "feed_items": feed_for_cache[:60]}
+
+    def refresh_feed_cache(self, pre_fetched: list[TracklistSummary] | None = None) -> list[TracklistSummary]:
+        items: list[TracklistSummary] = list(pre_fetched or [])
+        if len(items) < 25:
+            try:
+                fresh = self.scraper.fetch_latest_tracklists(genre_slug="", include_ajax_enrichment=True)
+                items = merge_summary_lists(fresh, items)
+            except Exception as exc:
+                print(f"[jobRunner] refresh_feed_cache scrape warning: {exc}")
+        if items:
+            self.store.save_feed_cache(items[:60], source="vps")
+        return items[:60]

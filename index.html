@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>SetCast — 1001Tracklists в Telegram</title>
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('setcast-theme');
+          var theme = saved === 'light' || saved === 'dark' ? saved : 'dark';
+          if (theme === 'dark') {
+            document.documentElement.classList.add('dark');
+          } else {
+            document.documentElement.classList.remove('dark');
+          }
+        } catch (e) {
+          document.documentElement.classList.add('dark');
+        }
+      })();
+    </script>
+    <meta
+      name="description"
+      content="Автоматический мониторинг новых сетов на 1001tracklists.com, загрузка MP3/M4A с обложкой и публикация в Telegram-канал с таймкодами и треклистом."
+    />
+    <meta property="og:title" content="SetCast — 1001Tracklists в Telegram" />
+    <meta
+      property="og:description"
+      content="Автоматический мониторинг новых сетов на 1001tracklists.com, загрузка MP3/M4A с обложкой и публикация в Telegram-канал с таймкодами и треклистом."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Manrope:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body class="bg-[#F8FAFC] text-slate-900 dark:bg-[#0B0E14] dark:text-slate-100 antialiased selection:bg-sky-500/30 selection:text-sky-900 dark:selection:text-sky-100 transition-colors duration-150">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

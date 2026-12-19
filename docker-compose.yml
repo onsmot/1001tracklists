@@ -1,0 +1,33 @@
+services:
+  bgutil:
+    image: brainicism/bgutil-ytdlp-pot-provider:2.0.2
+    container_name: setcast-bgutil
+    restart: unless-stopped
+    init: true
+    expose:
+      - "4416"
+
+  setcast:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: setcast
+    restart: unless-stopped
+    depends_on:
+      - bgutil
+    env_file:
+      - .env
+    environment:
+      BGUTIL_BASE_URL: http://bgutil:4416
+      HOST: 0.0.0.0
+      PORT: ${PORT:-8000}
+      DATA_DIR: /app/data
+      DIST_DIR: /app/dist
+      MAX_PER_RUN: ${MAX_PER_RUN:-8}
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - setcast_data:/app/data
+
+volumes:
+  setcast_data:

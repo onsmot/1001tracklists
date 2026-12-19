@@ -1,0 +1,62 @@
+flowchart TD
+    subgraph CTRL["Запуск и управление"]
+        direction TB
+        FE["Фронтенд<br/>(React SPA: AI Studio / GitHub Pages / Cloudflare Pages)"]
+        GHA["GitHub Actions<br/>(worker/gh_worker.py · cron & workflow_dispatch)"]
+    end
+
+    subgraph SYNC["Хранилище и синхронизация"]
+        direction TB
+        D1[("Cloudflare D1<br/>(источник истины)")]
+        CFW["Cloudflare Worker<br/>(API · cron · webhook · feed_cache)"]
+        CDB["CloudDbBridge<br/>(sync в начале → live-мутации → flush в конце)"]
+        LS[("LocalStore / SQLite<br/>(временный буфер прогона)")]
+
+        D1 <--> CFW
+        CFW <--> CDB
+        CDB <--> LS
+    end
+
+    subgraph EXEC["Исполнение задачи (Python)"]
+        direction TB
+        JR["JobRunner<br/>(очередь · батчинг · доотслеживание)"]
+        SCR["scraper.py<br/>(curl_cffi + httpx + bs4)"]
+        AUD["audio_pipeline.py<br/>(yt-dlp + bgutil + ffmpeg)"]
+        TGC["telegram_client.py<br/>(<= 48 МБ · Bot API)"]
+        MT["mtproto_client.py<br/>(> 48 МБ до 2 ГБ · Telethon)"]
+
+        JR -->|"1. парсинг"| SCR
+        JR -->|"2. звук"| AUD
+        JR -->|"3. отправка <= 48 МБ"| TGC
+        JR -->|"3. отправка > 48 МБ"| MT
+    end
+
+    subgraph EXT["Внешние сервисы"]
+        direction LR
+        TL["1001tracklists"]
+        MEDIA["SC / HT / YT / Apple / Mixcloud"]
+        TOOLS["bgutil (PO Token) / ffmpeg"]
+        TG["Telegram"]
+    end
+
+    FE <-->|"REST + D1 feed_cache"| CFW
+    CFW -.->|"запуск workflow<br/>(/actions/dispatch, cron)"| GHA
+    GHA ==> JR
+    JR <--> LS
+
+    SCR <--> TL
+    AUD <--> MEDIA
+    AUD <--> TOOLS
+    TGC <--> TG
+    MT <--> TG
+    TG -->|"webhook<br/>(связка постов и комментариев, /poll)"| CFW
+
+    classDef ctrl fill:#fce4ec,stroke:#c2185b,color:#1a1a1a
+    classDef sync fill:#e8f5e9,stroke:#2e7d32,color:#1a1a1a
+    classDef exec fill:#fff9c4,stroke:#f9a825,color:#1a1a1a
+    classDef ext fill:#e3f2fd,stroke:#1565c0,color:#1a1a1a
+
+    class FE,GHA ctrl
+    class D1,CFW,CDB,LS sync
+    class JR,SCR,AUD,TGC,MT exec
+    class TL,MEDIA,TOOLS,TG ext
