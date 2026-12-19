@@ -1,0 +1,180 @@
+"""Repository for application settings, auth hash, feed cache, cookies, and Telegram credentials."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Any
+
+from ..models import AppSettings, AutoPollState, CookiesPayload, TracklistSummary
+from ..utils import utc_now_iso
+from .base import BaseRepository
+
+
+class SettingsRepository(BaseRepository):
+    """Persists key-value configuration in SQLite with safe env-var fallbacks."""
+
+    def get_admin_password_hash(self) -> str | None:
+        """Return the stored salted ``scrypt`` admin password hash, if configured."""
+        return self.get_setting_raw("admin_auth_hash") or None
+
+    def set_admin_password_hash(self, hashed: str) -> None:
+        """Persist the salted ``scrypt`` admin password hash."""
+        self.set_setting_raw("admin_auth_hash", hashed)
+
+    def get_settings(self) -> AppSettings:
+        """Return persisted :class:`AppSettings`, falling back to defaults."""
+        raw = self.get_setting_json("app_settings")
+        try:
+            return AppSettings.from_dict(raw) if raw is not None else AppSettings()
+        except Exception:
+            return AppSettings()
+
+    def save_settings(self, settings: AppSettings) -> None:
+        """Persist :class:`AppSettings` as JSON."""
+        self.set_setting_json("app_settings", settings.to_dict())
+
+    def get_auto_poll_state(self) -> AutoPollState:
+        """Return the last scheduled auto-poll state."""
+        raw = self.get_setting_json("autopoll_state")
+        try:
+            return AutoPollState.from_dict(raw) if raw is not None else AutoPollState()
+        except Exception:
+            return AutoPollState()
+
+    def save_auto_poll_state(self, state: AutoPollState) -> None:
+        """Persist auto-poll timestamp and summary result."""
+        self.set_setting_json("autopoll_state", state.to_dict())
+
+    def save_feed_cache(self, items: list[TracklistSummary], source: str = "vps") -> dict[str, Any]:
+        """Cache up to 80 latest feed summaries in SQLite for fast UI bootstrap."""
+        payload = {
+            "updatedAt": utc_now_iso(),
+            "source": source,
+            "items": [it.to_dict() for it in items[:80]],
+        }
+        self.set_setting_json("feed_cache", payload)
+        return payload
+
+    def get_feed_cache(self) -> dict[str, Any] | None:
+        """Return the cached feed payload dict, if available."""
+        data = self.get_setting_json("feed_cache")
+        return data if isinstance(data, dict) else None
+
+    @staticmethod
+    def _parse_cookies_env(env_name: str) -> CookiesPayload | None:
+        raw = (os.environ.get(env_name) or "").strip()
+        if not raw:
+            return None
+        normalized = raw.replace("\r\n", "\n").replace("\r", "\n").strip()
+        lines = [
+            line.strip()
+            for line in normalized.split("\n")
+            if line.strip()
+            and ((line.strip().startswith("#HttpOnly_") and len(line.strip().split("\t")) >= 6)
+                 or (not line.strip().startswith("#") and "\t" in line.strip()))
+        ]
+        final_text = normalized + "\n" if normalized.startswith("#") else f"# Netscape HTTP Cookie File\n{normalized}\n"
+        return CookiesPayload(content=final_text, line_count=len(lines) or len(normalized.split("\n")))
+
+    def _get_cookies(self, key: str, env_name: str) -> CookiesPayload | None:
+        raw = self.get_setting_json(key)
+        if raw is not None:
+            try:
+                parsed = CookiesPayload.from_dict(raw)
+                if parsed:
+                    return parsed
+            except Exception:
+                pass
+        return self._parse_cookies_env(env_name)
+
+    def _save_cookies(self, key: str, payload: CookiesPayload | None, target_path: Path) -> None:
+        if payload is None:
+            self.delete_setting(key)
+            target_path.unlink(missing_ok=True)
+            return
+        self.set_setting_json(key, payload.to_dict())
+        self.sync_cookie_file(payload, target_path)
+
+    def sync_cookie_file(self, payload: CookiesPayload | None, target_path: Path) -> str | None:
+        """Materialize a Netscape cookie payload to disk with ``0600`` permissions."""
+        if not payload or not payload.content:
+            return None
+        try:
+            target_path.parent.mkdir(parents=True, exist_ok=True)
+            current = target_path.read_text(encoding="utf-8") if target_path.exists() else None
+            if current != payload.content:
+                target_path.write_text(payload.content, encoding="utf-8")
+                os.chmod(target_path, 0o600)
+            return str(target_path)
+        except Exception:
+            return None
+
+    def get_youtube_cookies(self) -> CookiesPayload | None:
+        """Return stored YouTube cookies or fall back to ``YOUTUBE_COOKIES`` env var."""
+        return self._get_cookies("youtube_cookies", "YOUTUBE_COOKIES")
+
+    def save_youtube_cookies(self, payload: CookiesPayload | None) -> None:
+        """Save or delete YouTube cookies and keep the disk file synchronized."""
+        self._save_cookies("youtube_cookies", payload, self.ctx.youtube_cookies_path)
+
+    def get_mixcloud_cookies(self) -> CookiesPayload | None:
+        """Return stored Mixcloud cookies or fall back to ``MIXCLOUD_COOKIES`` env var."""
+        return self._get_cookies("mixcloud_cookies", "MIXCLOUD_COOKIES")
+
+    def save_mixcloud_cookies(self, payload: CookiesPayload | None) -> None:
+        """Save or delete Mixcloud cookies and keep the disk file synchronized."""
+        self._save_cookies("mixcloud_cookies", payload, self.ctx.mixcloud_cookies_path)
+
+    def get_youtube_cookies_path(self) -> str | None:
+        """Ensure YouTube cookies exist on disk and return the path, if configured."""
+        return self.sync_cookie_file(self.get_youtube_cookies(), self.ctx.youtube_cookies_path)
+
+    def get_mixcloud_cookies_path(self) -> str | None:
+        """Ensure Mixcloud cookies exist on disk and return the path, if configured."""
+        return self.sync_cookie_file(self.get_mixcloud_cookies(), self.ctx.mixcloud_cookies_path)
+
+    def get_telegram_credentials(self) -> tuple[str, str]:
+        """Return ``(bot_token, channel_id)`` from env plus optional DB channel override."""
+        token = (os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip()
+        channel_id = (os.environ.get("TELEGRAM_CHANNEL_ID") or "").strip()
+        override = self.get_setting_raw("telegram_channel_override")
+        if override:
+            channel_id = override.strip()
+        return token, channel_id
+
+    def set_telegram_channel_id(self, channel_id: str) -> None:
+        """Store a runtime override for the target Telegram channel ID."""
+        self.set_setting_raw("telegram_channel_override", channel_id.strip())
+
+    def get_mtproto_credentials(self) -> dict[str, Any] | None:
+        """Return ``{api_id, api_hash, session_string}`` or ``None`` if unconfigured."""
+        raw_api_id = (os.environ.get("TELEGRAM_API_ID") or "").strip()
+        api_hash = (os.environ.get("TELEGRAM_API_HASH") or "").strip()
+        session = (os.environ.get("TELEGRAM_MTPROTO_SESSION") or "").strip()
+        try:
+            api_id = int(raw_api_id) if raw_api_id else 0
+        except ValueError:
+            api_id = 0
+
+        cfg = self.get_setting_json("mtproto_config")
+        if isinstance(cfg, dict):
+            api_id = int(cfg.get("apiId") or api_id)
+            api_hash = str(cfg.get("apiHash") or api_hash)
+            session = str(cfg.get("sessionString") or session)
+
+        if api_id <= 0 or not api_hash:
+            return None
+        return {"api_id": api_id, "api_hash": api_hash, "session_string": session}
+
+    def update_mtproto_session(self, session_string: str) -> None:
+        """Persist a refreshed Telethon ``StringSession`` alongside API credentials."""
+        if not session_string:
+            return
+        creds = self.get_mtproto_credentials()
+        if not creds:
+            return
+        self.set_setting_json(
+            "mtproto_config",
+            {"apiId": creds["api_id"], "apiHash": creds["api_hash"], "sessionString": session_string},
+        )

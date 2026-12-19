@@ -672,7 +672,7 @@ class AudioPipelineTests(unittest.TestCase):
                 }
             return {"media": []}
 
-        with patch("worker.audio_pipeline._bbc_fetch_json", side_effect=fake_fetch):
+        with patch("worker.media.bbc.bbc_fetch_json", side_effect=fake_fetch):
             resolved = resolve_bbc_audio_stream("m0035frv")
         self.assertEqual(resolved["kind"], "direct")
         self.assertEqual(resolved["bitrate"], 320)

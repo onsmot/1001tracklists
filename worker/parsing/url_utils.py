@@ -1,0 +1,181 @@
+"""URL validation, proxy checks, text cleanup, and anti-bot response helpers."""
+
+from __future__ import annotations
+
+import ipaddress
+import re
+import urllib.parse
+
+USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+)
+ALLOWED_TRACKLIST_HOSTS = {"www.1001tracklists.com", "1001tracklists.com", "1001.tl"}
+MIN_REQUEST_GAP_S = 4.5
+
+_DISCOVER_GENRE_SLUGS = [
+    "melodic-house-techno",
+    "techno",
+    "trance",
+    "progressive-house",
+    "tech-house",
+    "house",
+]
+
+
+class RateLimitError(RuntimeError):
+    """Raised when 1001Tracklists returns an anti-bot challenge or 429/403."""
+
+
+def clean_text(text: str) -> str:
+    """Collapse consecutive whitespace and trim leading/trailing spaces."""
+    return re.sub(r"\s+", " ", text or "").strip()
+
+
+def normalize_artwork_url(raw: str | None) -> str:
+    """Normalize a 1001Tracklists artwork URL, ignoring empty placeholder images.
+
+    Args:
+        raw: Relative, protocol-relative, or absolute image URL.
+
+    Returns:
+        Absolute HTTPS URL, or an empty string if missing/placeholder.
+    """
+    if not raw or "/images/static/empty.png" in raw or "empty.png" in raw:
+        return ""
+    raw = raw.strip()
+    if raw.startswith("//"):
+        return f"https:{raw}"
+    if raw.startswith("/"):
+        return f"https://www.1001tracklists.com{raw}"
+    return raw
+
+
+def assert_safe_tracklist_url(raw_url: str) -> str:
+    """Validate that *raw_url* points to an allowed 1001Tracklists host.
+
+    Args:
+        raw_url: Candidate tracklist page URL.
+
+    Returns:
+        Normalized HTTP(S) URL string.
+
+    Raises:
+        ValueError: If malformed, non-HTTP(S), or outside ``1001tracklists.com`` / ``1001.tl``.
+    """
+    try:
+        parsed = urllib.parse.urlsplit(raw_url.strip())
+    except Exception as exc:
+        raise ValueError(
+            "Некорректный URL. Укажите ссылку вида https://www.1001tracklists.com/tracklist/..."
+        ) from exc
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError("Разрешены только HTTP/HTTPS ссылки.")
+    host = (parsed.hostname or "").lower()
+    if host not in ALLOWED_TRACKLIST_HOSTS:
+        raise ValueError("Разрешены только ссылки с домена 1001tracklists.com или 1001.tl.")
+    return urllib.parse.urlunsplit(parsed)
+
+
+def split_performer_and_title(full_title: str) -> tuple[str, str]:
+    """Split a release title like ``"Artist - Show Name 2026-01-01"``.
+
+    Args:
+        full_title: Full tracklist title from 1001Tracklists.
+
+    Returns:
+        Tuple ``(performer, set_title)`` with any trailing ISO date stripped.
+    """
+    without_date = re.sub(r"\s+\d{4}-\d{2}-\d{2}$", "", full_title or "").strip()
+    sep_idx = without_date.find(" - ")
+    if sep_idx > 0:
+        return without_date[:sep_idx].strip(), without_date[sep_idx + 3 :].strip()
+    return "Various Artists", without_date
+
+
+def is_tailscale_cgnat_host(raw_url: str) -> bool:
+    """Return ``True`` if *raw_url* targets an IPv4 address in ``100.64.0.0/10``."""
+    try:
+        host = (urllib.parse.urlsplit(raw_url.strip()).hostname or "").lower()
+        ip = ipaddress.ip_address(host)
+        if ip.version != 4:
+            return False
+        net = ipaddress.ip_network("100.64.0.0/10")
+        return ip in net
+    except Exception:
+        return False
+
+
+def validate_proxy_url(raw_url: str) -> str:
+    """Validate an optional HTTP(S) proxy URL (Tailscale CGNAT addresses allowed).
+
+    Args:
+        raw_url: Raw proxy URL or empty string.
+
+    Returns:
+        Normalized proxy URL, or ``""`` when empty.
+
+    Raises:
+        ValueError: If malformed, non-HTTP(S), or pointing to a local/LAN IP.
+    """
+    trimmed = (raw_url or "").strip()
+    if not trimmed:
+        return ""
+    try:
+        parsed = urllib.parse.urlsplit(trimmed)
+    except Exception as exc:
+        raise ValueError("Некорректный формат прокси. Пример: http://user:pass@ip:port") from exc
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError("Поддерживаются только http:// и https:// прокси.")
+    host = (parsed.hostname or "").lower()
+    if not host:
+        raise ValueError("Некорректный адрес прокси.")
+    is_local = (
+        host in ("localhost", "127.0.0.1", "::1", "0.0.0.0")
+        or host.startswith("10.")
+        or host.startswith("192.168.")
+        or host.startswith("169.254.")
+        or bool(re.match(r"^172\.(1[6-9]|2\d|3[01])\.", host))
+    )
+    if is_local and not is_tailscale_cgnat_host(trimmed):
+        raise ValueError("Локальные и внутренние IP-адреса прокси запрещены.")
+    return urllib.parse.urlunsplit(parsed)
+
+
+def mask_proxy_url(raw_url: str) -> str:
+    """Hide proxy credentials while keeping scheme, host, and port visible."""
+    if not raw_url:
+        return ""
+    try:
+        parsed = urllib.parse.urlsplit(raw_url)
+        host = parsed.hostname or ""
+        port = f":{parsed.port}" if parsed.port else ""
+        auth = "***@" if parsed.username else ""
+        return f"{parsed.scheme}://{auth}{host}{port}"
+    except Exception:
+        return "configured"
+
+
+def is_anti_bot_response(status: int, html: str) -> bool:
+    """Detect whether an HTTP response is a 1001Tracklists anti-bot/overuse page.
+
+    Args:
+        status: HTTP status code.
+        html: Response body text.
+
+    Returns:
+        ``True`` if rate-limiting or a Turnstile challenge is detected.
+    """
+    if status in (403, 206, 429):
+        return True
+    if (
+        "turnstile-container" in html
+        or "limited due to overuse" in html
+        or "Please wait, you will be forwarded" in html
+    ):
+        return True
+    return False
+
+
+# Backwards-compatible private alias
+_clean_text = clean_text
