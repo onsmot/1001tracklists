@@ -1030,11 +1030,21 @@ class JobRunner:
         self.store.save_tracked_release(rel)
         return "updated"
 
-    def run_tracked_releases_check_once(self, *, allow_remote_scrape: bool = True) -> None:
+    def run_tracked_releases_check_once(
+        self,
+        *,
+        allow_remote_scrape: bool = True,
+        limit: int = 3,
+        min_age_seconds: int = 6 * 3600,
+    ) -> None:
         token, channel_id = self.store.get_telegram_credentials()
-        if not token or not channel_id:
+        if not token or not channel_id or int(limit) <= 0:
             return
-        due = self.get_due_tracked_releases(limit=3, min_age_seconds=6 * 3600, touch_updated_at=False)
+        due = self.get_due_tracked_releases(
+            limit=max(1, min(10, int(limit))),
+            min_age_seconds=max(3600, int(min_age_seconds)),
+            touch_updated_at=False,
+        )
         for idx, rel in enumerate(due):
             outcome = self.process_tracked_release(rel, allow_remote_scrape=allow_remote_scrape)
             if outcome == "rate_limited":

@@ -2,13 +2,13 @@ name: SetCast Worker 1 — Collector (Last Added)
 
 on:
   schedule:
-    - cron: '0 * * * *'
+    - cron: '13 * * * *'
   workflow_dispatch:
     inputs:
       max_enqueue:
-        description: 'Max new Last Added sets to enqueue per run (up to 100)'
+        description: 'Optional override (leave empty to use VPS UI settings)'
         required: false
-        default: '100'
+        default: ''
 
 concurrency:
   group: setcast-collector
@@ -35,5 +35,5 @@ jobs:
           VPS_BASE_URL: ${{ secrets.VPS_BASE_URL }}
           INGEST_SECRET: ${{ secrets.INGEST_SECRET }}
           TRACKLISTS_PROXY_URL: ${{ secrets.TRACKLISTS_PROXY_URL }}
-          MAX_ENQUEUE: ${{ github.event.inputs.max_enqueue || '100' }}
+          MAX_ENQUEUE: ${{ github.event.inputs.max_enqueue }}
         run: python -m worker.gha_collector --mode collect

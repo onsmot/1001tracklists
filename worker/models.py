@@ -505,6 +505,14 @@ class TrackedRelease:
         )
 
 
+def _clamp_int(val: Any, default: int, lo: int, hi: int) -> int:
+    try:
+        parsed = int(val)
+    except (TypeError, ValueError):
+        parsed = default
+    return max(lo, min(hi, parsed))
+
+
 @dataclass
 class AppSettings:
     audio_format: str = "mp3"
@@ -512,12 +520,28 @@ class AppSettings:
     split_long_sets: bool = False
     auto_poll_enabled: bool = True
     auto_poll_interval_minutes: int = 30
+    collector_max_enqueue: int = 100
+    enrich_mode: str = ""  # "" means inherit ENRICH_MODE from .env
+    enrich_interval_minutes: int = 30
+    enrich_max_per_run: int = 10
+    enrich_rate_limit_cooldown_minutes: int = 15
+    tracked_enabled: bool = True
+    tracked_interval_minutes: int = 20
+    tracked_min_age_hours: int = 6
+    tracked_max_per_run: int = 3
     auto_publish_genres: list[str] = field(default_factory=list)
     include_genres_hashtags: bool = True
     include_source_link: bool = True
     custom_footer: str = ""
     execution_backend: str = "vps"
     scraper_proxy_url: str = ""
+
+    def effective_enrich_mode(self, env_default: str = "local") -> str:
+        """Return DB override when valid, otherwise normalized env fallback."""
+        if self.enrich_mode in ("hybrid", "external", "local"):
+            return self.enrich_mode
+        clean_env = (env_default or "local").strip().lower()
+        return clean_env if clean_env in ("hybrid", "external", "local") else "local"
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {
@@ -526,6 +550,15 @@ class AppSettings:
             "splitLongSets": False,
             "autoPollEnabled": bool(self.auto_poll_enabled),
             "autoPollIntervalMinutes": int(self.auto_poll_interval_minutes),
+            "collectorMaxEnqueue": int(self.collector_max_enqueue),
+            "enrichMode": self.enrich_mode if self.enrich_mode in ("hybrid", "external", "local") else "",
+            "enrichIntervalMinutes": int(self.enrich_interval_minutes),
+            "enrichMaxPerRun": int(self.enrich_max_per_run),
+            "enrichRateLimitCooldownMinutes": int(self.enrich_rate_limit_cooldown_minutes),
+            "trackedEnabled": bool(self.tracked_enabled),
+            "trackedIntervalMinutes": int(self.tracked_interval_minutes),
+            "trackedMinAgeHours": int(self.tracked_min_age_hours),
+            "trackedMaxPerRun": int(self.tracked_max_per_run),
             "autoPublishGenres": list(self.auto_publish_genres),
             "includeGenresHashtags": bool(self.include_genres_hashtags),
             "includeSourceLink": bool(self.include_source_link),
@@ -540,18 +573,27 @@ class AppSettings:
     def from_dict(cls, raw: dict[str, Any] | None) -> AppSettings:
         if not isinstance(raw, dict):
             return cls()
-        interval = raw.get("autoPollIntervalMinutes", 30)
-        try:
-            interval_int = max(5, min(360, int(interval)))
-        except (TypeError, ValueError):
-            interval_int = 30
         auto_poll = raw.get("autoPollEnabled")
+        tracked_en = raw.get("trackedEnabled")
+        raw_mode = str(raw.get("enrichMode") or "").strip().lower()
+        enrich_mode = raw_mode if raw_mode in ("hybrid", "external", "local") else ""
         return cls(
             audio_format="m4a" if raw.get("audioFormat") == "m4a" else "mp3",
             publish_mode=str(raw.get("publishMode") or "photo_then_audio"),
             split_long_sets=False,
             auto_poll_enabled=True if auto_poll is None else bool(auto_poll),
-            auto_poll_interval_minutes=interval_int,
+            auto_poll_interval_minutes=_clamp_int(raw.get("autoPollIntervalMinutes", 30), 30, 5, 360),
+            collector_max_enqueue=_clamp_int(raw.get("collectorMaxEnqueue", 100), 100, 1, 100),
+            enrich_mode=enrich_mode,
+            enrich_interval_minutes=_clamp_int(raw.get("enrichIntervalMinutes", 30), 30, 5, 180),
+            enrich_max_per_run=_clamp_int(raw.get("enrichMaxPerRun", 10), 10, 1, 20),
+            enrich_rate_limit_cooldown_minutes=_clamp_int(
+                raw.get("enrichRateLimitCooldownMinutes", 15), 15, 5, 120
+            ),
+            tracked_enabled=True if tracked_en is None else bool(tracked_en),
+            tracked_interval_minutes=_clamp_int(raw.get("trackedIntervalMinutes", 20), 20, 10, 720),
+            tracked_min_age_hours=_clamp_int(raw.get("trackedMinAgeHours", 6), 6, 1, 48),
+            tracked_max_per_run=_clamp_int(raw.get("trackedMaxPerRun", 3), 3, 0, 10),
             auto_publish_genres=[str(g) for g in (raw.get("autoPublishGenres") or []) if g],
             include_genres_hashtags=bool(raw.get("includeGenresHashtags", True)),
             include_source_link=bool(raw.get("includeSourceLink", True)),

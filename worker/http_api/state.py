@@ -11,9 +11,11 @@ from pathlib import Path
 from typing import Any
 
 from ..auth import SessionManager, mask_secret, verify_password
+from ..gha_trigger import get_gha_dispatch_config
 from ..job_runner import JobRunner
 from ..local_store import LocalStore
 from ..models import TrackItem
+from ..parsing import mask_proxy_url
 from ..scraper import ScraperClient
 from ..telegram import telegram_request
 from ..utils import normalize_chat_key
@@ -53,6 +55,7 @@ class SetCastServerState:
     admin_secret: str = ""
     ingest_secret: str = ""
     enrich_mode: str = "local"
+    env_proxy_url: str = ""
     webhook_secret: str = ""
     allowed_origin: str = ""
     public_base_url: str = ""
@@ -64,6 +67,26 @@ class SetCastServerState:
     telegram_meta_cache: dict[str, Any] = field(default_factory=dict)
     telegram_meta_checked_at: float = 0.0
     setup_lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def effective_enrich_mode(self) -> str:
+        """Return active enrich mode: SQLite UI override if set, otherwise ``ENRICH_MODE`` env."""
+        return self.store.get_settings().effective_enrich_mode(self.enrich_mode)
+
+    def build_pipeline_runtime(self) -> dict[str, Any]:
+        """Return non-secret runtime info showing which source of truth is active."""
+        settings = self.store.get_settings()
+        env_clean = (self.enrich_mode or "local").strip().lower()
+        env_mode = env_clean if env_clean in ("hybrid", "external", "local") else "local"
+        eff_mode = settings.effective_enrich_mode(env_mode)
+        eff_proxy = self.scraper.proxy_url or ""
+        return {
+            "effectiveEnrichMode": eff_mode,
+            "envEnrichMode": env_mode,
+            "envProxyConfigured": bool(self.env_proxy_url),
+            "effectiveProxyMasked": mask_proxy_url(eff_proxy),
+            "ghaDispatchConfigured": get_gha_dispatch_config() is not None,
+            "activeSource": "ui" if settings.enrich_mode in ("hybrid", "external", "local") else "env",
+        }
 
     def is_auth_configured(self) -> bool:
         """Return ``True`` when an env secret or stored admin password hash exists."""
@@ -180,6 +203,7 @@ class SetCastServerState:
         mc_cookies = self.store.get_mixcloud_cookies()
         return {
             "settings": settings.to_dict(),
+            "pipelineRuntime": self.build_pipeline_runtime(),
             "autoPollState": auto_poll.to_dict(),
             "youtubeCookies": (
                 {"lineCount": yt_cookies.line_count, "updatedAt": yt_cookies.updated_at}

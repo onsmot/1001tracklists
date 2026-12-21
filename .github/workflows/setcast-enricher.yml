@@ -2,17 +2,17 @@ name: SetCast Worker 2 — Enricher & Tracked Refresh
 
 on:
   schedule:
-    - cron: '*/30 * * * *'
+    - cron: '23,53 * * * *'
   workflow_dispatch:
     inputs:
       max_enrich:
-        description: 'Max discovered sets to enrich per run'
+        description: 'Optional override (leave empty to use VPS UI settings)'
         required: false
-        default: '10'
+        default: ''
       max_tracked:
-        description: 'Max stale tracked releases to re-check per run'
+        description: 'Optional override (leave empty to use VPS UI settings)'
         required: false
-        default: '3'
+        default: ''
 
 concurrency:
   group: setcast-enricher
@@ -39,6 +39,6 @@ jobs:
           VPS_BASE_URL: ${{ secrets.VPS_BASE_URL }}
           INGEST_SECRET: ${{ secrets.INGEST_SECRET }}
           TRACKLISTS_PROXY_URL: ${{ secrets.TRACKLISTS_PROXY_URL }}
-          MAX_ENRICH: ${{ github.event.inputs.max_enrich || '10' }}
-          MAX_TRACKED: ${{ github.event.inputs.max_tracked || '3' }}
+          MAX_ENRICH: ${{ github.event.inputs.max_enrich }}
+          MAX_TRACKED: ${{ github.event.inputs.max_tracked }}
         run: python -m worker.gha_collector --mode enrich

@@ -338,6 +338,96 @@ class LastAddedPipelineTests(unittest.TestCase):
                 server.server_close()
                 store.close()
 
+    def test_unified_settings_and_internal_config(self) -> None:
+        from worker.http_api.post_handlers import handle_save_settings
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            data_dir = Path(tmpdir) / "data"
+            dist_dir = Path(tmpdir) / "dist"
+            dist_dir.mkdir(parents=True)
+            (dist_dir / "index.html").write_text("<html>SetCast</html>", encoding="utf-8")
+
+            store = LocalStore(data_dir=data_dir)
+            scraper = ScraperClient(proxy_url="http://100.102.210.104:8080")
+            runner = JobRunner(store=store, scraper=scraper)
+            state = SetCastServerState(
+                store=store,
+                scraper=scraper,
+                runner=runner,
+                dist_dir=dist_dir,
+                wake_event=threading.Event(),
+                ingest_secret="ing_secret_cfg",
+                enrich_mode="external",
+                env_proxy_url="http://100.102.210.104:8080",
+            )
+            server = create_http_server("127.0.0.1", 0, state)
+            port = server.server_address[1]
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            base = f"http://127.0.0.1:{port}"
+
+            def req(method: str, path: str, token: str | None = None) -> tuple[int, dict]:
+                hdrs = {"Authorization": f"Bearer {token}"} if token else {}
+                r = urllib.request.Request(f"{base}{path}", headers=hdrs, method=method)
+                try:
+                    with urllib.request.urlopen(r, timeout=5) as resp:
+                        return resp.status, json.loads(resp.read().decode("utf-8"))
+                except urllib.error.HTTPError as exc:
+                    return exc.code, json.loads(exc.read().decode("utf-8"))
+
+            try:
+                # Auth required on /api/internal/config
+                self.assertEqual(req("GET", "/api/internal/config")[0], 401)
+                code, cfg0 = req("GET", "/api/internal/config", token="ing_secret_cfg")
+                self.assertEqual(code, 200)
+                self.assertEqual(cfg0["enrichMode"], "external")
+                self.assertEqual(cfg0["collectorMaxEnqueue"], 100)
+                self.assertEqual(cfg0["enrichMaxPerRun"], 10)
+                self.assertNotIn("ing_secret_cfg", json.dumps(cfg0))
+
+                # Invalid local LAN proxy rejected cleanly
+                bad_code, _ = handle_save_settings(
+                    state, {"key": "app_settings", "value": {"scraperProxyUrl": "http://192.168.1.1:8080"}}
+                )
+                self.assertEqual(bad_code, 400)
+
+                # UI override wins over .env immediately without restart
+                ok_code, saved = handle_save_settings(
+                    state,
+                    {
+                        "key": "app_settings",
+                        "value": {
+                            "enrichMode": "hybrid",
+                            "collectorMaxEnqueue": 55,
+                            "enrichMaxPerRun": 6,
+                            "enrichRateLimitCooldownMinutes": 25,
+                            "trackedEnabled": False,
+                            "trackedMaxPerRun": 4,
+                            "trackedMinAgeHours": 12,
+                            "scraperProxyUrl": "http://100.102.210.104:8888",
+                        },
+                    },
+                )
+                self.assertEqual(ok_code, 200)
+                self.assertEqual(saved["pipelineRuntime"]["effectiveEnrichMode"], "hybrid")
+                self.assertEqual(saved["pipelineRuntime"]["activeSource"], "ui")
+                self.assertEqual(state.scraper.proxy_url, "http://100.102.210.104:8888")
+
+                code, cfg1 = req("GET", "/api/internal/config", token="ing_secret_cfg")
+                self.assertEqual(code, 200)
+                self.assertEqual(cfg1["enrichMode"], "hybrid")
+                self.assertEqual(cfg1["collectorMaxEnqueue"], 55)
+                self.assertEqual(cfg1["enrichMaxPerRun"], 6)
+                self.assertEqual(cfg1["enrichRateLimitCooldownMinutes"], 25)
+                self.assertFalse(cfg1["trackedEnabled"])
+
+                # Clearing UI proxy falls back cleanly to .env proxy
+                handle_save_settings(state, {"key": "app_settings", "value": {"scraperProxyUrl": ""}})
+                self.assertEqual(state.scraper.proxy_url, "http://100.102.210.104:8080")
+            finally:
+                server.shutdown()
+                server.server_close()
+                store.close()
+
 
 if __name__ == "__main__":
     unittest.main()

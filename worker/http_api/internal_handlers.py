@@ -95,12 +95,31 @@ def _sanitize_details_payload(raw: dict[str, Any], fallback_id: str, fallback_ur
     )
 
 
+def handle_internal_config(state: SetCastServerState) -> tuple[int, dict[str, Any]]:
+    """Return non-secret live pipeline settings so GHA follows VPS SQLite as single source of truth."""
+    settings = state.store.get_settings()
+    return 200, {
+        "ok": True,
+        "enrichMode": state.effective_enrich_mode(),
+        "autoPollEnabled": bool(settings.auto_poll_enabled),
+        "autoPollIntervalMinutes": int(settings.auto_poll_interval_minutes),
+        "collectorMaxEnqueue": int(settings.collector_max_enqueue),
+        "enrichIntervalMinutes": int(settings.enrich_interval_minutes),
+        "enrichMaxPerRun": int(settings.enrich_max_per_run),
+        "enrichRateLimitCooldownMinutes": int(settings.enrich_rate_limit_cooldown_minutes),
+        "trackedEnabled": bool(settings.tracked_enabled),
+        "trackedIntervalMinutes": int(settings.tracked_interval_minutes),
+        "trackedMinAgeHours": int(settings.tracked_min_age_hours),
+        "trackedMaxPerRun": int(settings.tracked_max_per_run),
+    }
+
+
 def handle_internal_status(state: SetCastServerState) -> tuple[int, dict[str, Any]]:
     """Return compact pipeline counters for internal worker monitoring."""
     head = state.store.get_head_unfinished_job()
     return 200, {
         "ok": True,
-        "enrichMode": state.enrich_mode,
+        "enrichMode": state.effective_enrich_mode(),
         "queueStats": state.store.queue_stats(),
         "cursorCount": len(state.store.get_feed_cursor()),
         "headJob": (
@@ -139,10 +158,11 @@ def handle_internal_feed_ingest(state: SetCastServerState, body: dict[str, Any])
 
     raw_source = str(body.get("source") or "gha").strip().lower()
     source = raw_source if raw_source in ("gha", "cf", "vps", "external") else "gha"
+    settings = state.store.get_settings()
     try:
-        max_enq = int(body.get("maxEnqueue") or state.max_per_run)
+        max_enq = int(body.get("maxEnqueue") or settings.collector_max_enqueue or state.max_per_run)
     except (TypeError, ValueError):
-        max_enq = state.max_per_run
+        max_enq = settings.collector_max_enqueue or state.max_per_run
     update_cursor = bool(body.get("updateCursor", True))
 
     res = state.runner.ingest_feed_items(
@@ -215,15 +235,16 @@ def handle_internal_enrich_result(state: SetCastServerState, body: dict[str, Any
         }
 
     if rate_limited:
+        default_cd = state.store.get_settings().enrich_rate_limit_cooldown_minutes * 60
         try:
-            cooldown_s = int(body.get("cooldownSeconds") or 900)
+            cooldown_s = int(body.get("cooldownSeconds") or default_cd)
         except (TypeError, ValueError):
-            cooldown_s = 900
+            cooldown_s = default_cd
         updated = state.runner.apply_enrich_result(
             job_id,
             rate_limited=True,
             error=error_text,
-            cooldown_seconds=max(60, min(3600, cooldown_s)),
+            cooldown_seconds=max(60, min(7200, cooldown_s)),
         )
         return 200, {"ok": True, "job": updated.to_dict() if updated else None}
 
@@ -231,10 +252,17 @@ def handle_internal_enrich_result(state: SetCastServerState, body: dict[str, Any
     return 200, {"ok": True, "job": updated.to_dict() if updated else None}
 
 
-def handle_internal_tracked_next(state: SetCastServerState, limit: int = 3) -> tuple[int, dict[str, Any]]:
-    """Return up to *limit* tracked releases older than 6h for GHA refresh."""
-    cap = max(1, min(10, int(limit)))
-    due = state.runner.get_due_tracked_releases(limit=cap, min_age_seconds=6 * 3600, touch_updated_at=True)
+def handle_internal_tracked_next(state: SetCastServerState, limit: int | None = None) -> tuple[int, dict[str, Any]]:
+    """Return up to *limit* tracked releases older than configured min age for GHA refresh."""
+    settings = state.store.get_settings()
+    if not settings.tracked_enabled:
+        return 200, {"ok": True, "releases": []}
+    eff_limit = settings.tracked_max_per_run if limit is None else int(limit)
+    if eff_limit <= 0:
+        return 200, {"ok": True, "releases": []}
+    cap = max(1, min(10, eff_limit))
+    min_age_s = max(1, int(settings.tracked_min_age_hours)) * 3600
+    due = state.runner.get_due_tracked_releases(limit=cap, min_age_seconds=min_age_s, touch_updated_at=True)
     return 200, {
         "ok": True,
         "releases": [

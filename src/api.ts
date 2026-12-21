@@ -7,6 +7,7 @@ import {
   type FeedCachePayload,
   type GenreOption,
   type MixcloudCookiesStatus,
+  type PipelineRuntimeInfo,
   type PublishedRecord,
   type PublishJob,
   type PublishMode,
@@ -25,6 +26,7 @@ import {
 
 interface BootstrapPayload {
   settings: Partial<AppSettings> | null;
+  pipelineRuntime?: PipelineRuntimeInfo | null;
   autoPollState: {
     lastPollAt: string | null;
     lastPollResult: { scanned: number; enqueued: number } | null;
@@ -51,6 +53,15 @@ const DEFAULT_SETTINGS: AppSettings = {
   splitLongSets: false,
   autoPollEnabled: true,
   autoPollIntervalMinutes: 30,
+  collectorMaxEnqueue: 100,
+  enrichMode: '',
+  enrichIntervalMinutes: 30,
+  enrichMaxPerRun: 10,
+  enrichRateLimitCooldownMinutes: 15,
+  trackedEnabled: true,
+  trackedIntervalMinutes: 20,
+  trackedMinAgeHours: 6,
+  trackedMaxPerRun: 3,
   autoPublishGenres: [],
   includeGenresHashtags: true,
   includeSourceLink: true,
@@ -400,7 +411,9 @@ export async function fetchSettings(): Promise<{
   };
 }
 
-export async function saveSettings(patch: Partial<AppSettings>): Promise<{ settings: AppSettings }> {
+export async function saveSettings(
+  patch: Partial<AppSettings>,
+): Promise<{ settings: AppSettings; pipelineRuntime?: PipelineRuntimeInfo | null }> {
   const current = (await fetchSettings()).settings;
   const updated: AppSettings = {
     ...current,
@@ -411,13 +424,51 @@ export async function saveSettings(patch: Partial<AppSettings>): Promise<{ setti
       5,
       Math.min(360, Number(patch.autoPollIntervalMinutes ?? current.autoPollIntervalMinutes) || 30),
     ),
+    collectorMaxEnqueue: Math.max(
+      1,
+      Math.min(100, Number(patch.collectorMaxEnqueue ?? current.collectorMaxEnqueue) || 100),
+    ),
+    enrichIntervalMinutes: Math.max(
+      5,
+      Math.min(180, Number(patch.enrichIntervalMinutes ?? current.enrichIntervalMinutes) || 30),
+    ),
+    enrichMaxPerRun: Math.max(
+      1,
+      Math.min(20, Number(patch.enrichMaxPerRun ?? current.enrichMaxPerRun) || 10),
+    ),
+    enrichRateLimitCooldownMinutes: Math.max(
+      5,
+      Math.min(
+        120,
+        Number(patch.enrichRateLimitCooldownMinutes ?? current.enrichRateLimitCooldownMinutes) || 15,
+      ),
+    ),
+    trackedIntervalMinutes: Math.max(
+      10,
+      Math.min(720, Number(patch.trackedIntervalMinutes ?? current.trackedIntervalMinutes) || 20),
+    ),
+    trackedMinAgeHours: Math.max(
+      1,
+      Math.min(48, Number(patch.trackedMinAgeHours ?? current.trackedMinAgeHours) || 6),
+    ),
+    trackedMaxPerRun: Math.max(
+      0,
+      Math.min(10, Number(patch.trackedMaxPerRun ?? current.trackedMaxPerRun ?? 3)),
+    ),
   };
-  await apiFetch('/api/settings', {
+  const res = await apiFetch<{
+    ok: boolean;
+    settings?: Partial<AppSettings>;
+    pipelineRuntime?: PipelineRuntimeInfo | null;
+  }>('/api/settings', {
     method: 'PUT',
     body: JSON.stringify({ key: 'app_settings', value: updated }),
   });
   invalidateBootstrapCache();
-  return { settings: updated };
+  return {
+    settings: { ...DEFAULT_SETTINGS, ...(res.settings || updated) },
+    pipelineRuntime: res.pipelineRuntime ?? null,
+  };
 }
 
 export async function fetchYouTubeCookies(): Promise<{ cookies: YouTubeCookiesStatus }> {

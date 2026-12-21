@@ -19,6 +19,7 @@ from ..telegram import telegram_request
 from ..telegram_webhook import handle_telegram_update
 from ..utils import utc_now_iso
 from .internal_handlers import (
+    handle_internal_config,
     handle_internal_enrich_next,
     handle_internal_enrich_result,
     handle_internal_feed_ingest,
@@ -123,19 +124,27 @@ class SetCastHandler(BaseApiHandler):
                 code, payload = handle_internal_status(self.state)
                 self.send_json(code, payload)
                 return
+            if path == "/api/internal/config":
+                code, payload = handle_internal_config(self.state)
+                self.send_json(code, payload)
+                return
             if path == "/api/internal/enrich/next":
+                default_enrich = self.state.store.get_settings().enrich_max_per_run
+                raw_lim = (qs.get("limit", [""])[0] or "").strip()
                 try:
-                    limit = int((qs.get("limit", ["8"])[0] or "8").strip())
+                    limit = int(raw_lim) if raw_lim else default_enrich
                 except ValueError:
-                    limit = 8
+                    limit = default_enrich
                 code, payload = handle_internal_enrich_next(self.state, limit=limit)
                 self.send_json(code, payload)
                 return
             if path == "/api/internal/tracked/next":
+                raw_lim = (qs.get("limit", [""])[0] or "").strip()
+                limit: int | None
                 try:
-                    limit = int((qs.get("limit", ["3"])[0] or "3").strip())
+                    limit = int(raw_lim) if raw_lim else None
                 except ValueError:
-                    limit = 3
+                    limit = None
                 code, payload = handle_internal_tracked_next(self.state, limit=limit)
                 self.send_json(code, payload)
                 return

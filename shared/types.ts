@@ -161,18 +161,38 @@ export interface PublishedRecord {
   updatedAt?: string;
 }
 
+export type EnrichMode = 'hybrid' | 'external' | 'local';
+
 export interface AppSettings {
   audioFormat: AudioFormat;
   publishMode: PublishMode;
   splitLongSets: boolean;
   autoPollEnabled: boolean;
   autoPollIntervalMinutes: number;
+  collectorMaxEnqueue: number;
+  enrichMode?: EnrichMode | '';
+  enrichIntervalMinutes: number;
+  enrichMaxPerRun: number;
+  enrichRateLimitCooldownMinutes: number;
+  trackedEnabled: boolean;
+  trackedIntervalMinutes: number;
+  trackedMinAgeHours: number;
+  trackedMaxPerRun: number;
   autoPublishGenres: string[];
   includeGenresHashtags: boolean;
   includeSourceLink: boolean;
   customFooter: string;
   executionBackend?: 'vps';
   scraperProxyUrl?: string;
+}
+
+export interface PipelineRuntimeInfo {
+  effectiveEnrichMode: EnrichMode;
+  envEnrichMode: EnrichMode;
+  envProxyConfigured: boolean;
+  effectiveProxyMasked: string;
+  ghaDispatchConfigured: boolean;
+  activeSource: 'ui' | 'env';
 }
 
 export interface TelegramConfigStatus {

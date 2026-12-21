@@ -18,8 +18,10 @@ import { fetchVpsHealth, setupTelegramWebhook } from '../api.ts';
 import type {
   AppSettings,
   AudioFormat,
+  EnrichMode,
   GenreOption,
   MixcloudCookiesStatus,
+  PipelineRuntimeInfo,
   PublishMode,
   TelegramConfigStatus,
   VpsHealthReport,
@@ -28,6 +30,7 @@ import type {
 
 interface SettingsViewProps {
   settings: AppSettings;
+  pipelineRuntime?: PipelineRuntimeInfo | null;
   genres: GenreOption[];
   telegramConfig: TelegramConfigStatus;
   youtubeCookiesStatus: YouTubeCookiesStatus;
@@ -52,6 +55,7 @@ interface SettingsViewProps {
 
 export function SettingsView({
   settings,
+  pipelineRuntime,
   genres,
   telegramConfig,
   youtubeCookiesStatus,
@@ -601,36 +605,214 @@ export function SettingsView({
         </div>
 
         <div className="pt-4 border-t border-slate-200 dark:border-white/10 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <label className="flex items-center gap-2.5 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={draft.autoPollEnabled}
-                onChange={(e) => setDraft({ ...draft, autoPollEnabled: e.target.checked })}
-                className="rounded border-slate-300 dark:border-white/20 bg-transparent text-sky-500"
-              />
-              <span className="text-sm font-medium text-slate-800 dark:text-slate-200">
-                Автоматически отслеживать и ставить в очередь новые сеты
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Конвейер и расписание (единый источник истины)
+              </h3>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                Приоритет: эти настройки (SQLite) → значения из <span className="font-mono">.env</span> → запасной крон GitHub Actions (автоматически читает конфиг с VPS).
+              </p>
+            </div>
+            {pipelineRuntime && (
+              <span className="text-[11px] font-mono text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                Активно: {pipelineRuntime.effectiveEnrichMode} ({pipelineRuntime.activeSource === 'ui' ? 'из UI' : 'из .env'})
               </span>
-            </label>
+            )}
+          </div>
 
-            <div className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
-              <span>Интервал (мин):</span>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                Режим парсинга 1001Tracklists
+              </label>
+              <select
+                value={draft.enrichMode || ''}
+                onChange={(e) => setDraft({ ...draft, enrichMode: e.target.value as EnrichMode | '' })}
+                className="w-full h-10 px-3 text-sm bg-slate-50 dark:bg-[#0B0E14] border border-slate-200 dark:border-white/10 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-sky-500"
+              >
+                <option value="">
+                  {`По умолчанию из .env (${pipelineRuntime?.envEnrichMode || 'hybrid'})`}
+                </option>
+                <option value="hybrid">hybrid — GHA + VPS (через прокси)</option>
+                <option value="external">external — только GitHub Actions</option>
+                <option value="local">local — только VPS (через прокси)</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                Прокси для VPS (переопределяет .env, можно Tailscale)
+              </label>
               <input
-                type="number"
-                min={5}
-                max={360}
-                value={draft.autoPollIntervalMinutes}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    autoPollIntervalMinutes: Number(e.target.value) || 30,
-                  })
+                type="text"
+                value={draft.scraperProxyUrl || ''}
+                onChange={(e) => setDraft({ ...draft, scraperProxyUrl: e.target.value })}
+                placeholder={
+                  pipelineRuntime?.envProxyConfigured
+                    ? `Пусто = использовать .env (${pipelineRuntime.effectiveProxyMasked || 'настроен'})`
+                    : 'http://100.102.210.104:8080'
                 }
-                className="w-20 h-8 px-2 text-xs bg-slate-50 dark:bg-[#0B0E14] border border-slate-200 dark:border-white/10 rounded-lg text-slate-900 dark:text-slate-100 font-mono tabular-nums focus:outline-none focus:border-sky-500"
+                className="w-full h-10 px-3 text-xs bg-slate-50 dark:bg-[#0B0E14] border border-slate-200 dark:border-white/10 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 font-mono focus:outline-none focus:border-sky-500"
               />
             </div>
           </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            {/* Worker 1: Collector */}
+            <div className="rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-[#0B0E14]/60 p-3.5 space-y-3">
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={draft.autoPollEnabled}
+                  onChange={(e) => setDraft({ ...draft, autoPollEnabled: e.target.checked })}
+                  className="rounded border-slate-300 dark:border-white/20 bg-transparent text-sky-500"
+                />
+                <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  Воркер 1 — Сбор Last Added
+                </span>
+              </label>
+              <div className="space-y-2 text-xs text-slate-700 dark:text-slate-300">
+                <label className="flex items-center justify-between gap-2">
+                  <span>Интервал (мин)</span>
+                  <input
+                    type="number"
+                    min={5}
+                    max={360}
+                    value={draft.autoPollIntervalMinutes}
+                    onChange={(e) =>
+                      setDraft({ ...draft, autoPollIntervalMinutes: Number(e.target.value) || 30 })
+                    }
+                    className="w-20 h-8 px-2 text-xs bg-white dark:bg-[#121721] border border-slate-200 dark:border-white/10 rounded-lg text-slate-900 dark:text-slate-100 font-mono tabular-nums focus:outline-none focus:border-sky-500"
+                  />
+                </label>
+                <label className="flex items-center justify-between gap-2">
+                  <span>Макс. за запуск</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={100}
+                    value={draft.collectorMaxEnqueue}
+                    onChange={(e) =>
+                      setDraft({ ...draft, collectorMaxEnqueue: Number(e.target.value) || 100 })
+                    }
+                    className="w-20 h-8 px-2 text-xs bg-white dark:bg-[#121721] border border-slate-200 dark:border-white/10 rounded-lg text-slate-900 dark:text-slate-100 font-mono tabular-nums focus:outline-none focus:border-sky-500"
+                  />
+                </label>
+              </div>
+            </div>
+
+            {/* Worker 2: Enricher */}
+            <div className="rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-[#0B0E14]/60 p-3.5 space-y-3">
+              <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                Воркер 2 — Обогащение
+              </div>
+              <div className="space-y-2 text-xs text-slate-700 dark:text-slate-300">
+                <label className="flex items-center justify-between gap-2">
+                  <span>Период запуска (мин)</span>
+                  <input
+                    type="number"
+                    min={5}
+                    max={180}
+                    value={draft.enrichIntervalMinutes}
+                    onChange={(e) =>
+                      setDraft({ ...draft, enrichIntervalMinutes: Number(e.target.value) || 30 })
+                    }
+                    className="w-20 h-8 px-2 text-xs bg-white dark:bg-[#121721] border border-slate-200 dark:border-white/10 rounded-lg text-slate-900 dark:text-slate-100 font-mono tabular-nums focus:outline-none focus:border-sky-500"
+                  />
+                </label>
+                <label className="flex items-center justify-between gap-2">
+                  <span>Макс. за запуск</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={20}
+                    value={draft.enrichMaxPerRun}
+                    onChange={(e) =>
+                      setDraft({ ...draft, enrichMaxPerRun: Number(e.target.value) || 10 })
+                    }
+                    className="w-20 h-8 px-2 text-xs bg-white dark:bg-[#121721] border border-slate-200 dark:border-white/10 rounded-lg text-slate-900 dark:text-slate-100 font-mono tabular-nums focus:outline-none focus:border-sky-500"
+                  />
+                </label>
+                <label className="flex items-center justify-between gap-2">
+                  <span>Пауза при лимите (мин)</span>
+                  <input
+                    type="number"
+                    min={5}
+                    max={120}
+                    value={draft.enrichRateLimitCooldownMinutes}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        enrichRateLimitCooldownMinutes: Number(e.target.value) || 15,
+                      })
+                    }
+                    className="w-20 h-8 px-2 text-xs bg-white dark:bg-[#121721] border border-slate-200 dark:border-white/10 rounded-lg text-slate-900 dark:text-slate-100 font-mono tabular-nums focus:outline-none focus:border-sky-500"
+                  />
+                </label>
+              </div>
+            </div>
+
+            {/* Tracked releases follow-up */}
+            <div className="rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-[#0B0E14]/60 p-3.5 space-y-3">
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={draft.trackedEnabled}
+                  onChange={(e) => setDraft({ ...draft, trackedEnabled: e.target.checked })}
+                  className="rounded border-slate-300 dark:border-white/20 bg-transparent text-sky-500"
+                />
+                <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  Доотслеживание старых
+                </span>
+              </label>
+              <div className="space-y-2 text-xs text-slate-700 dark:text-slate-300">
+                <label className="flex items-center justify-between gap-2">
+                  <span>Интервал VPS (мин)</span>
+                  <input
+                    type="number"
+                    min={10}
+                    max={720}
+                    value={draft.trackedIntervalMinutes}
+                    onChange={(e) =>
+                      setDraft({ ...draft, trackedIntervalMinutes: Number(e.target.value) || 20 })
+                    }
+                    className="w-20 h-8 px-2 text-xs bg-white dark:bg-[#121721] border border-slate-200 dark:border-white/10 rounded-lg text-slate-900 dark:text-slate-100 font-mono tabular-nums focus:outline-none focus:border-sky-500"
+                  />
+                </label>
+                <label className="flex items-center justify-between gap-2">
+                  <span>Возраст релиза (ч)</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={48}
+                    value={draft.trackedMinAgeHours}
+                    onChange={(e) =>
+                      setDraft({ ...draft, trackedMinAgeHours: Number(e.target.value) || 6 })
+                    }
+                    className="w-20 h-8 px-2 text-xs bg-white dark:bg-[#121721] border border-slate-200 dark:border-white/10 rounded-lg text-slate-900 dark:text-slate-100 font-mono tabular-nums focus:outline-none focus:border-sky-500"
+                  />
+                </label>
+                <label className="flex items-center justify-between gap-2">
+                  <span>Макс. за запуск</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={10}
+                    value={draft.trackedMaxPerRun}
+                    onChange={(e) =>
+                      setDraft({ ...draft, trackedMaxPerRun: Math.max(0, Number(e.target.value) || 0) })
+                    }
+                    className="w-20 h-8 px-2 text-xs bg-white dark:bg-[#121721] border border-slate-200 dark:border-white/10 rounded-lg text-slate-900 dark:text-slate-100 font-mono tabular-nums focus:outline-none focus:border-sky-500"
+                  />
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+            Изменения применяются сразу без перезапуска Docker. Резервный крон GitHub: коллектор <span className="font-mono">13 * * * *</span>, энричер <span className="font-mono">23,53 * * * *</span> (если задан <span className="font-mono">GITHUB_TOKEN</span>, VPS сам вызывает GHA точнее).
+          </p>
 
           <div>
             <div className="text-xs font-medium text-slate-700 dark:text-slate-300 mb-2">

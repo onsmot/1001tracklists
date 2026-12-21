@@ -20,6 +20,7 @@ import type {
   AuthStatus,
   GenreOption,
   MixcloudCookiesStatus,
+  PipelineRuntimeInfo,
   PublishedRecord,
   PublishJob,
   PublishMode,
@@ -83,6 +84,15 @@ const DEFAULT_SETTINGS: AppSettings = {
   splitLongSets: false,
   autoPollEnabled: true,
   autoPollIntervalMinutes: 30,
+  collectorMaxEnqueue: 100,
+  enrichMode: '',
+  enrichIntervalMinutes: 30,
+  enrichMaxPerRun: 10,
+  enrichRateLimitCooldownMinutes: 15,
+  trackedEnabled: true,
+  trackedIntervalMinutes: 20,
+  trackedMinAgeHours: 6,
+  trackedMaxPerRun: 3,
   autoPublishGenres: [],
   includeGenresHashtags: true,
   includeSourceLink: true,
@@ -167,6 +177,7 @@ export default function App() {
   const [history, setHistory] = useState<PublishedRecord[]>([]);
   const [historyLoaded, setHistoryLoaded] = useState(false);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [pipelineRuntime, setPipelineRuntime] = useState<PipelineRuntimeInfo | null>(null);
   const [autoPollStatus, setAutoPollStatus] = useState<{
     lastPollAt: string | null;
     lastPollResult: { scanned: number; enqueued: number } | null;
@@ -231,6 +242,9 @@ export default function App() {
       setHistory(boot.history || []);
       setHistoryLoaded(true);
       setSettings({ ...DEFAULT_SETTINGS, ...(boot.settings || {}) });
+      if (boot.pipelineRuntime) {
+        setPipelineRuntime(boot.pipelineRuntime);
+      }
       setAutoPollStatus({
         lastPollAt: boot.autoPollState?.lastPollAt || null,
         lastPollResult: boot.autoPollState?.lastPollResult || null,
@@ -1226,6 +1240,7 @@ export default function App() {
           {activeTab === 'settings' && (
             <SettingsView
               settings={settings}
+              pipelineRuntime={pipelineRuntime}
               genres={genres}
               telegramConfig={telegramConfig}
               youtubeCookiesStatus={youtubeCookiesStatus}
@@ -1260,6 +1275,9 @@ export default function App() {
               onSaveSettings={async (patch) => {
                 const res = await saveSettings(patch);
                 setSettings(res.settings);
+                if (res.pipelineRuntime) {
+                  setPipelineRuntime(res.pipelineRuntime);
+                }
               }}
               onTriggerPollNow={async () => {
                 const res = await triggerAutoPollNow();

@@ -174,10 +174,19 @@ def handle_save_settings(state: SetCastServerState, body: dict[str, Any]) -> tup
     val = body.get("value")
     try:
         if key == "app_settings":
+            from ..parsing import validate_proxy_url
+
             settings = AppSettings.from_dict(val if isinstance(val, dict) else body)
+            if settings.scraper_proxy_url:
+                settings.scraper_proxy_url = validate_proxy_url(settings.scraper_proxy_url)
             state.store.save_settings(settings)
+            state.scraper.set_proxy_url(settings.scraper_proxy_url or state.env_proxy_url)
             state.wake_event.set()
-            return 200, {"ok": True, "settings": settings.to_dict()}
+            return 200, {
+                "ok": True,
+                "settings": settings.to_dict(),
+                "pipelineRuntime": state.build_pipeline_runtime(),
+            }
         if key in ("youtube_cookies", "mixcloud_cookies"):
             platform = "youtube" if key == "youtube_cookies" else "mixcloud"
             payload = parse_cookies_payload(val, platform)

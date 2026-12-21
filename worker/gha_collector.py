@@ -87,7 +87,12 @@ def _run_collector(scraper: ScraperClient, base_url: str, token: str, max_enqueu
 
 
 def _run_enricher(
-    scraper: ScraperClient, base_url: str, token: str, max_enrich: int, max_tracked: int
+    scraper: ScraperClient,
+    base_url: str,
+    token: str,
+    max_enrich: int,
+    max_tracked: int,
+    cooldown_seconds: int = 900,
 ) -> None:
     # 1) Lease earliest discovered jobs and enrich each page calmly
     leased_res = _api_request(base_url, token, "GET", f"/api/internal/enrich/next?limit={max_enrich}")
@@ -125,11 +130,14 @@ def _run_enricher(
                 {
                     "jobId": job_id,
                     "rateLimited": True,
-                    "cooldownSeconds": 900,
+                    "cooldownSeconds": cooldown_seconds,
                     "error": str(exc),
                 },
             )
-            print(f"[ghaEnricher] Rate-limited on #{job.get('queueOrder')}; stopping run calmly")
+            print(
+                f"[ghaEnricher] Rate-limited on #{job.get('queueOrder')}; "
+                f"stopping run calmly (cooldown={cooldown_seconds}s)"
+            )
             for rem in jobs[idx + 1 :]:
                 rem_id = str(rem.get("id") or "")
                 if rem_id:
@@ -142,7 +150,7 @@ def _run_enricher(
                             {
                                 "jobId": rem_id,
                                 "rateLimited": True,
-                                "cooldownSeconds": 900,
+                                "cooldownSeconds": cooldown_seconds,
                                 "error": "Paused after earlier rate limit",
                             },
                         )
@@ -225,18 +233,39 @@ def main(argv: list[str] | None = None) -> int:
         print("[ghaCollector] INGEST_SECRET is required.", file=sys.stderr)
         return 1
 
+    # Pull live settings from VPS SQLite (single source of truth).
+    remote_cfg: dict[str, Any] = {}
     try:
-        max_enqueue = max(1, min(100, int(os.environ.get("MAX_ENQUEUE") or "100")))
-    except ValueError:
-        max_enqueue = 100
-    try:
-        max_enrich = max(1, min(20, int(os.environ.get("MAX_ENRICH") or "10")))
-    except ValueError:
-        max_enrich = 10
-    try:
-        max_tracked = max(0, min(10, int(os.environ.get("MAX_TRACKED") or "3")))
-    except ValueError:
-        max_tracked = 3
+        remote_cfg = _api_request(base_url, token, "GET", "/api/internal/config", timeout_s=15.0)
+        print(
+            f"[ghaCollector] Synced live config from VPS: mode={remote_cfg.get('enrichMode')}, "
+            f"max_enqueue={remote_cfg.get('collectorMaxEnqueue')}, "
+            f"max_enrich={remote_cfg.get('enrichMaxPerRun')}, "
+            f"tracked={remote_cfg.get('trackedEnabled')}:{remote_cfg.get('trackedMaxPerRun')}, "
+            f"cooldown_min={remote_cfg.get('enrichRateLimitCooldownMinutes')}"
+        )
+    except Exception as exc:
+        print(f"[ghaCollector] Could not fetch /api/internal/config, using fallback env/defaults: {exc}")
+
+    def _int_setting(env_key: str, cfg_key: str, default: int, lo: int, hi: int) -> int:
+        raw_env = (os.environ.get(env_key) or "").strip()
+        if raw_env:
+            try:
+                return max(lo, min(hi, int(raw_env)))
+            except ValueError:
+                pass
+        if cfg_key in remote_cfg and remote_cfg.get(cfg_key) is not None:
+            try:
+                return max(lo, min(hi, int(remote_cfg[cfg_key])))
+            except (TypeError, ValueError):
+                pass
+        return default
+
+    max_enqueue = _int_setting("MAX_ENQUEUE", "collectorMaxEnqueue", 100, 1, 100)
+    max_enrich = _int_setting("MAX_ENRICH", "enrichMaxPerRun", 10, 1, 20)
+    tracked_enabled = bool(remote_cfg.get("trackedEnabled", True)) if remote_cfg else True
+    max_tracked = _int_setting("MAX_TRACKED", "trackedMaxPerRun", 3, 0, 10) if tracked_enabled else 0
+    cooldown_min = _int_setting("", "enrichRateLimitCooldownMinutes", 15, 5, 120)
 
     proxy_url = (os.environ.get("TRACKLISTS_PROXY_URL") or "").strip()
     scraper = ScraperClient(proxy_url=proxy_url)
@@ -244,7 +273,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.mode in ("collect", "all"):
         _run_collector(scraper, base_url, token, max_enqueue=max_enqueue)
     if args.mode in ("enrich", "all"):
-        _run_enricher(scraper, base_url, token, max_enrich=max_enrich, max_tracked=max_tracked)
+        _run_enricher(
+            scraper,
+            base_url,
+            token,
+            max_enrich=max_enrich,
+            max_tracked=max_tracked,
+            cooldown_seconds=cooldown_min * 60,
+        )
     return 0
 
 

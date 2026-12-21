@@ -55,11 +55,16 @@ def _publisher_loop(state: SetCastServerState, stop_event: threading.Event) -> N
 
             # Periodically check tracked releases missing audio or timecodes.
             # In external mode, VPS NEVER hits 1001Tracklists directly (GHA refreshes tracked pages).
-            if (time.time() - last_tracked_check) >= 20 * 60:
+            settings = state.store.get_settings()
+            effective_mode = state.effective_enrich_mode()
+            tracked_interval_s = max(10, int(settings.tracked_interval_minutes or 20)) * 60
+            if settings.tracked_enabled and settings.tracked_max_per_run > 0 and (time.time() - last_tracked_check) >= tracked_interval_s:
                 last_tracked_check = time.time()
                 try:
                     state.runner.run_tracked_releases_check_once(
-                        allow_remote_scrape=(state.enrich_mode != "external")
+                        allow_remote_scrape=(effective_mode != "external"),
+                        limit=settings.tracked_max_per_run,
+                        min_age_seconds=max(1, int(settings.tracked_min_age_hours or 6)) * 3600,
                     )
                 except Exception as exc:
                     print(f"[main] Tracked releases check warning: {exc}")
@@ -81,17 +86,25 @@ def _collector_enricher_loop(state: SetCastServerState, stop_event: threading.Ev
       - ``hybrid``: prefers dispatching GHA when configured, otherwise runs locally.
       - ``local`` (default): runs Last Added Collector + calm sequential Enricher on VPS.
     """
-    mode = state.enrich_mode
     last_collector_dispatch = 0.0
     last_enricher_dispatch = 0.0
-    print(f"[main] Collector/Enricher thread started (mode={mode})")
+    print(f"[main] Collector/Enricher thread started (mode={state.effective_enrich_mode()})")
     while not stop_event.is_set():
         try:
             settings = state.store.get_settings()
+            mode = state.effective_enrich_mode()
             q_stats = state.store.queue_stats()
             auto_state = state.store.get_auto_poll_state()
             last_ts = _parse_iso_ts(auto_state.last_poll_at)
             interval_s = max(5, int(settings.auto_poll_interval_minutes or 30)) * 60
+            enrich_interval_s = max(5, int(settings.enrich_interval_minutes or 30)) * 60
+            max_enq = max(1, min(100, int(settings.collector_max_enqueue or state.max_per_run or 100)))
+            max_enr = max(1, min(20, int(settings.enrich_max_per_run or 10)))
+            max_trk = (
+                max(0, min(10, int(settings.tracked_max_per_run)))
+                if settings.tracked_enabled
+                else 0
+            )
             poll_due = settings.auto_poll_enabled and (time.time() - last_ts) >= interval_s
             discovered_waiting = int(q_stats.get("discovered", 0))
             gha_ready = get_gha_dispatch_config() is not None
@@ -101,15 +114,23 @@ def _collector_enricher_loop(state: SetCastServerState, stop_event: threading.Ev
                 dispatched_any = False
                 if poll_due and (now_m - last_collector_dispatch) >= 5 * 60:
                     last_collector_dispatch = now_m
-                    if trigger_gha_collector(max_enqueue=max(state.max_per_run, 100)):
+                    if trigger_gha_collector(max_enqueue=max_enq):
                         auto_state.last_poll_at = utc_now_iso()
                         state.store.save_auto_poll_state(auto_state)
-                        print("[main] Dispatched Worker 1 (GitHub Actions Collector)")
+                        print(f"[main] Dispatched Worker 1 (GitHub Actions Collector, max_enqueue={max_enq})")
                         dispatched_any = True
-                if discovered_waiting > 0 and (now_m - last_enricher_dispatch) >= 5 * 60:
+                enrich_for_discovered = discovered_waiting > 0 and (now_m - last_enricher_dispatch) >= 5 * 60
+                enrich_for_tracked = (
+                    settings.tracked_enabled
+                    and max_trk > 0
+                    and (now_m - last_enricher_dispatch) >= enrich_interval_s
+                )
+                if enrich_for_discovered or enrich_for_tracked:
                     last_enricher_dispatch = now_m
-                    if trigger_gha_enricher(max_enrich=10, max_tracked=3):
-                        print("[main] Dispatched Worker 2 (GitHub Actions Enricher + Tracked)")
+                    if trigger_gha_enricher(max_enrich=max_enr, max_tracked=max_trk):
+                        print(
+                            f"[main] Dispatched Worker 2 (GitHub Actions Enricher max={max_enr}, tracked={max_trk})"
+                        )
                         dispatched_any = True
                 if dispatched_any or mode == "external":
                     stop_event.wait(30.0)
@@ -124,11 +145,11 @@ def _collector_enricher_loop(state: SetCastServerState, stop_event: threading.Ev
             if (
                 poll_due
                 and state.scraper.rate_limit_remaining_seconds() <= 0
-                and int(q_stats.get("pending", 0)) < max(3, state.max_per_run)
+                and int(q_stats.get("pending", 0)) < max(3, min(30, max_enq))
             ):
-                print(f"[main] Starting local Last Added collector (max_per_run={state.max_per_run})")
+                print(f"[main] Starting local Last Added collector (max_enqueue={max_enq})")
                 try:
-                    res = state.runner.run_auto_poll_once(max_enqueue=state.max_per_run)
+                    res = state.runner.run_auto_poll_once(max_enqueue=max_enq)
                     auto_state.last_poll_at = utc_now_iso()
                     auto_state.last_poll_result = {
                         "scanned": int(res["scanned"]),
@@ -185,7 +206,9 @@ def main() -> int:
     if requeued:
         print(f"[main] Requeued {requeued} interrupted job(s) from previous run")
 
-    scraper = ScraperClient(proxy_url=proxy_url)
+    boot_settings = store.get_settings()
+    effective_proxy = boot_settings.scraper_proxy_url or proxy_url
+    scraper = ScraperClient(proxy_url=effective_proxy)
     runner = JobRunner(store=store, scraper=scraper)
     wake_event = threading.Event()
     stop_event = threading.Event()
@@ -199,6 +222,7 @@ def main() -> int:
         admin_secret=admin_secret,
         ingest_secret=ingest_secret,
         enrich_mode=enrich_mode,
+        env_proxy_url=proxy_url,
         webhook_secret=webhook_secret,
         allowed_origin=allowed_origin,
         public_base_url=public_base_url,
@@ -233,7 +257,7 @@ def main() -> int:
 
     print(
         f"[main] SetCast listening on http://{host}:{port} "
-        f"(data={data_dir}, dist={dist_dir}, enrich_mode={enrich_mode})"
+        f"(data={data_dir}, dist={dist_dir}, enrich_mode={state.effective_enrich_mode()})"
     )
     try:
         server.serve_forever()
