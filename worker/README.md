@@ -10,7 +10,7 @@
   - `worker/search/base.py`: абстрактный класс **`AudioSearchProvider` (ABC)** — единый контракт поиска для `HearThisProvider`, `MixcloudProvider`, `ApplePodcastsProvider` и параметризованного **`YtDlpSearchProvider`** (переиспользуется для SoundCloud и YouTube). Новую платформу можно добавить одним подклассом и передать в `providers=...` без правок движка.
   - `worker/store/base.py`: базовый **`BaseRepository`** над SQLite WAL с общими методами `execute_commit`, `fetch_one`, `fetch_all`, `get_setting_json/set_setting_json`, `get_json_model`, `delete_by_key` — его наследуют все 4 репозитория (`SettingsRepository`, `JobsRepository`, `HistoryRepository`, `CacheRepository`).
   - `worker/http_api/responses.py`: базовый **`BaseApiHandler`** с переиспользуемыми CORS, security-заголовками, чтением/валидацией JSON, проверкой авторизации и безопасной раздачей `dist/`.
-- **Обратная совместимость (фасады):** старые пути импорта (`worker.audio_pipeline`, `worker.audio_search`, `worker.local_store`, `worker.tracklist_parser`, `worker.telegram_client`, `worker.api_server`, `worker.scraper`) сохранены как тонкие фасады — ничего не ломается.
+- **Прямые импорты без лишних фасадов:** модули импортируются напрямую из пакетов (`worker.media`, `worker.search`, `worker.store`, `worker.parsing`, `worker.telegram`, `worker.http_api`).
 - **KISS & YAGNI:** без PostgreSQL, Redis, Celery и лишних веб-фреймворков — стандартный `ThreadingHTTPServer` + SQLite WAL достаточно для последовательной обработки аудио на одном VPS.
 
 ## Структура подпакетов

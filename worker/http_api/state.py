@@ -13,7 +13,7 @@ from typing import Any
 from ..auth import SessionManager, mask_secret, verify_password
 from ..gha_trigger import get_gha_dispatch_config
 from ..job_runner import JobRunner
-from ..local_store import LocalStore
+from ..store import LocalStore
 from ..models import TrackItem
 from ..parsing import mask_proxy_url
 from ..scraper import ScraperClient

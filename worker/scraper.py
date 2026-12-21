@@ -1,6 +1,6 @@
 """1001Tracklists HTTP client with pacing, caching, and escalating anti-bot cooldown.
 
-All HTML/XML/Mixcloud parsing lives in :mod:`worker.tracklist_parser` and is
+All HTML/XML/Mixcloud parsing lives in :mod:`worker.parsing` and is
 re-exported here so existing imports continue to work unchanged.
 """
 
@@ -27,7 +27,7 @@ except ImportError:  # pragma: no cover
     httpx = None  # type: ignore
 
 from .models import TracklistDetails, TracklistSummary
-from .tracklist_parser import (  # noqa: F401 - re-exported for compatibility
+from .parsing import (  # noqa: F401 - re-exported for compatibility
     ALLOWED_TRACKLIST_HOSTS,
     MIN_REQUEST_GAP_S,
     USER_AGENT,

@@ -11,8 +11,8 @@ import threading
 from typing import Any, Callable
 
 from .job_runner import JobRunner
-from .local_store import LocalStore
-from .telegram_client import escape_html, notify_telegram_chat
+from .store import LocalStore
+from .telegram import escape_html, notify_telegram_chat
 
 _URL_IN_TEXT_RE = re.compile(r"https?://(?:www\.)?(?:1001tracklists\.com|1001\.tl)/\S+", re.I)
 
