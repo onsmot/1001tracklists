@@ -1,8 +1,6 @@
 name: SetCast Worker 2 — Enricher & Tracked Refresh
 
 on:
-  schedule:
-    - cron: '23,53 * * * *'
   workflow_dispatch:
     inputs:
       max_enrich:
