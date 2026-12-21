@@ -106,7 +106,6 @@ def _collector_enricher_loop(state: SetCastServerState, stop_event: threading.Ev
                 else 0
             )
             poll_due = settings.auto_poll_enabled and (time.time() - last_ts) >= interval_s
-            discovered_waiting = int(q_stats.get("discovered", 0))
             gha_ready = get_gha_dispatch_config() is not None
 
             if mode in ("external", "hybrid") and gha_ready:
@@ -120,7 +119,13 @@ def _collector_enricher_loop(state: SetCastServerState, stop_event: threading.Ev
                         state.store.save_auto_poll_state(auto_state)
                         print(f"[main] Dispatched Worker 1 (GitHub Actions Collector, max_enqueue={max_enq})")
                         dispatched_any = True
-                enrich_for_discovered = discovered_waiting > 0 and (now_m - last_enricher_dispatch) >= 5 * 60
+                has_gha_discovered = state.store.has_eligible_discovered_job(
+                    include_local_preferred=False,
+                    max_ahead=settings.enrich_max_ahead,
+                )
+                enrich_for_discovered = (
+                    has_gha_discovered and (now_m - last_enricher_dispatch) >= enrich_interval_s
+                )
                 enrich_for_tracked = (
                     settings.tracked_enabled
                     and max_trk > 0

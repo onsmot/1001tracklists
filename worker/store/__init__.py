@@ -156,6 +156,19 @@ class LocalStore:
     def has_local_preferred_discovered_job(self) -> bool:
         return self.jobs_repo.has_local_preferred_discovered_job()
 
+    def has_eligible_discovered_job(
+        self,
+        *,
+        include_local_preferred: bool = True,
+        prefer_local_only: bool = False,
+        max_ahead: int | None = None,
+    ) -> bool:
+        return self.jobs_repo.has_eligible_discovered_job(
+            include_local_preferred=include_local_preferred,
+            prefer_local_only=prefer_local_only,
+            max_ahead=max_ahead,
+        )
+
     def lease_jobs_for_enrich(
         self,
         limit: int = 8,

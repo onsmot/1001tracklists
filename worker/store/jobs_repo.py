@@ -108,6 +108,58 @@ class JobsRepository(BaseRepository):
                 return True
         return False
 
+    def has_eligible_discovered_job(
+        self,
+        *,
+        include_local_preferred: bool = True,
+        prefer_local_only: bool = False,
+        max_ahead: int | None = None,
+    ) -> bool:
+        """Return ``True`` if at least one job would currently be leased by ``lease_jobs_for_enrich``."""
+        now_iso = utc_now_iso()
+        head_window_ids: set[str] | None = None
+        if max_ahead is not None and int(max_ahead) > 0:
+            placeholders = ",".join("?" for _ in _UNFINISHED_STATUSES)
+            head_rows = self.fetch_all(
+                f"""
+                SELECT id FROM jobs
+                WHERE status IN ({placeholders})
+                ORDER BY queue_order ASC, created_at ASC
+                LIMIT ?
+                """,
+                (*_UNFINISHED_STATUSES, int(max_ahead)),
+            )
+            head_window_ids = {str(r["id"]) for r in head_rows}
+            if not head_window_ids:
+                return False
+
+        rows = self.fetch_all(
+            """
+            SELECT j.id, j.data FROM jobs j
+            LEFT JOIN tracklist_cache c ON c.tracklist_id = j.tracklist_id
+            WHERE (
+                (j.status = 'discovered' AND (j.next_retry_at IS NULL OR j.next_retry_at <= ?))
+                OR (j.status = 'scraping' AND (j.lease_until IS NULL OR j.lease_until <= ?))
+            )
+              AND c.tracklist_id IS NULL
+            ORDER BY j.queue_order ASC, j.created_at ASC
+            """,
+            (now_iso, now_iso),
+        )
+        for row in rows:
+            if head_window_ids is not None and str(row["id"]) not in head_window_ids:
+                continue
+            try:
+                job = PublishJob.from_dict(json.loads(row["data"]))
+            except Exception:
+                continue
+            if prefer_local_only and not job.enrich_prefer_local:
+                continue
+            if not include_local_preferred and job.enrich_prefer_local:
+                continue
+            return True
+        return False
+
     def lease_jobs_for_enrich(
         self,
         limit: int = 8,

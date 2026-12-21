@@ -549,8 +549,26 @@ class LastAddedPipelineTests(unittest.TestCase):
 
                 # GHA skips j1 even after cooldown clears, while local VPS prioritizes j1
                 store.clear_enrich_cooldown(source="gha")
+                self.assertTrue(
+                    store.has_eligible_discovered_job(include_local_preferred=False, max_ahead=2)
+                )
                 _, gha_after = handle_internal_enrich_next(state, limit=5)
                 self.assertEqual([j["tracklistId"] for j in gha_after["jobs"]], ["j2"])
+                # Once j2 is leased, only local-preferred j1 and out-of-window j3/j4 remain
+                self.assertFalse(
+                    store.has_eligible_discovered_job(include_local_preferred=False, max_ahead=2)
+                )
+                # Backed-off j2 is also not considered eligible for GHA dispatch
+                runner.apply_enrich_result(
+                    j2_id,
+                    rate_limited=True,
+                    error="HTTP 429",
+                    cooldown_seconds=900,
+                    source="gha",
+                )
+                self.assertFalse(
+                    store.has_eligible_discovered_job(include_local_preferred=False, max_ahead=2)
+                )
                 local_leased = store.lease_jobs_for_enrich(limit=1, prefer_local_only=True, max_ahead=2)
                 self.assertEqual([j.tracklist_id for j in local_leased], ["j1"])
             finally:
