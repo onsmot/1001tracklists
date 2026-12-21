@@ -99,6 +99,100 @@ class QueueAndCacheTests(unittest.TestCase):
             finally:
                 store.close()
 
+    def test_failure_isolation_continues_to_next_job(self) -> None:
+        """If job #1 fails permanently, job #2 MUST stay queued and succeed next."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = LocalStore(data_dir=tmpdir)
+            try:
+                scraper = ScraperClient()
+                runner = JobRunner(store=store, scraper=scraper)
+
+                j1 = runner.enqueue_publish_job(
+                    tracklist_id="tl_fail",
+                    tracklist_url="https://www.1001tracklists.com/tracklist/tl_fail/a.html",
+                    title="Broken Set",
+                    send_to_telegram=False,
+                    queue_order=1,
+                    max_retries=0,
+                )
+                j2 = runner.enqueue_publish_job(
+                    tracklist_id="tl_ok",
+                    tracklist_url="https://www.1001tracklists.com/tracklist/tl_ok/b.html",
+                    title="Good Set",
+                    send_to_telegram=False,
+                    queue_order=2,
+                    max_retries=0,
+                )
+
+                def fake_details(url: str, force_refresh: bool = False) -> TracklistDetails:
+                    if "tl_fail" in url:
+                        raise RuntimeError("boom on first set")
+                    return TracklistDetails(
+                        id="tl_ok",
+                        url=url,
+                        title="DJ - Good Set",
+                        performer="DJ",
+                        set_title="Good Set",
+                    )
+
+                class _FakePrep:
+                    audio_paths: list[str] = []
+                    total_size_bytes = 1024
+                    bitrate_kbps = 320
+                    duration_seconds = 3600
+                    source_platform = "hearthis"
+                    cover_hq_path = None
+                    thumb_path = None
+
+                with patch.object(scraper, "fetch_tracklist_details", side_effect=fake_details), patch.object(
+                    runner, "_download_with_expanded_search", return_value=_FakePrep()
+                ):
+                    self.assertTrue(runner.run_next_job())
+                    self.assertEqual(store.get_job(j1.id).status, "failed")
+                    self.assertEqual(store.get_job(j2.id).status, "queued")
+
+                    self.assertTrue(runner.run_next_job())
+                    self.assertEqual(store.get_job(j2.id).status, "completed")
+                    self.assertFalse(runner.run_next_job())
+            finally:
+                store.close()
+
+    def test_rate_limit_pauses_queue_without_burning_retries(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = LocalStore(data_dir=tmpdir)
+            try:
+                scraper = ScraperClient()
+                runner = JobRunner(store=store, scraper=scraper)
+                j1 = runner.enqueue_publish_job(
+                    tracklist_id="tl_rl1",
+                    tracklist_url="https://www.1001tracklists.com/tracklist/tl_rl1/a.html",
+                    title="Set 1",
+                    send_to_telegram=False,
+                    queue_order=1,
+                    max_retries=2,
+                )
+                j2 = runner.enqueue_publish_job(
+                    tracklist_id="tl_rl2",
+                    tracklist_url="https://www.1001tracklists.com/tracklist/tl_rl2/b.html",
+                    title="Set 2",
+                    send_to_telegram=False,
+                    queue_order=2,
+                    max_retries=2,
+                )
+                with patch.object(
+                    scraper, "fetch_tracklist_details", side_effect=RateLimitError("anti-bot")
+                ):
+                    self.assertEqual(runner.run_queue(pace_seconds=0), 0)
+                    saved1 = store.get_job(j1.id)
+                    saved2 = store.get_job(j2.id)
+                    self.assertEqual(saved1.status, "queued")
+                    self.assertEqual(saved1.retry_count, 0)
+                    self.assertIsNotNone(saved1.next_retry_at)
+                    self.assertEqual(saved2.status, "queued")
+                    self.assertEqual(saved2.retry_count, 0)
+            finally:
+                store.close()
+
 
 class HttpApiTests(unittest.TestCase):
     """Verify SetCastHandler inheritance, auth flow, cue points, webhook, and path traversal."""

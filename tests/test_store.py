@@ -10,6 +10,8 @@ from worker.models import (
     AppSettings,
     MediaSource,
     PublishJob,
+    PublishedRecord,
+    TelegramTracklistTarget,
     TrackItem,
     TracklistDetails,
     TracklistSummary,
@@ -124,6 +126,74 @@ class StoreRepositoryTests(unittest.TestCase):
                 self.assertEqual(store.queue_stats()["pending"], 2)
             finally:
                 store.close()
+
+
+class ModelsTests(unittest.TestCase):
+    """Verify dataclass JSON round-trips for jobs and published records."""
+
+    def test_publish_job_roundtrip_with_queue_fields(self) -> None:
+        job = PublishJob(
+            id="job_1",
+            tracklist_id="abc123",
+            tracklist_url="https://www.1001tracklists.com/tracklist/abc123/test.html",
+            title="Artist - Live Set 2026-01-01",
+            performer="Artist",
+            format="mp3",
+            publish_mode="photo_then_audio",
+            send_to_telegram=True,
+            status="completed",
+            progress_text="Готово",
+            file_size_bytes=52_428_800,
+            bitrate_kbps=320,
+            duration_seconds=3600,
+            telegram_message_id=42,
+            track_count=12,
+            queue_order=7,
+            batch_id="batch_1",
+            retry_count=1,
+            max_retries=2,
+            created_at="2026-01-01T00:00:00.000Z",
+            updated_at="2026-01-01T00:01:00.000Z",
+        )
+        raw = job.to_dict()
+        self.assertEqual(raw["tracklistId"], "abc123")
+        self.assertEqual(raw["queueOrder"], 7)
+        self.assertEqual(raw["retryCount"], 1)
+        restored = PublishJob.from_dict(raw)
+        self.assertEqual(restored, job)
+
+    def test_published_record_and_summary_roundtrip(self) -> None:
+        rec = PublishedRecord(
+            id="job_2",
+            tracklist_id="xyz999",
+            tracklist_url="https://www.1001tracklists.com/tracklist/xyz999/mix.html",
+            title="DJ - Radio Show",
+            performer="DJ",
+            genres="Techno",
+            artwork_url="https://example.com/cover.jpg",
+            format="m4a",
+            bitrate_kbps=256,
+            file_size_bytes=40_000_000,
+            duration_seconds=3500,
+            track_count=1,
+            source_platform="soundcloud",
+            published_at="2026-01-02T00:00:00.000Z",
+            cue_status="complete",
+            telegram_tracklist_target=TelegramTracklistTarget(
+                chat_id="-100123",
+                placement="messages",
+                message_ids=[101, 102],
+                reply_to_message_id=99,
+            ),
+            tracks=[
+                TrackItem(position="01", cue_seconds=255, cue_formatted="04:15", title="ID - Track")
+            ],
+        )
+        restored = PublishedRecord.from_dict(rec.to_dict())
+        self.assertEqual(restored.tracklist_id, "xyz999")
+        self.assertEqual(restored.cue_status, "complete")
+        self.assertEqual(restored.telegram_tracklist_target.message_ids, [101, 102])
+        self.assertEqual(restored.tracks[0].cue_formatted, "04:15")
 
 
 if __name__ == "__main__":
