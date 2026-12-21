@@ -428,6 +428,134 @@ class LastAddedPipelineTests(unittest.TestCase):
                 server.server_close()
                 store.close()
 
+    def test_antibot_cooldown_release_only_handoff_and_head_window(self) -> None:
+        from worker.http_api.internal_handlers import (
+            handle_internal_config,
+            handle_internal_enrich_next,
+            handle_internal_enrich_result,
+            handle_internal_tracked_next,
+        )
+        from worker.parsing import describe_anti_bot_reason
+
+        # 1) Exact anti-bot reason diagnostics (case-insensitive)
+        self.assertIn("Turnstile", describe_anti_bot_reason(403, "<div class='turnstile-container'></div>") or "")
+        self.assertIn("overuse", describe_anti_bot_reason(200, "Access LIMITED DUE TO OVERUSE") or "")
+        self.assertIn("429", describe_anti_bot_reason(429, "rate limited") or "")
+        self.assertIn("403", describe_anti_bot_reason(403, "denied") or "")
+        self.assertIn("206", describe_anti_bot_reason(206, "partial") or "")
+        self.assertIsNone(describe_anti_bot_reason(200, "<html>ok</html>"))
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            data_dir = Path(tmpdir) / "data"
+            dist_dir = Path(tmpdir) / "dist"
+            dist_dir.mkdir(parents=True)
+            store = LocalStore(data_dir=data_dir)
+            try:
+                runner = JobRunner(store=store, scraper=ScraperClient())
+                settings = store.get_settings()
+                settings.enrich_max_ahead = 2
+                store.save_settings(settings)
+
+                state = SetCastServerState(
+                    store=store,
+                    scraper=runner.scraper,
+                    runner=runner,
+                    dist_dir=dist_dir,
+                    wake_event=threading.Event(),
+                    ingest_secret="ing_secret_rl",
+                    enrich_mode="hybrid",
+                )
+
+                _, cfg = handle_internal_config(state)
+                self.assertEqual(cfg["enrichMaxAhead"], 2)
+
+                # Enqueue 4 sets in chronological order: j1 (head), j2, j3, j4
+                runner.ingest_feed_items(
+                    [_sum("j4"), _sum("j3"), _sum("j2"), _sum("j1")],
+                    source="gha",
+                    max_enqueue=10,
+                )
+
+                # 2) Head-of-line window (max_ahead=2) returns ONLY j1 and j2, never j3/j4
+                code, leased_res = handle_internal_enrich_next(state, limit=10)
+                self.assertEqual(code, 200)
+                self.assertFalse(leased_res["cooldownActive"])
+                self.assertEqual([j["tracklistId"] for j in leased_res["jobs"]], ["j1", "j2"])
+
+                j1_id = leased_res["jobs"][0]["id"]
+                j2_id = leased_res["jobs"][1]["id"]
+
+                # 3) Hit rate-limit on j1 with setGlobalCooldown + releaseOnly on j2
+                _, rl1 = handle_internal_enrich_result(
+                    state,
+                    {
+                        "jobId": j1_id,
+                        "rateLimited": True,
+                        "setGlobalCooldown": True,
+                        "cooldownSeconds": 900,
+                        "error": "HTTP 403, Cloudflare Turnstile",
+                    },
+                )
+                self.assertEqual(rl1["enrichRateLimitHits"], 1)
+                self.assertFalse(rl1["handedOffToLocal"])
+
+                _, rel2 = handle_internal_enrich_result(state, {"jobId": j2_id, "releaseOnly": True})
+                self.assertTrue(rel2["released"])
+
+                j1 = store.get_job(j1_id)
+                j2 = store.get_job(j2_id)
+                self.assertEqual(j1.status, "discovered")
+                self.assertEqual(j1.retry_count, 0)
+                self.assertEqual(j1.enrich_rate_limit_hits, 1)
+                self.assertIsNotNone(j1.next_retry_at)
+                # Innocent j2 has NO cooldown and NO error
+                self.assertEqual(j2.status, "discovered")
+                self.assertIsNone(j2.next_retry_at)
+                self.assertIsNone(j2.error)
+                self.assertEqual(j2.enrich_rate_limit_hits, 0)
+
+                # 4) Global cooldown blocks subsequent GHA enrich/tracked calls
+                _, blocked_enr = handle_internal_enrich_next(state, limit=5)
+                self.assertTrue(blocked_enr["cooldownActive"])
+                self.assertEqual(blocked_enr["jobs"], [])
+                self.assertIn("Turnstile", blocked_enr["cooldownReason"])
+                _, blocked_trk = handle_internal_tracked_next(state, limit=3)
+                self.assertTrue(blocked_trk["cooldownActive"])
+                self.assertEqual(blocked_trk["releases"], [])
+
+                # 5) Repeated hits on j1 in hybrid mode hand it off to local VPS enricher
+                store.clear_enrich_cooldown(source="gha")
+                runner.apply_enrich_result(
+                    j1_id,
+                    rate_limited=True,
+                    error="HTTP 403, Cloudflare Turnstile",
+                    cooldown_seconds=900,
+                    source="gha",
+                    allow_local_handoff=True,
+                )
+                _, rl3 = handle_internal_enrich_result(
+                    state,
+                    {
+                        "jobId": j1_id,
+                        "rateLimited": True,
+                        "setGlobalCooldown": True,
+                        "cooldownSeconds": 900,
+                        "error": "HTTP 403, Cloudflare Turnstile",
+                    },
+                )
+                self.assertEqual(rl3["enrichRateLimitHits"], 3)
+                self.assertTrue(rl3["handedOffToLocal"])
+                self.assertTrue(store.has_local_preferred_discovered_job())
+
+                # GHA skips j1 even after cooldown clears, while local VPS prioritizes j1
+                store.clear_enrich_cooldown(source="gha")
+                _, gha_after = handle_internal_enrich_next(state, limit=5)
+                self.assertEqual([j["tracklistId"] for j in gha_after["jobs"]], ["j2"])
+                local_leased = store.lease_jobs_for_enrich(limit=1, prefer_local_only=True, max_ahead=2)
+                self.assertEqual([j.tracklist_id for j in local_leased], ["j1"])
+            finally:
+                store.close()
+
 
 if __name__ == "__main__":
     unittest.main()

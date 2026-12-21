@@ -170,6 +170,8 @@ class JobRunner:
         job.progress_text = "В очереди (повторный запуск)..."
         job.error = None
         job.retry_count = 0
+        job.enrich_rate_limit_hits = 0
+        job.enrich_prefer_local = False
         job.next_retry_at = None
         job.updated_at = utc_now_iso()
         self.store.save_job(job)
@@ -334,8 +336,13 @@ class JobRunner:
         *,
         details: TracklistDetails | None = None,
         rate_limited: bool = False,
+        release_only: bool = False,
         error: str | None = None,
         cooldown_seconds: int = 900,
+        source: str = "gha",
+        set_global_cooldown: bool = False,
+        allow_local_handoff: bool = False,
+        max_rate_limit_hits: int = 3,
     ) -> PublishJob | None:
         """Persist enriched tracklist details (Worker 2 result) and transition job to ``ready``."""
         job = self.store.get_job(job_id)
@@ -343,6 +350,10 @@ class JobRunner:
             return None
         if details is not None:
             self.store.save_tracklist_details(details)
+            self.store.clear_enrich_cooldown(source=source)
+            job.enrich_rate_limit_hits = 0
+            job.enrich_prefer_local = False
+            self.store.save_job(job)
             eff_art = job.custom_artwork_url or details.artwork_url or job.artwork_url
             note = (
                 "Готов к загрузке (детали и медиассылки собраны)"
@@ -357,16 +368,50 @@ class JobRunner:
                 track_count=len(details.tracks),
                 progress_text=note,
             )
-        if rate_limited:
-            wait_s = max(60, int(cooldown_seconds))
-            wait_min = max(1, (wait_s + 59) // 60)
+        if release_only:
             return self.store.release_enrich_lease(
                 job_id,
-                progress_text=f"Пауза парсера из-за антибота (~{wait_min} мин, порядок сохранён)",
-                error=error or "1001Tracklists anti-bot pause",
-                retry_after_seconds=wait_s,
+                progress_text="Ожидает парсинга (освобождено после паузы на предыдущей задаче)",
+                error=None,
+                retry_after_seconds=0,
                 increment_retry=False,
             )
+        if rate_limited:
+            wait_s = max(60, int(cooldown_seconds))
+            hits = int(job.enrich_rate_limit_hits or 0) + 1
+            reason_text = error or "1001Tracklists anti-bot pause"
+            job.enrich_rate_limit_hits = hits
+            max_hits = max(1, int(max_rate_limit_hits))
+            if set_global_cooldown:
+                self.store.set_enrich_cooldown(wait_s, reason=reason_text, source=source)
+
+            if source == "gha" and allow_local_handoff and hits >= max_hits:
+                job.enrich_prefer_local = True
+                job.status = "discovered"
+                job.lease_until = None
+                job.next_retry_at = None
+                job.error = reason_text
+                job.progress_text = (
+                    f"Передано локальному VPS-парсеру ({hits}x антибот на GHA: {reason_text})"
+                )
+                job.updated_at = utc_now_iso()
+                self.store.save_job(job)
+                return job
+
+            # Escalate per-job backoff when the exact same URL keeps getting blocked on GHA
+            # so a single URL cannot hammer 1001Tracklists every run indefinitely.
+            eff_wait_s = min(7200, wait_s * (2 ** min(max(0, hits - 1), 3)))
+            wait_min = max(1, (eff_wait_s + 59) // 60)
+            job.status = "discovered"
+            job.lease_until = None
+            job.next_retry_at = _iso_after_seconds(eff_wait_s)
+            job.error = reason_text
+            job.progress_text = (
+                f"Пауза парсера из-за антибота ({hits}/{max_hits}, ~{wait_min} мин, порядок сохранён)"
+            )
+            job.updated_at = utc_now_iso()
+            self.store.save_job(job)
+            return job
 
         next_attempt = int(job.retry_count or 0) + 1
         max_retries = int(job.max_retries or 0)
@@ -398,21 +443,28 @@ class JobRunner:
         )
         return updated
 
-    def enrich_next_discovered_job(self) -> bool:
+    def enrich_next_discovered_job(self, *, prefer_local_only: bool = False) -> bool:
         """Local Worker 2 fallback: lease and enrich one ``discovered`` job without blocking Worker 3."""
         if self.scraper.rate_limit_remaining_seconds() > 0:
             return False
-        leased = self.store.lease_jobs_for_enrich(limit=1, lease_seconds=600)
+        settings = self.store.get_settings()
+        leased = self.store.lease_jobs_for_enrich(
+            limit=1,
+            lease_seconds=600,
+            include_local_preferred=True,
+            prefer_local_only=prefer_local_only,
+            max_ahead=settings.enrich_max_ahead,
+        )
         if not leased:
             return False
         job = leased[0]
         cached = self.store.get_cached_tracklist_details(job.tracklist_id)
         if cached is not None:
-            self.apply_enrich_result(job.id, details=cached)
+            self.apply_enrich_result(job.id, details=cached, source="local")
             return True
         try:
             details = self.scraper.fetch_tracklist_details(job.tracklist_url)
-            self.apply_enrich_result(job.id, details=details)
+            self.apply_enrich_result(job.id, details=details, source="local")
             print(
                 f"[enricher] Enriched job {job.id} (order={job.queue_order}, tl={job.tracklist_id}): "
                 f"{len(details.tracks)} tracks, {len(details.media_sources)} media source(s)"
@@ -420,11 +472,21 @@ class JobRunner:
             return True
         except RateLimitError as exc:
             cooldown_s = max(int(self.scraper.rate_limit_remaining_seconds()), 900)
-            self.apply_enrich_result(job.id, rate_limited=True, error=str(exc), cooldown_seconds=cooldown_s)
-            print(f"[enricher] Rate limit hit on {job.id} (order={job.queue_order}), paused ~{cooldown_s // 60}m")
+            self.apply_enrich_result(
+                job.id,
+                rate_limited=True,
+                error=str(exc),
+                cooldown_seconds=cooldown_s,
+                source="local",
+                set_global_cooldown=False,
+            )
+            print(
+                f"[enricher] Rate limit hit on {job.id} (order={job.queue_order}): {exc}; "
+                f"paused ~{cooldown_s // 60}m"
+            )
             return False
         except Exception as exc:
-            self.apply_enrich_result(job.id, error=str(exc))
+            self.apply_enrich_result(job.id, error=str(exc), source="local")
             print(f"[enricher] Failed to enrich {job.id} (order={job.queue_order}): {exc}")
             return True
 

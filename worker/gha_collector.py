@@ -94,8 +94,15 @@ def _run_enricher(
     max_tracked: int,
     cooldown_seconds: int = 900,
 ) -> None:
-    # 1) Lease earliest discovered jobs and enrich each page calmly
+    # 1) Lease earliest discovered jobs within head-of-line window and enrich calmly
     leased_res = _api_request(base_url, token, "GET", f"/api/internal/enrich/next?limit={max_enrich}")
+    if leased_res.get("cooldownActive"):
+        rem = int(leased_res.get("cooldownRemainingSeconds") or 0)
+        reason = str(leased_res.get("cooldownReason") or "anti-bot")
+        print(
+            f"[ghaEnricher] Global cooldown active (remaining={rem}s, reason={reason}); stopping calmly"
+        )
+        return
     jobs = leased_res.get("jobs") if isinstance(leased_res.get("jobs"), list) else []
     print(f"[ghaEnricher] Leased {len(jobs)} job(s) for enrichment")
     rate_limited = False
@@ -122,7 +129,7 @@ def _run_enricher(
             )
         except RateLimitError as exc:
             rate_limited = True
-            _api_request(
+            rl_res = _api_request(
                 base_url,
                 token,
                 "POST",
@@ -130,14 +137,14 @@ def _run_enricher(
                 {
                     "jobId": job_id,
                     "rateLimited": True,
+                    "setGlobalCooldown": True,
                     "cooldownSeconds": cooldown_seconds,
                     "error": str(exc),
                 },
             )
-            print(
-                f"[ghaEnricher] Rate-limited on #{job.get('queueOrder')}; "
-                f"stopping run calmly (cooldown={cooldown_seconds}s)"
-            )
+            hits = rl_res.get("enrichRateLimitHits") or (int(job.get("enrichRateLimitHits") or 0) + 1)
+            handed_off = bool(rl_res.get("handedOffToLocal"))
+            released_cnt = 0
             for rem in jobs[idx + 1 :]:
                 rem_id = str(rem.get("id") or "")
                 if rem_id:
@@ -149,13 +156,18 @@ def _run_enricher(
                             "/api/internal/enrich/result",
                             {
                                 "jobId": rem_id,
-                                "rateLimited": True,
-                                "cooldownSeconds": cooldown_seconds,
-                                "error": "Paused after earlier rate limit",
+                                "releaseOnly": True,
                             },
                         )
+                        released_cnt += 1
                     except Exception:
                         pass
+            handoff_note = "; handed off to VPS local enricher" if handed_off else ""
+            print(
+                f"[ghaEnricher] Rate-limited on #{job.get('queueOrder')} {job.get('tracklistId')} "
+                f"(hit={hits}, reason={exc}{handoff_note}); global cooldown={cooldown_seconds}s; "
+                f"released {released_cnt} remaining job(s) without cooldown"
+            )
             break
         except Exception as exc:
             try:
@@ -174,6 +186,14 @@ def _run_enricher(
     if rate_limited or max_tracked <= 0:
         return
     tracked_res = _api_request(base_url, token, "GET", f"/api/internal/tracked/next?limit={max_tracked}")
+    if tracked_res.get("cooldownActive"):
+        rem = int(tracked_res.get("cooldownRemainingSeconds") or 0)
+        reason = str(tracked_res.get("cooldownReason") or "anti-bot")
+        print(
+            f"[ghaEnricher] Global cooldown active for tracked refresh "
+            f"(remaining={rem}s, reason={reason}); stopping calmly"
+        )
+        return
     releases = tracked_res.get("releases") if isinstance(tracked_res.get("releases"), list) else []
     print(f"[ghaEnricher] Refreshing {len(releases)} tracked release(s)")
 
@@ -204,11 +224,20 @@ def _run_enricher(
                     token,
                     "POST",
                     "/api/internal/tracked/result",
-                    {"tracklistId": tid, "rateLimited": True, "error": str(exc)},
+                    {
+                        "tracklistId": tid,
+                        "rateLimited": True,
+                        "setGlobalCooldown": True,
+                        "cooldownSeconds": cooldown_seconds,
+                        "error": str(exc),
+                    },
                 )
             except Exception:
                 pass
-            print(f"[ghaEnricher] Rate-limited on tracked {tid}; stopping calmly")
+            print(
+                f"[ghaEnricher] Rate-limited on tracked {tid} (reason={exc}); "
+                f"global cooldown={cooldown_seconds}s; stopping calmly"
+            )
             break
         except Exception as exc:
             print(f"[ghaEnricher] Failed tracked refresh {tid}: {exc}")
@@ -241,6 +270,7 @@ def main(argv: list[str] | None = None) -> int:
             f"[ghaCollector] Synced live config from VPS: mode={remote_cfg.get('enrichMode')}, "
             f"max_enqueue={remote_cfg.get('collectorMaxEnqueue')}, "
             f"max_enrich={remote_cfg.get('enrichMaxPerRun')}, "
+            f"max_ahead={remote_cfg.get('enrichMaxAhead')}, "
             f"tracked={remote_cfg.get('trackedEnabled')}:{remote_cfg.get('trackedMaxPerRun')}, "
             f"cooldown_min={remote_cfg.get('enrichRateLimitCooldownMinutes')}"
         )

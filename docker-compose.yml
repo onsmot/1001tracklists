@@ -5,45 +5,29 @@ services:
     hostname: bgutil
     restart: unless-stopped
     init: true
-    expose:
-      - "4416"
-    networks:
-      setcast_net:
-        aliases:
-          - bgutil
-          - setcast-bgutil
+    ports:
+      - "127.0.0.1:4416:4416"
 
   setcast:
     build:
       context: .
       dockerfile: Dockerfile
     container_name: setcast
-    hostname: setcast
     restart: unless-stopped
+    network_mode: host
     depends_on:
       - bgutil
     env_file:
       - .env
     environment:
-      BGUTIL_BASE_URL: http://bgutil:4416
-      HOST: 0.0.0.0
+      BGUTIL_BASE_URL: http://127.0.0.1:4416
+      HOST: 127.0.0.1
       PORT: ${PORT:-8000}
       DATA_DIR: /app/data
       DIST_DIR: /app/dist
       MAX_PER_RUN: ${MAX_PER_RUN:-8}
-    ports:
-      - "127.0.0.1:8000:8000"
     volumes:
       - setcast_data:/app/data
-    networks:
-      setcast_net:
-        aliases:
-          - setcast
-          - setcast-app
-
-networks:
-  setcast_net:
-    driver: bridge
 
 volumes:
   setcast_data:

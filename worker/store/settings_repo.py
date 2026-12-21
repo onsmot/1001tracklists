@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import os
+import time
 from pathlib import Path
 from typing import Any
 
 from ..models import AppSettings, AutoPollState, CookiesPayload, TracklistSummary
-from ..utils import utc_now_iso
+from ..utils import iso_after_seconds, parse_iso_timestamp, utc_now_iso
 from .base import BaseRepository
 
 
@@ -45,6 +46,44 @@ class SettingsRepository(BaseRepository):
     def save_auto_poll_state(self, state: AutoPollState) -> None:
         """Persist auto-poll timestamp and summary result."""
         self.set_setting_json("autopoll_state", state.to_dict())
+
+    def get_enrich_cooldown_state(self) -> dict[str, Any]:
+        """Return the persisted global enricher cooldown payload (empty dict if unset)."""
+        data = self.get_setting_json("enrich_cooldown_state")
+        return data if isinstance(data, dict) else {}
+
+    def set_enrich_cooldown(self, cooldown_seconds: int, reason: str = "", source: str = "gha") -> dict[str, Any]:
+        """Persist a global cooldown window so stateless enricher runs stop hammering 1001Tracklists."""
+        wait_s = max(60, int(cooldown_seconds))
+        payload: dict[str, Any] = {
+            "until": iso_after_seconds(wait_s),
+            "reason": str(reason or "anti-bot rate limit")[:300],
+            "source": str(source or "gha")[:32],
+            "updatedAt": utc_now_iso(),
+        }
+        self.set_setting_json("enrich_cooldown_state", payload)
+        return payload
+
+    def clear_enrich_cooldown(self, source: str | None = None) -> None:
+        """Clear global enricher cooldown (optionally only when owned by *source*)."""
+        if source is not None:
+            current = self.get_enrich_cooldown_state()
+            if not current or current.get("source") != source:
+                return
+        self.delete_setting("enrich_cooldown_state")
+
+    def get_enrich_cooldown_remaining_seconds(self, source: str | None = None) -> int:
+        """Return remaining global enricher cooldown seconds (``0`` if inactive)."""
+        data = self.get_enrich_cooldown_state()
+        if not data:
+            return 0
+        if source is not None and data.get("source") != source:
+            return 0
+        until_ts = parse_iso_timestamp(str(data.get("until") or ""))
+        if until_ts <= 0:
+            return 0
+        remaining = int(until_ts - time.time())
+        return max(0, remaining)
 
     def save_feed_cache(self, items: list[TracklistSummary], source: str = "vps") -> dict[str, Any]:
         """Cache up to 80 latest feed summaries in SQLite for fast UI bootstrap."""

@@ -112,6 +112,7 @@ def _collector_enricher_loop(state: SetCastServerState, stop_event: threading.Ev
             if mode in ("external", "hybrid") and gha_ready:
                 now_m = time.time()
                 dispatched_any = False
+                gha_cooldown_rem = state.store.get_enrich_cooldown_remaining_seconds(source="gha")
                 if poll_due and (now_m - last_collector_dispatch) >= 5 * 60:
                     last_collector_dispatch = now_m
                     if trigger_gha_collector(max_enqueue=max_enq):
@@ -125,13 +126,24 @@ def _collector_enricher_loop(state: SetCastServerState, stop_event: threading.Ev
                     and max_trk > 0
                     and (now_m - last_enricher_dispatch) >= enrich_interval_s
                 )
-                if enrich_for_discovered or enrich_for_tracked:
+                if (enrich_for_discovered or enrich_for_tracked) and gha_cooldown_rem <= 0:
                     last_enricher_dispatch = now_m
                     if trigger_gha_enricher(max_enrich=max_enr, max_tracked=max_trk):
                         print(
                             f"[main] Dispatched Worker 2 (GitHub Actions Enricher max={max_enr}, tracked={max_trk})"
                         )
                         dispatched_any = True
+                elif (enrich_for_discovered or enrich_for_tracked) and gha_cooldown_rem > 0:
+                    print(
+                        f"[main] Skipping GHA enricher dispatch: global cooldown active ({gha_cooldown_rem}s left)"
+                    )
+
+                if mode == "hybrid" and state.store.has_local_preferred_discovered_job():
+                    if state.runner.enrich_next_discovered_job(prefer_local_only=True):
+                        state.wake_event.set()
+                        stop_event.wait(20.0)
+                        continue
+
                 if dispatched_any or mode == "external":
                     stop_event.wait(30.0)
                     continue

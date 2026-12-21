@@ -156,6 +156,28 @@ def mask_proxy_url(raw_url: str) -> str:
         return "configured"
 
 
+def describe_anti_bot_reason(status: int, html: str) -> str | None:
+    """Classify a 1001Tracklists anti-bot/overuse response into a diagnostic label.
+
+    Returns ``None`` when the response does not look like an anti-bot challenge.
+    """
+    body = html or ""
+    body_low = body.lower()
+    if "turnstile-container" in body_low:
+        return f"HTTP {status}, Cloudflare Turnstile"
+    if "limited due to overuse" in body_low:
+        return f"HTTP {status}, limited due to overuse"
+    if "please wait, you will be forwarded" in body_low:
+        return f"HTTP {status}, JS forward check"
+    if status == 429:
+        return "HTTP 429 (Too Many Requests)"
+    if status == 403:
+        return "HTTP 403 (Forbidden)"
+    if status == 206:
+        return "HTTP 206 (Partial/anti-bot response)"
+    return None
+
+
 def is_anti_bot_response(status: int, html: str) -> bool:
     """Detect whether an HTTP response is a 1001Tracklists anti-bot/overuse page.
 
@@ -166,15 +188,7 @@ def is_anti_bot_response(status: int, html: str) -> bool:
     Returns:
         ``True`` if rate-limiting or a Turnstile challenge is detected.
     """
-    if status in (403, 206, 429):
-        return True
-    if (
-        "turnstile-container" in html
-        or "limited due to overuse" in html
-        or "Please wait, you will be forwarded" in html
-    ):
-        return True
-    return False
+    return describe_anti_bot_reason(status, html) is not None
 
 
 # Backwards-compatible private alias

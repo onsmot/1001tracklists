@@ -82,20 +82,79 @@ class JobsRepository(BaseRepository):
         except Exception:
             return None
 
-    def lease_jobs_for_enrich(self, limit: int = 8, lease_seconds: int = 900) -> list[PublishJob]:
+    def has_local_preferred_discovered_job(self) -> bool:
+        """Return ``True`` when at least one discovered job was handed off to the local VPS enricher."""
+        now_iso = utc_now_iso()
+        rows = self.fetch_all(
+            """
+            SELECT j.data FROM jobs j
+            LEFT JOIN tracklist_cache c ON c.tracklist_id = j.tracklist_id
+            WHERE (
+                (j.status = 'discovered' AND (j.next_retry_at IS NULL OR j.next_retry_at <= ?))
+                OR (j.status = 'scraping' AND (j.lease_until IS NULL OR j.lease_until <= ?))
+            )
+              AND c.tracklist_id IS NULL
+            ORDER BY j.queue_order ASC, j.created_at ASC
+            LIMIT 30
+            """,
+            (now_iso, now_iso),
+        )
+        for row in rows:
+            try:
+                job = PublishJob.from_dict(json.loads(row["data"]))
+            except Exception:
+                continue
+            if job.enrich_prefer_local:
+                return True
+        return False
+
+    def lease_jobs_for_enrich(
+        self,
+        limit: int = 8,
+        lease_seconds: int = 900,
+        *,
+        include_local_preferred: bool = True,
+        prefer_local_only: bool = False,
+        max_ahead: int | None = None,
+    ) -> list[PublishJob]:
         """Atomically lease the earliest ``discovered`` (or expired ``scraping``) jobs.
 
         Used by Worker 2 (stateless GitHub Actions Enricher or local enricher) so
         parallel runs never scrape the same tracklist twice.
+
+        Args:
+            limit: Maximum number of jobs to lease in this call.
+            lease_seconds: Lease TTL in seconds.
+            include_local_preferred: When ``False``, skip jobs handed off to local VPS
+                after repeated anti-bot blocks on GHA.
+            prefer_local_only: When ``True``, lease only jobs marked ``enrich_prefer_local``.
+            max_ahead: When set, never lease jobs beyond the first *max_ahead* unfinished
+                jobs from the head of the queue (head-of-line window).
         """
         cap = max(1, min(30, int(limit)))
         now_iso = utc_now_iso()
         lease_iso = iso_after_seconds(max(60, int(lease_seconds)))
         leased: list[PublishJob] = []
         with self.ctx.lock:
+            head_window_ids: set[str] | None = None
+            if max_ahead is not None and int(max_ahead) > 0:
+                placeholders = ",".join("?" for _ in _UNFINISHED_STATUSES)
+                head_rows = self.ctx.conn.execute(
+                    f"""
+                    SELECT id FROM jobs
+                    WHERE status IN ({placeholders})
+                    ORDER BY queue_order ASC, created_at ASC
+                    LIMIT ?
+                    """,
+                    (*_UNFINISHED_STATUSES, int(max_ahead)),
+                ).fetchall()
+                head_window_ids = {str(r["id"]) for r in head_rows}
+                if not head_window_ids:
+                    return []
+
             rows = self.ctx.conn.execute(
                 """
-                SELECT j.data FROM jobs j
+                SELECT j.id, j.data FROM jobs j
                 LEFT JOIN tracklist_cache c ON c.tracklist_id = j.tracklist_id
                 WHERE (
                     (j.status = 'discovered' AND (j.next_retry_at IS NULL OR j.next_retry_at <= ?))
@@ -103,15 +162,27 @@ class JobsRepository(BaseRepository):
                 )
                   AND c.tracklist_id IS NULL
                 ORDER BY j.queue_order ASC, j.created_at ASC
-                LIMIT ?
                 """,
-                (now_iso, now_iso, cap),
+                (now_iso, now_iso),
             ).fetchall()
+            candidates: list[PublishJob] = []
             for row in rows:
+                if head_window_ids is not None and str(row["id"]) not in head_window_ids:
+                    continue
                 try:
                     job = PublishJob.from_dict(json.loads(row["data"]))
                 except Exception:
                     continue
+                if prefer_local_only and not job.enrich_prefer_local:
+                    continue
+                if not include_local_preferred and job.enrich_prefer_local:
+                    continue
+                candidates.append(job)
+
+            if include_local_preferred and not prefer_local_only:
+                candidates.sort(key=lambda j: (0 if j.enrich_prefer_local else 1, int(j.queue_order or 0)))
+
+            for job in candidates[:cap]:
                 job.status = "scraping"
                 job.lease_until = lease_iso
                 job.next_retry_at = None

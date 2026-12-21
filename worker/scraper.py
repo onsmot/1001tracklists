@@ -42,6 +42,7 @@ from .tracklist_parser import (  # noqa: F401 - re-exported for compatibility
     _merge_one_summary,
     _normalize_mixcloud_url,
     assert_safe_tracklist_url,
+    describe_anti_bot_reason,
     format_cue_seconds,
     is_anti_bot_response,
     is_tailscale_cgnat_host,
@@ -223,13 +224,14 @@ class ScraperClient:
                 "1001Tracklists временно ограничил запросы жанров (антибот-проверка)."
             )
         status, _u, html = self.throttled_fetch(target_url)
-        if is_anti_bot_response(status, html):
+        anti_bot_reason = describe_anti_bot_reason(status, html)
+        if anti_bot_reason:
             if not is_home:
                 self._record_subpage_rate_limit()
             if cached:
                 return cached[1], html
             raise RateLimitError(
-                f"1001Tracklists временно ограничил доступ (HTTP {status}). Повторите чуть позже."
+                f"1001Tracklists временно ограничил доступ ({anti_bot_reason}). Повторите чуть позже."
             )
         if 200 <= status < 300 and not is_home:
             self._subpage_rate_limit_hits = 0
@@ -379,12 +381,13 @@ class ScraperClient:
             time.sleep(10.0)
             status, final_url, html = self.throttled_fetch(safe_url)
 
-        if is_anti_bot_response(status, html):
+        anti_bot_reason = describe_anti_bot_reason(status, html)
+        if anti_bot_reason:
             self._record_subpage_rate_limit()
             if cached:
                 return cached[1]
             raise RateLimitError(
-                "1001Tracklists временно ограничил загрузку страниц треклистов (лимит запросов / overuse)."
+                f"1001Tracklists временно ограничил загрузку треклиста ({anti_bot_reason})."
             )
 
         if status < 200 or status >= 300:

@@ -106,6 +106,7 @@ def handle_internal_config(state: SetCastServerState) -> tuple[int, dict[str, An
         "collectorMaxEnqueue": int(settings.collector_max_enqueue),
         "enrichIntervalMinutes": int(settings.enrich_interval_minutes),
         "enrichMaxPerRun": int(settings.enrich_max_per_run),
+        "enrichMaxAhead": int(settings.enrich_max_ahead),
         "enrichRateLimitCooldownMinutes": int(settings.enrich_rate_limit_cooldown_minutes),
         "trackedEnabled": bool(settings.tracked_enabled),
         "trackedIntervalMinutes": int(settings.tracked_interval_minutes),
@@ -117,11 +118,16 @@ def handle_internal_config(state: SetCastServerState) -> tuple[int, dict[str, An
 def handle_internal_status(state: SetCastServerState) -> tuple[int, dict[str, Any]]:
     """Return compact pipeline counters for internal worker monitoring."""
     head = state.store.get_head_unfinished_job()
+    cd_rem = state.store.get_enrich_cooldown_remaining_seconds(source="gha")
+    cd_state = state.store.get_enrich_cooldown_state() if cd_rem > 0 else {}
     return 200, {
         "ok": True,
         "enrichMode": state.effective_enrich_mode(),
         "queueStats": state.store.queue_stats(),
         "cursorCount": len(state.store.get_feed_cursor()),
+        "cooldownActive": cd_rem > 0,
+        "cooldownRemainingSeconds": cd_rem,
+        "cooldownReason": str(cd_state.get("reason") or "") if cd_rem > 0 else "",
         "headJob": (
             {
                 "id": head.id,
@@ -185,14 +191,31 @@ def handle_internal_feed_ingest(state: SetCastServerState, body: dict[str, Any])
 
 
 def handle_internal_enrich_next(state: SetCastServerState, limit: int = 8) -> tuple[int, dict[str, Any]]:
-    """Atomically lease the earliest ``discovered`` jobs for a stateless GHA enricher."""
+    """Atomically lease the earliest ``discovered`` jobs within the head-of-line window."""
+    cd_rem = state.store.get_enrich_cooldown_remaining_seconds(source="gha")
+    if cd_rem > 0:
+        cd_state = state.store.get_enrich_cooldown_state()
+        return 200, {
+            "ok": True,
+            "jobs": [],
+            "cooldownActive": True,
+            "cooldownRemainingSeconds": cd_rem,
+            "cooldownReason": str(cd_state.get("reason") or ""),
+        }
+    settings = state.store.get_settings()
     try:
         lease_s = max(120, min(1800, int(limit) * 120))
     except Exception:
         lease_s = 900
-    leased = state.store.lease_jobs_for_enrich(limit=limit, lease_seconds=max(600, lease_s))
+    leased = state.store.lease_jobs_for_enrich(
+        limit=limit,
+        lease_seconds=max(600, lease_s),
+        include_local_preferred=False,
+        max_ahead=settings.enrich_max_ahead,
+    )
     return 200, {
         "ok": True,
+        "cooldownActive": False,
         "jobs": [
             {
                 "id": j.id,
@@ -201,6 +224,7 @@ def handle_internal_enrich_next(state: SetCastServerState, limit: int = 8) -> tu
                 "title": j.title,
                 "queueOrder": j.queue_order,
                 "leaseUntil": j.lease_until,
+                "enrichRateLimitHits": int(j.enrich_rate_limit_hits or 0),
             }
             for j in leased
         ],
@@ -208,7 +232,7 @@ def handle_internal_enrich_next(state: SetCastServerState, limit: int = 8) -> tu
 
 
 def handle_internal_enrich_result(state: SetCastServerState, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
-    """Accept enriched details (or rate-limit/error feedback) for a leased job."""
+    """Accept enriched details (or rate-limit/release/error feedback) for a leased job."""
     job_id = str(body.get("jobId") or "").strip()
     if not job_id or not _SAFE_ID_RE.match(job_id):
         return 400, {"error": "Некорректный jobId."}
@@ -216,7 +240,9 @@ def handle_internal_enrich_result(state: SetCastServerState, body: dict[str, Any
     if not job:
         return 404, {"error": "Задача не найдена."}
 
+    release_only = bool(body.get("releaseOnly", False))
     rate_limited = bool(body.get("rateLimited", False))
+    set_global_cd = bool(body.get("setGlobalCooldown", False))
     error_text = str(body.get("error") or "").strip()[:400] or None
     raw_details = body.get("details")
 
@@ -225,7 +251,7 @@ def handle_internal_enrich_result(state: SetCastServerState, body: dict[str, Any
             details = _sanitize_details_payload(raw_details, job.tracklist_id, job.tracklist_url)
         except ValueError as exc:
             return 400, {"error": str(exc)}
-        updated = state.runner.apply_enrich_result(job_id, details=details)
+        updated = state.runner.apply_enrich_result(job_id, details=details, source="gha")
         state.wake_event.set()
         return 200, {
             "ok": True,
@@ -234,26 +260,51 @@ def handle_internal_enrich_result(state: SetCastServerState, body: dict[str, Any
             "mediaSourceCount": len(details.media_sources),
         }
 
+    if release_only:
+        updated = state.runner.apply_enrich_result(job_id, release_only=True, source="gha")
+        return 200, {"ok": True, "released": True, "job": updated.to_dict() if updated else None}
+
     if rate_limited:
         default_cd = state.store.get_settings().enrich_rate_limit_cooldown_minutes * 60
         try:
             cooldown_s = int(body.get("cooldownSeconds") or default_cd)
         except (TypeError, ValueError):
             cooldown_s = default_cd
+        eff_mode = state.effective_enrich_mode()
         updated = state.runner.apply_enrich_result(
             job_id,
             rate_limited=True,
             error=error_text,
             cooldown_seconds=max(60, min(7200, cooldown_s)),
+            source="gha",
+            set_global_cooldown=set_global_cd,
+            allow_local_handoff=(eff_mode == "hybrid"),
         )
-        return 200, {"ok": True, "job": updated.to_dict() if updated else None}
+        if updated and updated.enrich_prefer_local:
+            state.wake_event.set()
+        return 200, {
+            "ok": True,
+            "job": updated.to_dict() if updated else None,
+            "handedOffToLocal": bool(updated and updated.enrich_prefer_local),
+            "enrichRateLimitHits": int(updated.enrich_rate_limit_hits or 0) if updated else 0,
+        }
 
-    updated = state.runner.apply_enrich_result(job_id, error=error_text or "Ошибка парсинга")
+    updated = state.runner.apply_enrich_result(job_id, error=error_text or "Ошибка парсинга", source="gha")
     return 200, {"ok": True, "job": updated.to_dict() if updated else None}
 
 
 def handle_internal_tracked_next(state: SetCastServerState, limit: int | None = None) -> tuple[int, dict[str, Any]]:
     """Return up to *limit* tracked releases older than configured min age for GHA refresh."""
+    cd_rem = state.store.get_enrich_cooldown_remaining_seconds(source="gha")
+    if cd_rem > 0:
+        cd_state = state.store.get_enrich_cooldown_state()
+        return 200, {
+            "ok": True,
+            "releases": [],
+            "cooldownActive": True,
+            "cooldownRemainingSeconds": cd_rem,
+            "cooldownReason": str(cd_state.get("reason") or ""),
+        }
     settings = state.store.get_settings()
     if not settings.tracked_enabled:
         return 200, {"ok": True, "releases": []}
@@ -265,6 +316,7 @@ def handle_internal_tracked_next(state: SetCastServerState, limit: int | None = 
     due = state.runner.get_due_tracked_releases(limit=cap, min_age_seconds=min_age_s, touch_updated_at=True)
     return 200, {
         "ok": True,
+        "cooldownActive": False,
         "releases": [
             {
                 "tracklistId": rel.tracklist_id,
@@ -290,6 +342,17 @@ def handle_internal_tracked_result(state: SetCastServerState, body: dict[str, An
         return 404, {"error": "Отслеживаемый релиз не найден."}
 
     if bool(body.get("rateLimited", False)):
+        if bool(body.get("setGlobalCooldown", False)):
+            default_cd = state.store.get_settings().enrich_rate_limit_cooldown_minutes * 60
+            try:
+                cooldown_s = int(body.get("cooldownSeconds") or default_cd)
+            except (TypeError, ValueError):
+                cooldown_s = default_cd
+            state.store.set_enrich_cooldown(
+                max(60, min(7200, cooldown_s)),
+                reason=str(body.get("error") or f"tracked {tid} anti-bot"),
+                source="gha",
+            )
         return 200, {"ok": True, "status": "rate_limited"}
 
     raw_details = body.get("details")

@@ -89,6 +89,18 @@ class LocalStore:
     def save_auto_poll_state(self, state: AutoPollState) -> None:
         self.settings_repo.save_auto_poll_state(state)
 
+    def get_enrich_cooldown_state(self) -> dict[str, Any]:
+        return self.settings_repo.get_enrich_cooldown_state()
+
+    def set_enrich_cooldown(self, cooldown_seconds: int, reason: str = "", source: str = "gha") -> dict[str, Any]:
+        return self.settings_repo.set_enrich_cooldown(cooldown_seconds, reason=reason, source=source)
+
+    def clear_enrich_cooldown(self, source: str | None = None) -> None:
+        self.settings_repo.clear_enrich_cooldown(source=source)
+
+    def get_enrich_cooldown_remaining_seconds(self, source: str | None = None) -> int:
+        return self.settings_repo.get_enrich_cooldown_remaining_seconds(source=source)
+
     def save_feed_cache(self, items: list[TracklistSummary], source: str = "vps") -> dict[str, Any]:
         return self.settings_repo.save_feed_cache(items, source=source)
 
@@ -141,8 +153,25 @@ class LocalStore:
     def get_next_runnable_job(self, strict_head_of_line: bool = True) -> PublishJob | None:
         return self.jobs_repo.get_next_runnable_job(strict_head_of_line=strict_head_of_line)
 
-    def lease_jobs_for_enrich(self, limit: int = 8, lease_seconds: int = 900) -> list[PublishJob]:
-        return self.jobs_repo.lease_jobs_for_enrich(limit=limit, lease_seconds=lease_seconds)
+    def has_local_preferred_discovered_job(self) -> bool:
+        return self.jobs_repo.has_local_preferred_discovered_job()
+
+    def lease_jobs_for_enrich(
+        self,
+        limit: int = 8,
+        lease_seconds: int = 900,
+        *,
+        include_local_preferred: bool = True,
+        prefer_local_only: bool = False,
+        max_ahead: int | None = None,
+    ) -> list[PublishJob]:
+        return self.jobs_repo.lease_jobs_for_enrich(
+            limit=limit,
+            lease_seconds=lease_seconds,
+            include_local_preferred=include_local_preferred,
+            prefer_local_only=prefer_local_only,
+            max_ahead=max_ahead,
+        )
 
     def release_enrich_lease(
         self,

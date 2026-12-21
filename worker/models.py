@@ -253,6 +253,8 @@ class PublishJob:
     max_retries: int = 2
     next_retry_at: str | None = None
     lease_until: str | None = None
+    enrich_rate_limit_hits: int = 0
+    enrich_prefer_local: bool = False
     created_at: str = ""
     updated_at: str = ""
 
@@ -282,6 +284,10 @@ class PublishJob:
             d["nextRetryAt"] = self.next_retry_at
         if self.lease_until is not None:
             d["leaseUntil"] = self.lease_until
+        if self.enrich_rate_limit_hits > 0:
+            d["enrichRateLimitHits"] = int(self.enrich_rate_limit_hits)
+        if self.enrich_prefer_local:
+            d["enrichPreferLocal"] = True
         if self.error is not None:
             d["error"] = self.error
         if self.file_size_bytes is not None:
@@ -335,6 +341,8 @@ class PublishJob:
             max_retries=int(raw.get("maxRetries") if raw.get("maxRetries") is not None else 2),
             next_retry_at=str(raw["nextRetryAt"]) if raw.get("nextRetryAt") is not None else None,
             lease_until=str(raw["leaseUntil"]) if raw.get("leaseUntil") is not None else None,
+            enrich_rate_limit_hits=int(raw.get("enrichRateLimitHits") or 0),
+            enrich_prefer_local=bool(raw.get("enrichPreferLocal", False)),
             created_at=str(raw.get("createdAt") or ""),
             updated_at=str(raw.get("updatedAt") or ""),
         )
@@ -524,6 +532,7 @@ class AppSettings:
     enrich_mode: str = ""  # "" means inherit ENRICH_MODE from .env
     enrich_interval_minutes: int = 30
     enrich_max_per_run: int = 10
+    enrich_max_ahead: int = 10
     enrich_rate_limit_cooldown_minutes: int = 15
     tracked_enabled: bool = True
     tracked_interval_minutes: int = 20
@@ -554,6 +563,7 @@ class AppSettings:
             "enrichMode": self.enrich_mode if self.enrich_mode in ("hybrid", "external", "local") else "",
             "enrichIntervalMinutes": int(self.enrich_interval_minutes),
             "enrichMaxPerRun": int(self.enrich_max_per_run),
+            "enrichMaxAhead": int(self.enrich_max_ahead),
             "enrichRateLimitCooldownMinutes": int(self.enrich_rate_limit_cooldown_minutes),
             "trackedEnabled": bool(self.tracked_enabled),
             "trackedIntervalMinutes": int(self.tracked_interval_minutes),
@@ -587,6 +597,7 @@ class AppSettings:
             enrich_mode=enrich_mode,
             enrich_interval_minutes=_clamp_int(raw.get("enrichIntervalMinutes", 30), 30, 5, 180),
             enrich_max_per_run=_clamp_int(raw.get("enrichMaxPerRun", 10), 10, 1, 20),
+            enrich_max_ahead=_clamp_int(raw.get("enrichMaxAhead", 10), 10, 1, 50),
             enrich_rate_limit_cooldown_minutes=_clamp_int(
                 raw.get("enrichRateLimitCooldownMinutes", 15), 15, 5, 120
             ),
