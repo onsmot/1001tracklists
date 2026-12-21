@@ -127,7 +127,14 @@ def _dispatch_publish_command(
         notify_telegram_chat(token, chat_id_str, "Укажите ссылку на 1001tracklists.com после /publish")
         return
     try:
-        job = runner.enqueue_publish_job(tracklist_url=m_url.group(0), send_to_telegram=True)
+        raw_url = m_url.group(0)
+        m_tid = re.search(r"/tracklist/([a-z0-9]+)/", raw_url, re.I)
+        has_cache = bool(m_tid and runner.store.get_cached_tracklist_details(m_tid.group(1)) is not None)
+        job = runner.enqueue_publish_job(
+            tracklist_url=raw_url,
+            send_to_telegram=True,
+            initial_status="ready" if has_cache else "discovered",
+        )
         wake_event.set()
         notify_telegram_chat(
             token,

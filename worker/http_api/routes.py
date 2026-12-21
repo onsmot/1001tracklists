@@ -18,6 +18,12 @@ from ..search import search_audio_candidates
 from ..telegram import telegram_request
 from ..telegram_webhook import handle_telegram_update
 from ..utils import utc_now_iso
+from .internal_handlers import (
+    handle_internal_enrich_next,
+    handle_internal_enrich_result,
+    handle_internal_feed_ingest,
+    handle_internal_status,
+)
 from .post_handlers import (
     handle_delete_post,
     handle_save_cue_points,
@@ -106,6 +112,26 @@ class SetCastHandler(BaseApiHandler):
             self.send_json(404, {"error": "Треклист не найден"})
             return
 
+        if path.startswith("/api/internal/"):
+            status_code, err = self.state.verify_ingest_bearer(self.headers.get("Authorization") or "")
+            if status_code != 200:
+                self.send_json(status_code, {"error": err})
+                return
+            if path == "/api/internal/status":
+                code, payload = handle_internal_status(self.state)
+                self.send_json(code, payload)
+                return
+            if path == "/api/internal/enrich/next":
+                try:
+                    limit = int((qs.get("limit", ["8"])[0] or "8").strip())
+                except ValueError:
+                    limit = 8
+                code, payload = handle_internal_enrich_next(self.state, limit=limit)
+                self.send_json(code, payload)
+                return
+            self.send_json(404, {"error": "Internal API endpoint not found"})
+            return
+
         if path.startswith("/api/"):
             ok, _ = self.require_admin()
             if not ok:
@@ -184,6 +210,27 @@ class SetCastHandler(BaseApiHandler):
             return
         if path in ("/api/auth/setup", "/api/auth/login", "/api/auth/logout"):
             self._handle_auth_post(path)
+            return
+
+        if path.startswith("/api/internal/"):
+            status_code, err = self.state.verify_ingest_bearer(self.headers.get("Authorization") or "")
+            if status_code != 200:
+                self.send_json(status_code, {"error": err})
+                return
+            try:
+                body = self.read_json_body()
+            except ValueError as exc:
+                self.send_json(400, {"error": str(exc)})
+                return
+            if path == "/api/internal/feed/ingest":
+                code, payload = handle_internal_feed_ingest(self.state, body)
+                self.send_json(code, payload)
+                return
+            if path == "/api/internal/enrich/result":
+                code, payload = handle_internal_enrich_result(self.state, body)
+                self.send_json(code, payload)
+                return
+            self.send_json(404, {"error": "Internal API endpoint not found"})
             return
 
         ok, _ = self.require_admin()
@@ -371,9 +418,15 @@ class SetCastHandler(BaseApiHandler):
             custom_audio = str(body.get("customAudioUrl") or "").strip()
             if custom_audio:
                 validate_external_media_url(custom_audio)
+            raw_url = str(body.get("tracklistUrl") or "").strip()
+            raw_tid = str(body.get("tracklistId") or "").strip()
+            m_tid = re.search(r"/tracklist/([a-z0-9]+)/", raw_url, re.I)
+            cid = raw_tid or (m_tid.group(1) if m_tid else "")
+            has_cache = bool(cid and self.state.store.get_cached_tracklist_details(cid) is not None)
+            init_status = "ready" if (custom_audio or has_cache) else "discovered"
             job = self.state.runner.enqueue_publish_job(
-                tracklist_url=str(body.get("tracklistUrl") or "").strip(),
-                tracklist_id=str(body.get("tracklistId") or "").strip(),
+                tracklist_url=raw_url,
+                tracklist_id=raw_tid,
                 title=str(body.get("title") or "").strip(),
                 performer=str(body.get("performer") or "").strip(),
                 artwork_url=str(body.get("artworkUrl") or "").strip(),
@@ -382,6 +435,7 @@ class SetCastHandler(BaseApiHandler):
                 send_to_telegram=bool(body.get("sendToTelegram", True)),
                 custom_audio_url=custom_audio,
                 custom_artwork_url=str(body.get("customArtworkUrl") or "").strip(),
+                initial_status=init_status,
             )
             self.state.wake_event.set()
             self.send_json(200, {"job": job.to_dict(), "queueStats": self.state.store.queue_stats()})

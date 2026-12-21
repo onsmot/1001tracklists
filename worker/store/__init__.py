@@ -95,6 +95,12 @@ class LocalStore:
     def get_feed_cache(self) -> dict[str, Any] | None:
         return self.settings_repo.get_feed_cache()
 
+    def get_feed_cursor(self) -> list[str]:
+        return self.settings_repo.get_feed_cursor()
+
+    def save_feed_cursor(self, tracklist_ids: list[str], source: str = "vps") -> None:
+        self.settings_repo.save_feed_cursor(tracklist_ids, source=source)
+
     def get_youtube_cookies(self) -> CookiesPayload | None:
         return self.settings_repo.get_youtube_cookies()
 
@@ -129,8 +135,49 @@ class LocalStore:
     def next_queue_order(self) -> int:
         return self.jobs_repo.next_queue_order()
 
-    def get_next_runnable_job(self) -> PublishJob | None:
-        return self.jobs_repo.get_next_runnable_job()
+    def get_head_unfinished_job(self) -> PublishJob | None:
+        return self.jobs_repo.get_head_unfinished_job()
+
+    def get_next_runnable_job(self, strict_head_of_line: bool = True) -> PublishJob | None:
+        return self.jobs_repo.get_next_runnable_job(strict_head_of_line=strict_head_of_line)
+
+    def lease_jobs_for_enrich(self, limit: int = 8, lease_seconds: int = 900) -> list[PublishJob]:
+        return self.jobs_repo.lease_jobs_for_enrich(limit=limit, lease_seconds=lease_seconds)
+
+    def release_enrich_lease(
+        self,
+        job_id: str,
+        progress_text: str,
+        error: str | None = None,
+        retry_after_seconds: int = 0,
+        increment_retry: bool = False,
+    ) -> PublishJob | None:
+        return self.jobs_repo.release_enrich_lease(
+            job_id=job_id,
+            progress_text=progress_text,
+            error=error,
+            retry_after_seconds=retry_after_seconds,
+            increment_retry=increment_retry,
+        )
+
+    def mark_job_ready(
+        self,
+        job_id: str,
+        *,
+        title: str = "",
+        performer: str = "",
+        artwork_url: str = "",
+        track_count: int = 0,
+        progress_text: str = "Готов к загрузке (детали и ссылки собраны)",
+    ) -> PublishJob | None:
+        return self.jobs_repo.mark_job_ready(
+            job_id=job_id,
+            title=title,
+            performer=performer,
+            artwork_url=artwork_url,
+            track_count=track_count,
+            progress_text=progress_text,
+        )
 
     def queue_stats(self) -> dict[str, int]:
         return self.jobs_repo.queue_stats()

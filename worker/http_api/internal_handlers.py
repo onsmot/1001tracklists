@@ -1,0 +1,230 @@
+"""Secure internal REST handlers for stateless GitHub Actions collector/enricher workers.
+
+All routes require ``Authorization: Bearer <INGEST_SECRET>`` and strictly validate
+every tracklist URL and external media URL before persisting into SQLite (the single
+source of truth on the VPS).
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from ..media import validate_external_media_url
+from ..models import MediaSource, TracklistDetails, TracklistSummary
+from ..parsing import assert_safe_tracklist_url, sanitize_tracklist_cues
+from .state import SetCastServerState, parse_tracks_from_payload
+
+_MAX_INGEST_ITEMS = 100
+_MAX_MEDIA_SOURCES = 25
+_MAX_TRACKS = 300
+_SAFE_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{2,80}$")
+
+
+def _sanitize_summary_item(raw: Any) -> TracklistSummary | None:
+    if not isinstance(raw, dict):
+        return None
+    raw_url = str(raw.get("url") or "").strip()
+    if not raw_url:
+        return None
+    safe_url = assert_safe_tracklist_url(raw_url)
+    tid = str(raw.get("id") or "").strip()
+    if not tid:
+        m = re.search(r"/tracklist/([a-z0-9]+)/", safe_url, re.I)
+        tid = m.group(1) if m else ""
+    if not tid or not _SAFE_ID_RE.match(tid):
+        return None
+    item = TracklistSummary.from_dict({**raw, "id": tid, "url": safe_url})
+    if not item.title:
+        return None
+    if item.artwork_url and not item.artwork_url.startswith(("https://", "http://")):
+        item.artwork_url = ""
+    return item
+
+
+def _sanitize_details_payload(raw: dict[str, Any], fallback_id: str, fallback_url: str) -> TracklistDetails:
+    raw_url = str(raw.get("url") or fallback_url or "").strip()
+    safe_url = assert_safe_tracklist_url(raw_url)
+    tid = str(raw.get("id") or fallback_id or "").strip()
+    if not tid or not _SAFE_ID_RE.match(tid):
+        raise ValueError("Некорректный tracklist ID в details.")
+
+    tracks_raw = raw.get("tracks")
+    tracks = sanitize_tracklist_cues(parse_tracks_from_payload(tracks_raw[:_MAX_TRACKS] if isinstance(tracks_raw, list) else []))
+
+    media_sources: list[MediaSource] = []
+    raw_sources = raw.get("mediaSources")
+    if isinstance(raw_sources, list):
+        for entry in raw_sources[:_MAX_MEDIA_SOURCES]:
+            if not isinstance(entry, dict):
+                continue
+            src_url = str(entry.get("url") or "").strip()
+            if not src_url:
+                continue
+            try:
+                safe_src = validate_external_media_url(src_url)
+            except ValueError:
+                continue
+            media_sources.append(
+                MediaSource(
+                    platform=str(entry.get("platform") or "direct")[:32],
+                    url=safe_src,
+                    label=str(entry.get("label") or entry.get("platform") or "Audio")[:80],
+                    downloadable=bool(entry.get("downloadable", True)),
+                )
+            )
+
+    art = str(raw.get("artworkUrl") or "").strip()
+    if art and not art.startswith(("https://", "http://")):
+        art = ""
+
+    return TracklistDetails(
+        id=tid,
+        url=safe_url,
+        title=str(raw.get("title") or tid)[:300],
+        performer=str(raw.get("performer") or "")[:200],
+        set_title=str(raw.get("setTitle") or raw.get("title") or tid)[:300],
+        date=str(raw.get("date") or "")[:40],
+        duration=str(raw.get("duration") or "")[:40],
+        genres=str(raw.get("genres") or "")[:200],
+        artwork_url=art,
+        tracks=tracks,
+        media_sources=media_sources,
+        partial_reason=str(raw["partialReason"])[:200] if raw.get("partialReason") else None,
+    )
+
+
+def handle_internal_status(state: SetCastServerState) -> tuple[int, dict[str, Any]]:
+    """Return compact pipeline counters for internal worker monitoring."""
+    head = state.store.get_head_unfinished_job()
+    return 200, {
+        "ok": True,
+        "enrichMode": state.enrich_mode,
+        "queueStats": state.store.queue_stats(),
+        "cursorCount": len(state.store.get_feed_cursor()),
+        "headJob": (
+            {
+                "id": head.id,
+                "tracklistId": head.tracklist_id,
+                "queueOrder": head.queue_order,
+                "status": head.status,
+            }
+            if head
+            else None
+        ),
+    }
+
+
+def handle_internal_feed_ingest(state: SetCastServerState, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    """Accept a ``Last Added`` list from a stateless collector and enqueue unseen sets."""
+    raw_items = body.get("items")
+    if not isinstance(raw_items, list):
+        return 400, {"error": "Поле items должно быть списком."}
+    if len(raw_items) > _MAX_INGEST_ITEMS:
+        raw_items = raw_items[:_MAX_INGEST_ITEMS]
+
+    items: list[TracklistSummary] = []
+    skipped = 0
+    for entry in raw_items:
+        try:
+            parsed = _sanitize_summary_item(entry)
+        except ValueError:
+            skipped += 1
+            continue
+        if parsed is None:
+            skipped += 1
+            continue
+        items.append(parsed)
+
+    raw_source = str(body.get("source") or "gha").strip().lower()
+    source = raw_source if raw_source in ("gha", "cf", "vps", "external") else "gha"
+    try:
+        max_enq = int(body.get("maxEnqueue") or state.max_per_run)
+    except (TypeError, ValueError):
+        max_enq = state.max_per_run
+    update_cursor = bool(body.get("updateCursor", True))
+
+    res = state.runner.ingest_feed_items(
+        items,
+        source=source,
+        max_enqueue=max_enq,
+        update_cursor=update_cursor,
+    )
+    if res["enqueued"] > 0:
+        state.wake_event.set()
+    return 200, {
+        "ok": True,
+        "scanned": res["scanned"],
+        "skipped": skipped,
+        "enqueued": res["enqueued"],
+        "jobIds": res["job_ids"],
+        "cursorCount": res["cursor_count"],
+        "queueStats": state.store.queue_stats(),
+    }
+
+
+def handle_internal_enrich_next(state: SetCastServerState, limit: int = 8) -> tuple[int, dict[str, Any]]:
+    """Atomically lease the earliest ``discovered`` jobs for a stateless GHA enricher."""
+    try:
+        lease_s = max(120, min(1800, int(limit) * 120))
+    except Exception:
+        lease_s = 900
+    leased = state.store.lease_jobs_for_enrich(limit=limit, lease_seconds=max(600, lease_s))
+    return 200, {
+        "ok": True,
+        "jobs": [
+            {
+                "id": j.id,
+                "tracklistId": j.tracklist_id,
+                "tracklistUrl": j.tracklist_url,
+                "title": j.title,
+                "queueOrder": j.queue_order,
+                "leaseUntil": j.lease_until,
+            }
+            for j in leased
+        ],
+    }
+
+
+def handle_internal_enrich_result(state: SetCastServerState, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    """Accept enriched details (or rate-limit/error feedback) for a leased job."""
+    job_id = str(body.get("jobId") or "").strip()
+    if not job_id or not _SAFE_ID_RE.match(job_id):
+        return 400, {"error": "Некорректный jobId."}
+    job = state.store.get_job(job_id)
+    if not job:
+        return 404, {"error": "Задача не найдена."}
+
+    rate_limited = bool(body.get("rateLimited", False))
+    error_text = str(body.get("error") or "").strip()[:400] or None
+    raw_details = body.get("details")
+
+    if isinstance(raw_details, dict):
+        try:
+            details = _sanitize_details_payload(raw_details, job.tracklist_id, job.tracklist_url)
+        except ValueError as exc:
+            return 400, {"error": str(exc)}
+        updated = state.runner.apply_enrich_result(job_id, details=details)
+        state.wake_event.set()
+        return 200, {
+            "ok": True,
+            "job": updated.to_dict() if updated else None,
+            "trackCount": len(details.tracks),
+            "mediaSourceCount": len(details.media_sources),
+        }
+
+    if rate_limited:
+        try:
+            cooldown_s = int(body.get("cooldownSeconds") or 900)
+        except (TypeError, ValueError):
+            cooldown_s = 900
+        updated = state.runner.apply_enrich_result(
+            job_id,
+            rate_limited=True,
+            error=error_text,
+            cooldown_seconds=max(60, min(3600, cooldown_s)),
+        )
+        return 200, {"ok": True, "job": updated.to_dict() if updated else None}
+
+    updated = state.runner.apply_enrich_result(job_id, error=error_text or "Ошибка парсинга")
+    return 200, {"ok": True, "job": updated.to_dict() if updated else None}

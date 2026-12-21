@@ -8,7 +8,6 @@ RUN npm install --legacy-peer-deps --ignore-scripts --no-audit --no-fund
 COPY index.html tsconfig.json vite.config.ts ./
 COPY shared/ ./shared/
 COPY src/ ./src/
-COPY public/ ./public/
 
 RUN npm run build
 

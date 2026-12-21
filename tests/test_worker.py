@@ -174,7 +174,7 @@ class LocalStoreTests(unittest.TestCase):
                     )
                 )
                 self.assertEqual(store.requeue_interrupted_jobs(), 1)
-                self.assertEqual(store.get_job("job_mid").status, "queued")
+                self.assertEqual(store.get_job("job_mid").status, "ready")
             finally:
                 store.close()
 
@@ -336,8 +336,9 @@ class JobRunnerTests(unittest.TestCase):
                 ) as mock_fetch, patch.object(
                     runner, "_download_with_expanded_search", side_effect=RuntimeError("temp audio err")
                 ):
-                    self.assertTrue(runner.run_next_job())
+                    self.assertFalse(runner.run_next_job())
                     self.assertEqual(mock_fetch.call_count, 1)
+                    self.assertIsNotNone(store.get_job(job.id).next_retry_at)
 
                 cached = store.get_cached_tracklist_details("tl_once")
                 self.assertIsNotNone(cached)

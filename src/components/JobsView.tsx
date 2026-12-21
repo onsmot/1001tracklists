@@ -29,8 +29,10 @@ const PAGE_SIZE_KEY = 'setcast-jobs-page-size';
 const ALLOWED_PAGE_SIZES = [10, 25, 50, 100];
 
 const STATUS_LABELS: Record<PublishJob['status'], string> = {
+  discovered: 'Найден в ленте',
   queued: 'В очереди',
-  scraping: 'Чтение треклиста',
+  scraping: 'Парсится страница',
+  ready: 'Готов к загрузке',
   downloading: 'Скачивание аудио',
   transcoding: 'Конвертация и обложка',
   uploading: 'Отправка в Telegram',

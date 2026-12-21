@@ -6,6 +6,7 @@ re-exported here so existing imports continue to work unchanged.
 
 from __future__ import annotations
 
+import json
 import random
 import re
 import threading
@@ -298,16 +299,21 @@ class ScraperClient:
             return existing
 
     def fetch_latest_tracklists(
-        self, genre_slug: str = "", include_ajax_enrichment: bool = False
+        self,
+        genre_slug: str = "",
+        include_ajax_enrichment: bool = False,
+        include_rss: bool = True,
     ) -> list[TracklistSummary]:
         clean_genre = re.sub(r"[^a-z0-9-]", "", genre_slug or "", flags=re.I)
         if clean_genre:
-            rss_items = self.fetch_rss_tracklists()
-            archive_filtered = [it for it in rss_items if matches_genre_filter(it, clean_genre)]
+            archive_filtered: list[TracklistSummary] = []
+            if include_rss:
+                rss_items = self.fetch_rss_tracklists()
+                archive_filtered = [it for it in rss_items if matches_genre_filter(it, clean_genre)]
             try:
                 genre_url = f"https://www.1001tracklists.com/genre/{clean_genre}/index.html"
                 genre_items, _ = self.scrape_listing_page(genre_url)
-                return merge_summary_lists(genre_items, archive_filtered)
+                return merge_summary_lists(genre_items, archive_filtered) if archive_filtered else genre_items
             except Exception:
                 if archive_filtered:
                     return archive_filtered
@@ -323,6 +329,11 @@ class ScraperClient:
 
         if include_ajax_enrichment and home_items and len(home_items) < 40:
             home_items = self._enrich_homepage_ajax(home_html, home_items)
+
+        if not include_rss:
+            if not home_items and home_err is not None:
+                raise home_err
+            return home_items
 
         rss_items = self.fetch_rss_tracklists()
         if not home_items and not rss_items and home_err is not None:

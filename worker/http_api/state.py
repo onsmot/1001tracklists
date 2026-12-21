@@ -51,6 +51,8 @@ class SetCastServerState:
     dist_dir: Path
     wake_event: threading.Event
     admin_secret: str = ""
+    ingest_secret: str = ""
+    enrich_mode: str = "local"
     webhook_secret: str = ""
     allowed_origin: str = ""
     public_base_url: str = ""
@@ -97,6 +99,20 @@ class SetCastServerState:
         if self.sessions.is_valid(token):
             return True, token
         return False, ""
+
+    def verify_ingest_bearer(self, auth_header: str) -> tuple[int, str]:
+        """Validate ``Authorization: Bearer <INGEST_SECRET>`` for stateless GHA workers.
+
+        Returns ``(http_status, error_message)`` where ``200`` indicates success.
+        """
+        if not self.ingest_secret:
+            return 503, "INGEST_SECRET не задан на сервере."
+        if not auth_header.startswith("Bearer "):
+            return 401, "Требуется заголовок Authorization: Bearer."
+        token = auth_header[7:].strip()
+        if not token or not hmac.compare_digest(token, self.ingest_secret):
+            return 401, "Неверный INGEST_SECRET."
+        return 200, ""
 
     def get_telegram_status(self, force: bool = False) -> dict[str, Any]:
         """Fetch and cache (5 min TTL) bot/channel/webhook metadata from Telegram."""

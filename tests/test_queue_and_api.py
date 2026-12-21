@@ -80,8 +80,9 @@ class QueueAndCacheTests(unittest.TestCase):
                 with patch.object(scraper, "fetch_tracklist_details", return_value=details) as m_fetch, patch.object(
                     runner, "_download_with_expanded_search", side_effect=RuntimeError("temp audio err")
                 ):
-                    self.assertTrue(runner.run_next_job())
+                    self.assertFalse(runner.run_next_job())
                     self.assertEqual(m_fetch.call_count, 1)
+                    self.assertIsNotNone(store.get_job(job.id).next_retry_at)
 
                 # Even during active anti-bot cooldown, cached job completes without re-scraping
                 j_retry = store.get_job(job.id)

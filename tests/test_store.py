@@ -104,9 +104,24 @@ class StoreRepositoryTests(unittest.TestCase):
                         updated_at="2026-01-01T00:01:00.000Z",
                     )
                 )
-                self.assertEqual(store.requeue_interrupted_jobs(), 1)
-                self.assertEqual(store.get_job("job_mid").status, "queued")
-                self.assertEqual(store.queue_stats()["pending"], 1)
+                store.save_job(
+                    PublishJob(
+                        id="job_scrape",
+                        tracklist_id="tl_scrape",
+                        tracklist_url="https://www.1001tracklists.com/tracklist/tl_scrape/s.html",
+                        title="Interrupted Scrape",
+                        status="scraping",
+                        queue_order=2,
+                        lease_until="2099-01-01T00:00:00.000Z",
+                        created_at="2026-01-01T00:00:00.000Z",
+                        updated_at="2026-01-01T00:01:00.000Z",
+                    )
+                )
+                self.assertEqual(store.requeue_interrupted_jobs(), 2)
+                self.assertEqual(store.get_job("job_mid").status, "ready")
+                self.assertEqual(store.get_job("job_scrape").status, "discovered")
+                self.assertIsNone(store.get_job("job_scrape").lease_until)
+                self.assertEqual(store.queue_stats()["pending"], 2)
             finally:
                 store.close()
 

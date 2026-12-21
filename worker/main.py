@@ -1,5 +1,5 @@
-"""Main VPS entrypoint for SetCast: runs HTTP API + static frontend + Telegram webhook
-alongside a calm sequential SQLite-backed worker and auto-poll scheduler."""
+"""Main VPS entrypoint for SetCast: SQLite WAL (single source of truth), HTTP API,
+Telegram webhook, strict Publisher thread, and Collector/Enricher scheduler."""
 
 from __future__ import annotations
 
@@ -8,12 +8,12 @@ import signal
 import sys
 import threading
 import time
-from datetime import datetime, timezone
 from pathlib import Path
 
 from .api_server import SetCastServerState, create_http_server
+from .gha_trigger import get_gha_dispatch_config, trigger_gha_collector
 from .job_runner import JobRunner
-from .local_store import LocalStore, utc_now_iso
+from .local_store import LocalStore
 from .scraper import ScraperClient
 from .telegram_client import telegram_request
 from .utils import parse_iso_timestamp as _parse_iso_ts
@@ -41,48 +41,19 @@ def _auto_register_webhook(state: SetCastServerState) -> None:
         print(f"[main] Webhook registration skipped/warning: {exc}")
 
 
-def _worker_loop(state: SetCastServerState, stop_event: threading.Event) -> None:
+def _publisher_loop(state: SetCastServerState, stop_event: threading.Event) -> None:
+    """Worker 3 (Publisher): strictly drains the head ``ready`` job in ``queue_order ASC``."""
     state.worker_running = True
     last_tracked_check = 0.0
-    print("[main] Background queue & scheduler thread started")
+    print("[main] Publisher thread started (strict queue_order ASC, head-of-line)")
     while not stop_event.is_set():
         try:
-            # 1) Drain queued jobs one by one in strict direct queue_order ASC
             did_work = state.runner.run_next_job()
             if did_work:
-                # Calm pacing between downloads/uploads to avoid rate limits
                 stop_event.wait(6.0)
                 continue
 
-            # 2) Auto-poll 1001Tracklists if enabled, interval elapsed, not rate-limited, and queue is calm
-            settings = state.store.get_settings()
-            q_stats = state.store.queue_stats()
-            if (
-                settings.auto_poll_enabled
-                and state.scraper.rate_limit_remaining_seconds() <= 0
-                and int(q_stats.get("pending", 0)) < max(3, state.max_per_run)
-            ):
-                auto_state = state.store.get_auto_poll_state()
-                last_ts = _parse_iso_ts(auto_state.last_poll_at)
-                interval_s = max(5, int(settings.auto_poll_interval_minutes or 30)) * 60
-                if (time.time() - last_ts) >= interval_s:
-                    print(f"[main] Starting scheduled auto-poll (max_per_run={state.max_per_run})")
-                    try:
-                        res = state.runner.run_auto_poll_once(max_enqueue=state.max_per_run)
-                        auto_state.last_poll_at = utc_now_iso()
-                        auto_state.last_poll_result = {
-                            "scanned": int(res["scanned"]),
-                            "enqueued": int(res["enqueued"]),
-                        }
-                        state.store.save_auto_poll_state(auto_state)
-                        if res["enqueued"] > 0:
-                            continue
-                    except Exception as exc:
-                        print(f"[main] Auto-poll error: {exc}")
-                        auto_state.last_poll_at = utc_now_iso()
-                        state.store.save_auto_poll_state(auto_state)
-
-            # 3) Periodically check tracked releases missing audio or timecodes
+            # Periodically check tracked releases missing audio or timecodes
             if (time.time() - last_tracked_check) >= 20 * 60:
                 last_tracked_check = time.time()
                 try:
@@ -90,13 +61,95 @@ def _worker_loop(state: SetCastServerState, stop_event: threading.Event) -> None
                 except Exception as exc:
                     print(f"[main] Tracked releases check warning: {exc}")
         except Exception as exc:
-            print(f"[main] Unexpected worker loop error: {exc}", file=sys.stderr)
+            print(f"[main] Unexpected publisher loop error: {exc}", file=sys.stderr)
 
-        state.wake_event.wait(timeout=15.0)
+        state.wake_event.wait(timeout=10.0)
         state.wake_event.clear()
 
     state.worker_running = False
-    print("[main] Background worker thread stopped")
+    print("[main] Publisher thread stopped")
+
+
+def _collector_enricher_loop(state: SetCastServerState, stop_event: threading.Event) -> None:
+    """Workers 1+2: either triggers stateless GitHub Actions or runs locally on VPS.
+
+    Modes (``ENRICH_MODE``):
+      - ``external``: VPS never hits 1001Tracklists; optionally dispatches GHA via API.
+      - ``hybrid``: prefers dispatching GHA when configured, otherwise runs locally.
+      - ``local`` (default): runs Last Added Collector + calm sequential Enricher on VPS.
+    """
+    mode = state.enrich_mode
+    last_gha_dispatch = 0.0
+    print(f"[main] Collector/Enricher thread started (mode={mode})")
+    while not stop_event.is_set():
+        try:
+            settings = state.store.get_settings()
+            q_stats = state.store.queue_stats()
+            auto_state = state.store.get_auto_poll_state()
+            last_ts = _parse_iso_ts(auto_state.last_poll_at)
+            interval_s = max(5, int(settings.auto_poll_interval_minutes or 30)) * 60
+            poll_due = settings.auto_poll_enabled and (time.time() - last_ts) >= interval_s
+            discovered_waiting = int(q_stats.get("discovered", 0))
+            gha_ready = get_gha_dispatch_config() is not None
+
+            if mode in ("external", "hybrid") and gha_ready:
+                need_dispatch = (poll_due or discovered_waiting > 0) and (
+                    time.time() - last_gha_dispatch
+                ) >= 5 * 60
+                if need_dispatch:
+                    last_gha_dispatch = time.time()
+                    ok = trigger_gha_collector(max_enqueue=state.max_per_run)
+                    if ok:
+                        auto_state.last_poll_at = utc_now_iso()
+                        state.store.save_auto_poll_state(auto_state)
+                        print("[main] Dispatched stateless GitHub Actions collector/enricher")
+                        stop_event.wait(30.0)
+                        continue
+                    if mode == "external":
+                        stop_event.wait(30.0)
+                        continue
+                else:
+                    stop_event.wait(20.0)
+                    continue
+
+            if mode == "external":
+                # Pure external ingest mode: wait passively for GHA pushes to /api/internal/*
+                stop_event.wait(30.0)
+                continue
+
+            # Local Collector (Worker 1) — homepage Last Added only, no RSS mixing
+            if (
+                poll_due
+                and state.scraper.rate_limit_remaining_seconds() <= 0
+                and int(q_stats.get("pending", 0)) < max(3, state.max_per_run)
+            ):
+                print(f"[main] Starting local Last Added collector (max_per_run={state.max_per_run})")
+                try:
+                    res = state.runner.run_auto_poll_once(max_enqueue=state.max_per_run)
+                    auto_state.last_poll_at = utc_now_iso()
+                    auto_state.last_poll_result = {
+                        "scanned": int(res["scanned"]),
+                        "enqueued": int(res["enqueued"]),
+                    }
+                    state.store.save_auto_poll_state(auto_state)
+                    if res["enqueued"] > 0:
+                        state.wake_event.set()
+                except Exception as exc:
+                    print(f"[main] Collector error: {exc}")
+                    auto_state.last_poll_at = utc_now_iso()
+                    state.store.save_auto_poll_state(auto_state)
+
+            # Local Enricher (Worker 2) — calm pacing, independent of Publisher downloads
+            if state.runner.enrich_next_discovered_job():
+                state.wake_event.set()
+                stop_event.wait(20.0)
+                continue
+        except Exception as exc:
+            print(f"[main] Unexpected collector/enricher error: {exc}", file=sys.stderr)
+
+        stop_event.wait(20.0)
+
+    print("[main] Collector/Enricher thread stopped")
 
 
 def main() -> int:
@@ -116,6 +169,9 @@ def main() -> int:
 
     proxy_url = (os.environ.get("TRACKLISTS_PROXY_URL") or "").strip()
     admin_secret = (os.environ.get("ADMIN_SECRET") or "").strip()
+    ingest_secret = (os.environ.get("INGEST_SECRET") or "").strip()
+    raw_mode = (os.environ.get("ENRICH_MODE") or "local").strip().lower()
+    enrich_mode = raw_mode if raw_mode in ("local", "external", "hybrid") else "local"
     webhook_secret = (os.environ.get("TELEGRAM_WEBHOOK_SECRET") or "").strip()
     allowed_origin = (os.environ.get("ALLOWED_ORIGIN") or "").strip()
     public_base_url = (os.environ.get("PUBLIC_BASE_URL") or "").strip()
@@ -138,6 +194,8 @@ def main() -> int:
         dist_dir=dist_dir,
         wake_event=wake_event,
         admin_secret=admin_secret,
+        ingest_secret=ingest_secret,
+        enrich_mode=enrich_mode,
         webhook_secret=webhook_secret,
         allowed_origin=allowed_origin,
         public_base_url=public_base_url,
@@ -161,19 +219,27 @@ def main() -> int:
     signal.signal(signal.SIGINT, _handle_signal)
     signal.signal(signal.SIGTERM, _handle_signal)
 
-    worker_thread = threading.Thread(
-        target=_worker_loop, args=(state, stop_event), name="setcast-worker", daemon=True
+    pub_thread = threading.Thread(
+        target=_publisher_loop, args=(state, stop_event), name="setcast-publisher", daemon=True
     )
-    worker_thread.start()
+    enrich_thread = threading.Thread(
+        target=_collector_enricher_loop, args=(state, stop_event), name="setcast-enricher", daemon=True
+    )
+    pub_thread.start()
+    enrich_thread.start()
 
-    print(f"[main] SetCast listening on http://{host}:{port} (data={data_dir}, dist={dist_dir})")
+    print(
+        f"[main] SetCast listening on http://{host}:{port} "
+        f"(data={data_dir}, dist={dist_dir}, enrich_mode={enrich_mode})"
+    )
     try:
         server.serve_forever()
     finally:
         stop_event.set()
         wake_event.set()
         server.server_close()
-        worker_thread.join(timeout=5.0)
+        pub_thread.join(timeout=5.0)
+        enrich_thread.join(timeout=5.0)
         store.close()
         print("[main] Shutdown complete")
     return 0

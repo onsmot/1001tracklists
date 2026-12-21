@@ -61,6 +61,31 @@ class SettingsRepository(BaseRepository):
         data = self.get_setting_json("feed_cache")
         return data if isinstance(data, dict) else None
 
+    def get_feed_cursor(self) -> list[str]:
+        """Return the ordered list of recently seen top-window tracklist IDs."""
+        data = self.get_setting_json("feed_cursor")
+        if isinstance(data, dict) and isinstance(data.get("ids"), list):
+            return [str(x).strip() for x in data["ids"] if str(x).strip()]
+        return []
+
+    def save_feed_cursor(self, tracklist_ids: list[str], source: str = "vps") -> None:
+        """Persist up to 40 top-window tracklist IDs from Last Added."""
+        deduped: list[str] = []
+        seen: set[str] = set()
+        for tid in tracklist_ids:
+            clean = str(tid or "").strip()
+            if clean and clean not in seen:
+                seen.add(clean)
+                deduped.append(clean)
+            if len(deduped) >= 40:
+                break
+        if not deduped:
+            return
+        self.set_setting_json(
+            "feed_cursor",
+            {"ids": deduped, "source": source, "updatedAt": utc_now_iso()},
+        )
+
     @staticmethod
     def _parse_cookies_env(env_name: str) -> CookiesPayload | None:
         raw = (os.environ.get(env_name) or "").strip()

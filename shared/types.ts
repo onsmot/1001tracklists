@@ -75,8 +75,10 @@ export interface TracklistDetails {
 export type AudioFormat = 'mp3' | 'm4a';
 export type PublishMode = 'photo_then_audio' | 'audio_with_tracklist' | 'audio_only';
 export type JobStatus =
+  | 'discovered'
   | 'queued'
   | 'scraping'
+  | 'ready'
   | 'downloading'
   | 'transcoding'
   | 'uploading'
@@ -116,6 +118,8 @@ export interface PublishJob {
 }
 
 export interface QueueStats {
+  discovered?: number;
+  ready?: number;
   pending: number;
   active: number;
   completed: number;

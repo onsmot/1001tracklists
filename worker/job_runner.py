@@ -99,6 +99,43 @@ def build_direct_order_batch(
     return unseen[: max(0, max_enqueue)]
 
 
+def build_last_added_chronological_batch(
+    ordered_from_site: list[TracklistSummary],
+    is_seen_fn: Any,
+    cursor_ids: list[str] | set[str] | None = None,
+    max_enqueue: int = 8,
+) -> list[TracklistSummary]:
+    """Select unseen sets from the top window of 1001Tracklists ``Last Added`` and reverse them.
+
+    1001Tracklists lists newest added sets first (``[10, 9, 8, 7, 6, 5, 4]``).
+    Telegram channels append new posts at the bottom, so returning ``[4, 5, 6, 7, 8, 9, 10]``
+    lets monotonic ``queue_order ASC`` publish chronologically with the newest set at the bottom.
+    Scanning stops at the first ID present in *cursor_ids* (or already handled) so older sets
+    (``-5, -4``) never slip in later.
+    """
+    cap = max(0, int(max_enqueue))
+    if cap == 0 or not ordered_from_site:
+        return []
+    cursor_set = {str(x).strip() for x in (cursor_ids or ()) if str(x).strip()}
+    window: list[TracklistSummary] = []
+    has_cursor = bool(cursor_set)
+    for item in ordered_from_site:
+        tid = (item.id or "").strip()
+        if not tid:
+            continue
+        if has_cursor and tid in cursor_set:
+            break
+        if is_seen_fn(item):
+            if has_cursor:
+                break
+            continue
+        window.append(item)
+        if len(window) >= cap:
+            break
+    window.reverse()
+    return window
+
+
 class JobRunner:
     """Orchestrates scrape -> multi-platform audio search/download -> Telegram -> SQLite WAL store."""
 
@@ -155,6 +192,7 @@ class JobRunner:
         batch_id: str | None = None,
         queue_order: int | None = None,
         max_retries: int = 2,
+        initial_status: str = "queued",
     ) -> PublishJob:
         safe_url = assert_safe_tracklist_url(tracklist_url)
         validated_custom = validate_external_media_url(custom_audio_url.strip()) if custom_audio_url.strip() else None
@@ -175,6 +213,13 @@ class JobRunner:
         tl_id = canonical_id or job_id
         now = utc_now_iso()
         order_val = queue_order if (queue_order is not None and queue_order > 0) else self.store.next_queue_order()
+        resolved_status = initial_status if initial_status in ("discovered", "ready", "queued") else "queued"
+        if resolved_status == "discovered":
+            progress_msg = "Найден в ленте Last Added — ожидает парсинга деталей..."
+        elif resolved_status == "ready":
+            progress_msg = "Готов к загрузке (детали и ссылки собраны)"
+        else:
+            progress_msg = "В очереди на обработку..."
         job = PublishJob(
             id=job_id,
             tracklist_id=tl_id,
@@ -187,8 +232,8 @@ class JobRunner:
             send_to_telegram=send_to_telegram,
             custom_audio_url=validated_custom,
             custom_artwork_url=clean_custom_art,
-            status="queued",
-            progress_text="В очереди на обработку...",
+            status=resolved_status,
+            progress_text=progress_msg,
             track_count=0,
             queue_order=order_val,
             batch_id=batch_id,
@@ -206,6 +251,182 @@ class JobRunner:
             status="queued",
         )
         return job
+
+    def ingest_feed_items(
+        self,
+        items: list[TracklistSummary],
+        *,
+        source: str = "vps",
+        max_enqueue: int = 8,
+        update_cursor: bool = True,
+    ) -> dict[str, Any]:
+        """Deduplicate ``Last Added`` items, stop at cursor, reverse chronologically, and enqueue."""
+        deduped: list[TracklistSummary] = []
+        seen_batch: set[str] = set()
+        for it in items:
+            if not it.id or it.id in seen_batch:
+                continue
+            seen_batch.add(it.id)
+            deduped.append(it)
+
+        settings = self.store.get_settings()
+        cursor_ids = self.store.get_feed_cursor() if update_cursor else []
+
+        def _is_seen(item: TracklistSummary) -> bool:
+            return self.store.is_tracklist_seen_or_handled(item.id)
+
+        batch = build_last_added_chronological_batch(
+            deduped,
+            _is_seen,
+            cursor_ids=cursor_ids,
+            max_enqueue=max(1, min(30, int(max_enqueue))),
+        )
+        batch_id = f"batch_{int(time.time())}_{os.urandom(2).hex()}" if batch else None
+        base_order = self.store.next_queue_order()
+        enqueued_ids: list[str] = []
+
+        for idx, item in enumerate(batch):
+            cached = self.store.get_cached_tracklist_details(item.id)
+            init_status = "ready" if cached is not None else "discovered"
+            job = self.enqueue_publish_job(
+                tracklist_id=item.id,
+                tracklist_url=item.url,
+                title=item.title,
+                artwork_url=item.artwork_url,
+                audio_format=settings.audio_format,
+                publish_mode=settings.publish_mode,
+                send_to_telegram=True,
+                is_exclusive=bool(item.kicker),
+                batch_id=batch_id,
+                queue_order=base_order + idx,
+                initial_status=init_status,
+            )
+            if cached is not None:
+                self.store.mark_job_ready(
+                    job.id,
+                    title=cached.title,
+                    performer=cached.performer,
+                    artwork_url=cached.artwork_url or item.artwork_url,
+                    track_count=len(cached.tracks),
+                )
+            enqueued_ids.append(job.id)
+
+        if deduped:
+            self.store.save_feed_cache(deduped[:60], source=source)
+            if update_cursor:
+                self.store.save_feed_cursor([it.id for it in deduped[:40]], source=source)
+
+        print(
+            f"[jobRunner] ingest({source}): scanned={len(deduped)}, cursor={len(cursor_ids)}, "
+            f"enqueued={len(enqueued_ids)} (Last Added chronological)"
+        )
+        return {
+            "scanned": len(deduped),
+            "enqueued": len(enqueued_ids),
+            "job_ids": enqueued_ids,
+            "cursor_count": len(deduped[:40]) if update_cursor and deduped else len(cursor_ids),
+            "feed_items": deduped[:60],
+        }
+
+    def apply_enrich_result(
+        self,
+        job_id: str,
+        *,
+        details: TracklistDetails | None = None,
+        rate_limited: bool = False,
+        error: str | None = None,
+        cooldown_seconds: int = 900,
+    ) -> PublishJob | None:
+        """Persist enriched tracklist details (Worker 2 result) and transition job to ``ready``."""
+        job = self.store.get_job(job_id)
+        if not job:
+            return None
+        if details is not None:
+            self.store.save_tracklist_details(details)
+            eff_art = job.custom_artwork_url or details.artwork_url or job.artwork_url
+            note = (
+                "Готов к загрузке (детали и медиассылки собраны)"
+                if any(s.downloadable for s in details.media_sources)
+                else "Готов к загрузке (внешний поиск аудио)"
+            )
+            return self.store.mark_job_ready(
+                job_id,
+                title=details.title,
+                performer=details.performer,
+                artwork_url=eff_art,
+                track_count=len(details.tracks),
+                progress_text=note,
+            )
+        if rate_limited:
+            wait_s = max(60, int(cooldown_seconds))
+            wait_min = max(1, (wait_s + 59) // 60)
+            return self.store.release_enrich_lease(
+                job_id,
+                progress_text=f"Пауза парсера из-за антибота (~{wait_min} мин, порядок сохранён)",
+                error=error or "1001Tracklists anti-bot pause",
+                retry_after_seconds=wait_s,
+                increment_retry=False,
+            )
+
+        next_attempt = int(job.retry_count or 0) + 1
+        max_retries = int(job.max_retries or 0)
+        if next_attempt <= max_retries:
+            backoff_s = 60 * next_attempt
+            return self.store.release_enrich_lease(
+                job_id,
+                progress_text=f"Ошибка парсинга ({next_attempt}/{max_retries}) — повтор через {backoff_s} сек",
+                error=error or "Ошибка парсинга страницы",
+                retry_after_seconds=backoff_s,
+                increment_retry=True,
+            )
+        err_msg = error or "Не удалось спарсить страницу треклиста"
+        updated = self._update_job(
+            job_id,
+            status="failed",
+            lease_until=None,
+            next_retry_at=None,
+            retry_count=next_attempt,
+            progress_text="Ошибка парсинга страницы (попытки исчерпаны)",
+            error=err_msg,
+        )
+        self.store.mark_tracklist_seen(
+            tracklist_id=job.tracklist_id,
+            url=job.tracklist_url,
+            title=job.title,
+            status="failed",
+            last_error=err_msg,
+        )
+        return updated
+
+    def enrich_next_discovered_job(self) -> bool:
+        """Local Worker 2 fallback: lease and enrich one ``discovered`` job without blocking Worker 3."""
+        if self.scraper.rate_limit_remaining_seconds() > 0:
+            return False
+        leased = self.store.lease_jobs_for_enrich(limit=1, lease_seconds=600)
+        if not leased:
+            return False
+        job = leased[0]
+        cached = self.store.get_cached_tracklist_details(job.tracklist_id)
+        if cached is not None:
+            self.apply_enrich_result(job.id, details=cached)
+            return True
+        try:
+            details = self.scraper.fetch_tracklist_details(job.tracklist_url)
+            self.apply_enrich_result(job.id, details=details)
+            print(
+                f"[enricher] Enriched job {job.id} (order={job.queue_order}, tl={job.tracklist_id}): "
+                f"{len(details.tracks)} tracks, {len(details.media_sources)} media source(s)"
+            )
+            return True
+        except RateLimitError as exc:
+            cooldown_s = max(int(self.scraper.rate_limit_remaining_seconds()), 900)
+            self.apply_enrich_result(job.id, rate_limited=True, error=str(exc), cooldown_seconds=cooldown_s)
+            print(f"[enricher] Rate limit hit on {job.id} (order={job.queue_order}), paused ~{cooldown_s // 60}m")
+            return False
+        except Exception as exc:
+            self.apply_enrich_result(job.id, error=str(exc))
+            print(f"[enricher] Failed to enrich {job.id} (order={job.queue_order}): {exc}")
+            return True
 
     def _download_with_expanded_search(
         self,
@@ -277,18 +498,23 @@ class JobRunner:
         )
 
     def run_next_job(self) -> bool:
-        """Process at most one runnable queued job in strict queue_order ASC.
-        Failures are isolated to that single job and NEVER cancel the rest of the batch."""
-        job = self.store.get_next_runnable_job()
+        """Process the head job in strict ``queue_order ASC`` (no overtaking)."""
+        job = self.store.get_next_runnable_job(strict_head_of_line=True)
         if not job:
             return False
         cached_details = self.store.get_cached_tracklist_details(job.tracklist_id)
-        if not job.custom_audio_url and cached_details is None and self.scraper.rate_limit_remaining_seconds() > 0:
+        if (
+            not job.custom_audio_url
+            and cached_details is None
+            and job.status != "ready"
+            and self.scraper.rate_limit_remaining_seconds() > 0
+        ):
             return False
 
         job_id = job.id
+        origin_status = "ready" if (cached_details is not None or job.status == "ready") else "queued"
         dl_dir = self.store.data_dir / "downloads"
-        print(f"[jobRunner] Processing job {job_id} (order={job.queue_order}, tl={job.tracklist_id}): {job.title}")
+        print(f"[jobRunner] Processing job {job_id} (order={job.queue_order}, status={job.status}, tl={job.tracklist_id}): {job.title}")
         try:
             if cached_details is not None:
                 details = cached_details
@@ -297,6 +523,7 @@ class JobRunner:
                     status="downloading",
                     progress_text="Треклист и ссылки уже в базе — перехожу к аудио...",
                     next_retry_at=None,
+                    lease_until=None,
                 )
             else:
                 self._update_job(
@@ -526,12 +753,13 @@ class JobRunner:
             )
             self._update_job(
                 job_id,
-                status="queued",
+                status=origin_status,
+                lease_until=None,
                 next_retry_at=_iso_after_seconds(cooldown_s),
                 progress_text=f"Пауза из-за антибота 1001Tracklists (повтор через ~{cooldown_min} мин, порядок сохранён)",
                 error=msg,
             )
-            # Pause the queue loop calmly instead of failing all remaining jobs in a burst.
+            # Pause the queue loop calmly instead of failing or skipping ahead.
             return False
         except Exception as exc:
             msg = format_network_error(exc) if "fetch" in str(exc).lower() else str(exc)
@@ -541,37 +769,38 @@ class JobRunner:
                 retry_at = _iso_after_seconds(backoff_s)
                 print(
                     f'[jobRunner] Transient failure on job {job_id} ({job.tracklist_id}), '
-                    f'scheduling retry {next_attempt}/{job.max_retries} in {backoff_s}s; continuing queue: {msg}'
+                    f'holding head-of-line for retry {next_attempt}/{job.max_retries} in {backoff_s}s: {msg}'
                 )
                 self._update_job(
                     job_id,
-                    status="queued",
+                    status=origin_status,
+                    lease_until=None,
                     retry_count=next_attempt,
                     next_retry_at=retry_at,
-                    progress_text=f"Ошибка ({next_attempt}/{job.max_retries}) — повтор через {backoff_s} сек, очередь продолжается",
+                    progress_text=f"Ошибка ({next_attempt}/{job.max_retries}) — повтор через {backoff_s} сек (порядок сохранён)",
                     error=msg,
                 )
-            else:
-                print(
-                    f'[jobRunner] Job {job_id} ({job.tracklist_id}) permanently failed after {next_attempt} attempt(s); '
-                    f'continuing with remaining queue: {msg}'
-                )
-                self._update_job(
-                    job_id,
-                    status="failed",
-                    retry_count=next_attempt,
-                    next_retry_at=None,
-                    progress_text="Ошибка обработки (остальная очередь продолжена)",
-                    error=msg,
-                )
-                self.store.mark_tracklist_seen(
-                    tracklist_id=job.tracklist_id,
-                    url=job.tracklist_url,
-                    title=job.title,
-                    status="failed",
-                    last_error=msg,
-                )
-            # NEVER defer or cancel remaining queued jobs!
+                return False
+            print(
+                f'[jobRunner] Job {job_id} ({job.tracklist_id}) permanently failed after {next_attempt} attempt(s); '
+                f'advancing queue: {msg}'
+            )
+            self._update_job(
+                job_id,
+                status="failed",
+                lease_until=None,
+                retry_count=next_attempt,
+                next_retry_at=None,
+                progress_text="Ошибка обработки (остальная очередь продолжена)",
+                error=msg,
+            )
+            self.store.mark_tracklist_seen(
+                tracklist_id=job.tracklist_id,
+                url=job.tracklist_url,
+                title=job.title,
+                status="failed",
+                last_error=msg,
+            )
             return True
 
     def run_queue(self, pace_seconds: float = 8.0) -> int:
@@ -775,6 +1004,7 @@ class JobRunner:
                 time.sleep(15.0)
 
     def run_auto_poll_once(self, max_enqueue: int = 8) -> dict[str, Any]:
+        """Local Worker 1 fallback: fetch homepage ``Last Added`` (no RSS mixing) and ingest."""
         settings = self.store.get_settings()
         token, channel_id = self.store.get_telegram_credentials()
         if not token or not channel_id:
@@ -782,13 +1012,17 @@ class JobRunner:
 
         max_enqueue = max(1, min(30, max_enqueue))
         genres_to_check = settings.auto_publish_genres if settings.auto_publish_genres else [""]
-        total_scanned = 0
-        candidates_map: dict[str, TracklistSummary] = {}
         last_err: Exception | None = None
 
+        if len(genres_to_check) == 1 and not genres_to_check[0]:
+            items = self.scraper.fetch_latest_tracklists(genre_slug="", include_rss=False)
+            return self.ingest_feed_items(items, source="vps", max_enqueue=max_enqueue, update_cursor=True)
+
+        candidates_map: dict[str, TracklistSummary] = {}
+        total_scanned = 0
         for slug in genres_to_check:
             try:
-                items = self.scraper.fetch_latest_tracklists(genre_slug=slug)
+                items = self.scraper.fetch_latest_tracklists(genre_slug=slug, include_rss=False)
                 total_scanned += len(items)
                 for it in items:
                     if it.id not in candidates_map:
@@ -802,50 +1036,17 @@ class JobRunner:
         if total_scanned == 0 and last_err is not None:
             raise last_err
 
-        ordered_from_site = list(candidates_map.values())
-        main_feed: list[TracklistSummary] = []
-        if len(genres_to_check) > 1:
-            try:
-                main_feed = self.scraper.fetch_latest_tracklists(genre_slug="")
-                rank = {it.id: idx for idx, it in enumerate(main_feed)}
-                ordered_from_site.sort(key=lambda it: rank.get(it.id, 10_000))
-            except Exception:
-                pass
-        elif genres_to_check == [""]:
-            main_feed = ordered_from_site
-
-        def _is_seen(item: TracklistSummary) -> bool:
-            return self.store.is_tracklist_seen_or_handled(item.id)
-
-        batch = build_direct_order_batch(ordered_from_site, _is_seen, max_enqueue=max_enqueue)
-        batch_id = f"batch_{int(time.time())}_{os.urandom(2).hex()}" if batch else None
-        unseen_total = sum(1 for it in ordered_from_site if not _is_seen(it))
-        print(
-            f"[jobRunner] autoPoll summary: genres={','.join(g or 'all' for g in genres_to_check)}, "
-            f"scanned={total_scanned}, candidates={len(ordered_from_site)}, unseen={unseen_total}, enqueuing={len(batch)} (direct order)"
+        res = self.ingest_feed_items(
+            list(candidates_map.values()),
+            source="vps",
+            max_enqueue=max_enqueue,
+            update_cursor=len(genres_to_check) == 1,
         )
-
-        base_order = self.store.next_queue_order()
-        enqueued = 0
-        for idx, item in enumerate(batch):
-            self.enqueue_publish_job(
-                tracklist_id=item.id,
-                tracklist_url=item.url,
-                title=item.title,
-                artwork_url=item.artwork_url,
-                audio_format=settings.audio_format,
-                publish_mode=settings.publish_mode,
-                send_to_telegram=True,
-                is_exclusive=bool(item.kicker),
-                batch_id=batch_id,
-                queue_order=base_order + idx,
-            )
-            enqueued += 1
-
-        feed_for_cache = merge_summary_lists(main_feed, ordered_from_site) if main_feed else ordered_from_site
-        if feed_for_cache:
-            self.store.save_feed_cache(feed_for_cache[:60], source="vps")
-        return {"scanned": total_scanned, "enqueued": enqueued, "feed_items": feed_for_cache[:60]}
+        return {
+            "scanned": total_scanned,
+            "enqueued": res["enqueued"],
+            "feed_items": res["feed_items"],
+        }
 
     def refresh_feed_cache(self, pre_fetched: list[TracklistSummary] | None = None) -> list[TracklistSummary]:
         items: list[TracklistSummary] = list(pre_fetched or [])

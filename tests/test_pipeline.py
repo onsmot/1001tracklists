@@ -1,0 +1,198 @@
+"""Unit tests for the 3-stage Last Added pipeline and stateless internal GHA API."""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+from worker.http_api import SetCastServerState, create_http_server
+from worker.job_runner import JobRunner, build_last_added_chronological_batch
+from worker.models import TracklistSummary
+from worker.scraper import ScraperClient
+from worker.store import LocalStore
+
+
+def _sum(tid: str, title: str | None = None) -> TracklistSummary:
+    return TracklistSummary(
+        id=tid,
+        url=f"https://www.1001tracklists.com/tracklist/{tid}/set.html",
+        title=title or f"DJ - Set {tid}",
+    )
+
+
+class LastAddedPipelineTests(unittest.TestCase):
+    """Verify chronological reversal, cursor cutoff, strict head-of-line, and leasing."""
+
+    def test_last_added_reversal_and_cursor_blocks_old_sets(self) -> None:
+        initial = [_sum(str(i)) for i in (10, 9, 8, 7, 6, 5, 4)]
+        batch = build_last_added_chronological_batch(initial, lambda _it: False, cursor_ids=[], max_enqueue=8)
+        self.assertEqual([it.id for it in batch], ["4", "5", "6", "7", "8", "9", "10"])
+
+        # Later feed brings 12, 11 above 10; old unseen -5, -4 sit below cursor 10
+        later = [_sum("12"), _sum("11"), _sum("10"), _sum("9"), _sum("neg5"), _sum("neg4")]
+        next_batch = build_last_added_chronological_batch(
+            later,
+            lambda it: it.id in {"9", "10"},
+            cursor_ids=["10", "9", "8"],
+            max_enqueue=8,
+        )
+        self.assertEqual([it.id for it in next_batch], ["11", "12"])
+
+    def test_strict_head_of_line_prevents_overtaking(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = LocalStore(data_dir=tmpdir)
+            try:
+                runner = JobRunner(store=store, scraper=ScraperClient())
+                res = runner.ingest_feed_items(
+                    [_sum("tl10"), _sum("tl09"), _sum("tl08")],
+                    source="gha",
+                    max_enqueue=8,
+                )
+                self.assertEqual(res["enqueued"], 3)
+                jobs = sorted(store.load_jobs(10), key=lambda j: j.queue_order)
+                self.assertEqual([j.tracklist_id for j in jobs], ["tl08", "tl09", "tl10"])
+                self.assertTrue(all(j.status == "discovered" for j in jobs))
+
+                # Mark #2 (tl09) ready while #1 (tl08) is still discovered -> MUST NOT overtake
+                store.mark_job_ready(jobs[1].id, title="Ready Second")
+                self.assertIsNone(store.get_next_runnable_job(strict_head_of_line=True))
+
+                # Enrich leasing grabs tl08 first, and a second lease skips already-leased tl08
+                leased1 = store.lease_jobs_for_enrich(limit=1, lease_seconds=600)
+                self.assertEqual([j.tracklist_id for j in leased1], ["tl08"])
+                leased2 = store.lease_jobs_for_enrich(limit=1, lease_seconds=600)
+                self.assertEqual([j.tracklist_id for j in leased2], ["tl10"])
+
+                # Rate-limit releases tl08 back to discovered without changing order or burning retries
+                runner.apply_enrich_result(leased1[0].id, rate_limited=True, cooldown_seconds=300)
+                reloaded = store.get_job(leased1[0].id)
+                self.assertEqual(reloaded.status, "discovered")
+                self.assertEqual(reloaded.queue_order, jobs[0].queue_order)
+                self.assertEqual(reloaded.retry_count, 0)
+            finally:
+                store.close()
+
+    def test_internal_api_auth_ingest_enrich_and_url_sanitization(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            data_dir = Path(tmpdir) / "data"
+            dist_dir = Path(tmpdir) / "dist"
+            dist_dir.mkdir(parents=True)
+            (dist_dir / "index.html").write_text("<html>SetCast</html>", encoding="utf-8")
+
+            store = LocalStore(data_dir=data_dir)
+            scraper = ScraperClient()
+            runner = JobRunner(store=store, scraper=scraper)
+            state = SetCastServerState(
+                store=store,
+                scraper=scraper,
+                runner=runner,
+                dist_dir=dist_dir,
+                wake_event=threading.Event(),
+                ingest_secret="ing_secret_test_only",
+                enrich_mode="external",
+            )
+            server = create_http_server("127.0.0.1", 0, state)
+            port = server.server_address[1]
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            base = f"http://127.0.0.1:{port}"
+
+            def req(method: str, path: str, body: dict | None = None, token: str | None = None) -> tuple[int, dict]:
+                raw = json.dumps(body).encode("utf-8") if body is not None else None
+                hdrs = {"Content-Type": "application/json"} if body is not None else {}
+                if token is not None:
+                    hdrs["Authorization"] = f"Bearer {token}"
+                r = urllib.request.Request(f"{base}{path}", data=raw, headers=hdrs, method=method)
+                try:
+                    with urllib.request.urlopen(r, timeout=5) as resp:
+                        return resp.status, json.loads(resp.read().decode("utf-8"))
+                except urllib.error.HTTPError as exc:
+                    return exc.code, json.loads(exc.read().decode("utf-8"))
+
+            try:
+                # Auth enforcement
+                self.assertEqual(req("GET", "/api/internal/status")[0], 401)
+                self.assertEqual(req("GET", "/api/internal/status", token="wrong")[0], 401)
+                code, st = req("GET", "/api/internal/status", token="ing_secret_test_only")
+                self.assertEqual(code, 200)
+                self.assertEqual(st["enrichMode"], "external")
+
+                # Unconfigured secret returns 503
+                state.ingest_secret = ""
+                self.assertEqual(req("GET", "/api/internal/status", token="ing_secret_test_only")[0], 503)
+                state.ingest_secret = "ing_secret_test_only"
+
+                # Feed ingest reverses Last Added and ignores unsafe URLs
+                code, ing = req(
+                    "POST",
+                    "/api/internal/feed/ingest",
+                    {
+                        "source": "gha",
+                        "items": [
+                            {"id": "bad1", "url": "http://127.0.0.1/evil", "title": "Bad"},
+                            {
+                                "id": "aa11",
+                                "url": "https://www.1001tracklists.com/tracklist/aa11/newest.html",
+                                "title": "DJ - Newest",
+                            },
+                            {
+                                "id": "bb22",
+                                "url": "https://www.1001tracklists.com/tracklist/bb22/older.html",
+                                "title": "DJ - Older",
+                            },
+                        ],
+                    },
+                    token="ing_secret_test_only",
+                )
+                self.assertEqual(code, 200)
+                self.assertEqual(ing["enqueued"], 2)
+                self.assertEqual(ing["skipped"], 1)
+
+                # Lease returns older (bb22) first!
+                code, leased = req("GET", "/api/internal/enrich/next?limit=2", token="ing_secret_test_only")
+                self.assertEqual(code, 200)
+                self.assertEqual([j["tracklistId"] for j in leased["jobs"]], ["bb22", "aa11"])
+
+                # Enrich result filters unsafe private media URL while saving valid source
+                first_job = leased["jobs"][0]
+                code, saved = req(
+                    "POST",
+                    "/api/internal/enrich/result",
+                    {
+                        "jobId": first_job["id"],
+                        "details": {
+                            "id": "bb22",
+                            "url": first_job["tracklistUrl"],
+                            "title": "DJ - Older",
+                            "performer": "DJ",
+                            "setTitle": "Older",
+                            "tracks": [{"position": "01", "cueSeconds": 60, "cueFormatted": "01:00", "title": "T1"}],
+                            "mediaSources": [
+                                {"platform": "direct", "url": "http://169.254.169.254/latest", "downloadable": True},
+                                {"platform": "soundcloud", "url": "https://soundcloud.com/dj/older", "downloadable": True},
+                            ],
+                        },
+                    },
+                    token="ing_secret_test_only",
+                )
+                self.assertEqual(code, 200)
+                self.assertEqual(saved["job"]["status"], "ready")
+                self.assertEqual(saved["mediaSourceCount"], 1)
+                self.assertEqual(store.get_cached_tracklist_details("bb22").media_sources[0].platform, "soundcloud")
+
+                # Publisher head is now ready (bb22)
+                head = store.get_next_runnable_job(strict_head_of_line=True)
+                self.assertIsNotNone(head)
+                self.assertEqual(head.tracklist_id, "bb22")
+            finally:
+                server.shutdown()
+                server.server_close()
+                store.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -252,6 +252,7 @@ class PublishJob:
     retry_count: int = 0
     max_retries: int = 2
     next_retry_at: str | None = None
+    lease_until: str | None = None
     created_at: str = ""
     updated_at: str = ""
 
@@ -279,6 +280,8 @@ class PublishJob:
             d["batchId"] = self.batch_id
         if self.next_retry_at is not None:
             d["nextRetryAt"] = self.next_retry_at
+        if self.lease_until is not None:
+            d["leaseUntil"] = self.lease_until
         if self.error is not None:
             d["error"] = self.error
         if self.file_size_bytes is not None:
@@ -331,6 +334,7 @@ class PublishJob:
             retry_count=int(raw.get("retryCount") or 0),
             max_retries=int(raw.get("maxRetries") if raw.get("maxRetries") is not None else 2),
             next_retry_at=str(raw["nextRetryAt"]) if raw.get("nextRetryAt") is not None else None,
+            lease_until=str(raw["leaseUntil"]) if raw.get("leaseUntil") is not None else None,
             created_at=str(raw.get("createdAt") or ""),
             updated_at=str(raw.get("updatedAt") or ""),
         )

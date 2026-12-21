@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   retry_count INTEGER NOT NULL DEFAULT 0,
   max_retries INTEGER NOT NULL DEFAULT 2,
   next_retry_at TEXT,
+  lease_until TEXT,
   data TEXT NOT NULL,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
@@ -88,6 +89,7 @@ _JOB_COLUMN_MIGRATIONS: tuple[tuple[str, str], ...] = (
     ("retry_count", "ALTER TABLE jobs ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0"),
     ("max_retries", "ALTER TABLE jobs ADD COLUMN max_retries INTEGER NOT NULL DEFAULT 2"),
     ("next_retry_at", "ALTER TABLE jobs ADD COLUMN next_retry_at TEXT"),
+    ("lease_until", "ALTER TABLE jobs ADD COLUMN lease_until TEXT"),
 )
 
 
