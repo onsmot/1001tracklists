@@ -148,6 +148,29 @@ def compact_tracks_text(text: str, max_html_len: int = 1010) -> tuple[str, int]:
     return "\n".join([*cleaned_lines[:best_k], suffix]), omitted
 
 
+def build_telegram_message_url(channel_id: str, message_id: int) -> str | None:
+    """Build a direct ``t.me`` link for a public ``@username`` or private ``-100...`` channel post."""
+    ch = str(channel_id or "").strip()
+    if not ch or not message_id:
+        return None
+    if ch.startswith("@"):
+        return f"https://t.me/{ch[1:]}/{int(message_id)}"
+    cleaned = re.sub(r"^-100", "", ch)
+    if re.fullmatch(r"\d+", cleaned):
+        return f"https://t.me/c/{cleaned}/{int(message_id)}"
+    return None
+
+
+def _strip_trailing_date(title: str, date: str) -> str:
+    """Remove a duplicated trailing release date from the cover caption title."""
+    cleaned = (title or "").strip()
+    d = (date or "").strip()
+    if cleaned and d:
+        cleaned = re.sub(rf"\s*{re.escape(d)}\s*$", "", cleaned).strip()
+        cleaned = cleaned.rstrip("-·•|, ").strip()
+    return cleaned or (title or "").strip()
+
+
 def build_telegram_post_texts(
     *,
     url: str,
@@ -155,11 +178,15 @@ def build_telegram_post_texts(
     genres: str,
     tracks: list[TrackItem],
     settings: AppSettings,
+    title: str = "",
+    audio_missing: bool = False,
+    audio_message_url: str | None = None,
 ) -> tuple[str, str, str]:
-    """Build Telegram HTML header, tracklist, and combined caption strings.
+    """Build Telegram HTML cover caption, comment tracklist, and combined caption strings.
 
-    Timecodes are emitted strictly as plain text (never wrapped in ``<code>``)
-    so Telegram clients convert them into clickable audio seek links.
+    The ``1001Tracklists`` source link is placed inside ``tracklist_html`` (comments)
+    so the cover caption stays minimal. Timecodes are emitted strictly as plain text
+    (never wrapped in ``<code>``) so Telegram clients treat them cleanly.
 
     Args:
         url: Source 1001Tracklists URL.
@@ -167,29 +194,43 @@ def build_telegram_post_texts(
         genres: Comma-separated genre labels.
         tracks: Track items belonging to the set.
         settings: Active :class:`~worker.models.AppSettings` controlling footer/links.
+        title: Optional release title shown on the cover caption.
+        audio_missing: When ``True`` (and no *audio_message_url*), appends a short
+            placeholder line explaining audio is not available yet.
+        audio_message_url: When provided, appends a clickable ``Аудио добавлено ↓`` link
+            pointing to the late-attached audio post.
 
     Returns:
         Tuple ``(header_html, tracklist_html, full_caption_html)``.
     """
     lines: list[str] = []
+    display_title = _strip_trailing_date(title, date)
+    if display_title:
+        lines.append(f"<b>{escape_html(display_title)}</b>")
+
+    meta_parts: list[str] = []
     if settings.include_genres_hashtags and genres:
         tags = genre_hashtags(genres)
         if tags:
-            lines.append(tags)
-
-    meta_parts: list[str] = []
+            meta_parts.append(tags)
     if date:
         meta_parts.append(escape_html(date))
-    if settings.include_source_link:
-        meta_parts.append(f'<a href="{escape_html(url)}">1001Tracklists</a>')
-    if settings.custom_footer.strip():
-        meta_parts.append(escape_html(settings.custom_footer.strip()))
     if meta_parts:
         lines.append(" · ".join(meta_parts))
 
+    if settings.custom_footer.strip():
+        lines.append(escape_html(settings.custom_footer.strip()))
+
+    if audio_message_url:
+        lines.append("")
+        lines.append(f'<a href="{escape_html(audio_message_url)}">Аудио добавлено ↓</a>')
+    elif audio_missing:
+        lines.append("")
+        lines.append("Аудио пока нет — добавим, как появится.")
+
     header_html = "\n".join(lines)
 
-    # CRITICAL: Timecodes MUST be plain text (never inside <code>...</code>) so Telegram turns them into clickable seek links.
+    # CRITICAL: Timecodes MUST be plain text (never inside <code>...</code>).
     sanitized_tracks = sanitize_tracklist_cues(tracks)
     track_lines: list[str] = []
     if sanitized_tracks:
@@ -198,7 +239,13 @@ def build_telegram_post_texts(
             prefix = format_track_prefix(tr, idx)
             track_lines.append(f"{escape_html(prefix)} {escape_html(tr.title)}")
 
-    tracklist_html = "\n".join(track_lines)
+    comment_blocks: list[str] = []
+    if track_lines:
+        comment_blocks.append("\n".join(track_lines))
+    if settings.include_source_link and url:
+        comment_blocks.append(f'<a href="{escape_html(url)}">1001Tracklists</a>')
+
+    tracklist_html = "\n\n".join(comment_blocks)
     full_caption_html = "\n\n".join(p for p in (header_html, tracklist_html) if p)
     return header_html, tracklist_html, full_caption_html
 

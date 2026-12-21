@@ -11,6 +11,7 @@ from .bot_api import (
     telegram_request,
 )
 from .formatting import (
+    build_telegram_message_url,
     build_telegram_post_texts,
     compact_tracks_text,
     escape_html,
@@ -32,6 +33,7 @@ from .publisher import _send_single_audio, attach_audio_to_published_post, publi
 __all__ = [
     "BOT_API_SAFE_LIMIT_BYTES",
     "attach_audio_to_published_post",
+    "build_telegram_message_url",
     "build_telegram_post_texts",
     "compact_tracks_text",
     "delete_telegram_messages",

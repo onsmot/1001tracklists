@@ -1000,6 +1000,9 @@ class JobRunner:
                             settings=settings,
                             mtproto=mt_creds,
                             on_session_updated=self.store.update_mtproto_session,
+                            forward_resolver=lambda ch_id, msg_id: self.store.resolve_telegram_forward(
+                                ch_id, msg_id, timeout_s=20.0
+                            ),
                         )
                         next_record = (
                             self.store.update_history_record(
@@ -1038,10 +1041,13 @@ class JobRunner:
                     genres=details.genres or next_record.genres,
                     tracks=details.tracks,
                     settings=settings,
+                    title=details.title or next_record.title,
                 )
                 has_audio_msg = bool(next_record.telegram_audio_message_id)
                 target_placement: str | None = None
-                if has_audio_msg and tracklist_html:
+                if next_record.publish_mode == "photo_then_audio":
+                    target_placement = "messages"
+                elif has_audio_msg and tracklist_html:
                     if len(tracklist_html) <= 1024:
                         target_placement = "audio_caption"
                     else:
