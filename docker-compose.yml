@@ -2,16 +2,23 @@ services:
   bgutil:
     image: brainicism/bgutil-ytdlp-pot-provider:2.0.2
     container_name: setcast-bgutil
+    hostname: bgutil
     restart: unless-stopped
     init: true
     expose:
       - "4416"
+    networks:
+      setcast_net:
+        aliases:
+          - bgutil
+          - setcast-bgutil
 
   setcast:
     build:
       context: .
       dockerfile: Dockerfile
     container_name: setcast
+    hostname: setcast
     restart: unless-stopped
     depends_on:
       - bgutil
@@ -28,6 +35,15 @@ services:
       - "127.0.0.1:8000:8000"
     volumes:
       - setcast_data:/app/data
+    networks:
+      setcast_net:
+        aliases:
+          - setcast
+          - setcast-app
+
+networks:
+  setcast_net:
+    driver: bridge
 
 volumes:
   setcast_data:
