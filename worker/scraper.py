@@ -246,9 +246,13 @@ class ScraperClient:
             return cached[1], html
         return [], html
 
-    def _enrich_homepage_ajax(self, html: str, existing: list[TracklistSummary]) -> list[TracklistSummary]:
+    def _enrich_homepage_ajax(
+        self, html: str, existing: list[TracklistSummary], max_items: int = 55
+    ) -> list[TracklistSummary]:
         if not html or not existing:
             return existing
+        cap = max(25, min(120, int(max_items)))
+        max_pages = max(2, (cap - len(existing)) // 18 + 2)
         try:
             soup = _make_soup(html)
             s_div = soup.select_one("#sDivTracklists")
@@ -257,12 +261,12 @@ class ScraperClient:
                 return existing
             pos = len(o_items)
             last_id = str(o_items[-1].get("data-id") or o_items[-1].get("id") or "")
-            if not last_id or pos >= 55:
+            if not last_id or len(existing) >= cap:
                 return existing
 
             collected = list(existing)
-            for _ in range(2):
-                if pos >= 55 or not last_id:
+            for _ in range(max_pages):
+                if len(collected) >= cap or not last_id:
                     break
                 status, text = self.throttled_post_form(
                     "https://www.1001tracklists.com/ajax/get_data.php",
@@ -303,6 +307,7 @@ class ScraperClient:
         genre_slug: str = "",
         include_ajax_enrichment: bool = False,
         include_rss: bool = True,
+        max_ajax_items: int = 55,
     ) -> list[TracklistSummary]:
         clean_genre = re.sub(r"[^a-z0-9-]", "", genre_slug or "", flags=re.I)
         if clean_genre:
@@ -327,8 +332,8 @@ class ScraperClient:
         except Exception as exc:
             home_err = exc
 
-        if include_ajax_enrichment and home_items and len(home_items) < 40:
-            home_items = self._enrich_homepage_ajax(home_html, home_items)
+        if include_ajax_enrichment and home_items and len(home_items) < max_ajax_items:
+            home_items = self._enrich_homepage_ajax(home_html, home_items, max_items=max_ajax_items)
 
         if not include_rss:
             if not home_items and home_err is not None:

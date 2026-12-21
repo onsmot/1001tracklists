@@ -193,6 +193,151 @@ class LastAddedPipelineTests(unittest.TestCase):
                 server.server_close()
                 store.close()
 
+    def test_tracked_internal_endpoints_and_no_remote_scrape(self) -> None:
+        import os
+        from datetime import datetime, timedelta, timezone
+        from unittest.mock import patch
+        from worker.models import PublishedRecord, TrackedRelease
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            data_dir = Path(tmpdir) / "data"
+            dist_dir = Path(tmpdir) / "dist"
+            dist_dir.mkdir(parents=True)
+            (dist_dir / "index.html").write_text("<html>SetCast</html>", encoding="utf-8")
+
+            store = LocalStore(data_dir=data_dir)
+            scraper = ScraperClient()
+            runner = JobRunner(store=store, scraper=scraper)
+            state = SetCastServerState(
+                store=store,
+                scraper=scraper,
+                runner=runner,
+                dist_dir=dist_dir,
+                wake_event=threading.Event(),
+                ingest_secret="ing_secret_tracked",
+                enrich_mode="external",
+            )
+            server = create_http_server("127.0.0.1", 0, state)
+            port = server.server_address[1]
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            base = f"http://127.0.0.1:{port}"
+
+            def req(method: str, path: str, body: dict | None = None, token: str | None = None) -> tuple[int, dict]:
+                raw = json.dumps(body).encode("utf-8") if body is not None else None
+                hdrs = {"Content-Type": "application/json"} if body is not None else {}
+                if token is not None:
+                    hdrs["Authorization"] = f"Bearer {token}"
+                r = urllib.request.Request(f"{base}{path}", data=raw, headers=hdrs, method=method)
+                try:
+                    with urllib.request.urlopen(r, timeout=5) as resp:
+                        return resp.status, json.loads(resp.read().decode("utf-8"))
+                except urllib.error.HTTPError as exc:
+                    return exc.code, json.loads(exc.read().decode("utf-8"))
+
+            try:
+                # Seed a history record + stale tracked release (> 6h old)
+                stale_ts = (
+                    (datetime.now(timezone.utc) - timedelta(hours=7))
+                    .isoformat(timespec="milliseconds")
+                    .replace("+00:00", "Z")
+                )
+                tl_url = "https://www.1001tracklists.com/tracklist/tr01/old.html"
+                store.save_history_record(
+                    PublishedRecord(
+                        id="rec1",
+                        tracklist_id="tr01",
+                        tracklist_url=tl_url,
+                        title="DJ - Tracked Set",
+                        performer="DJ",
+                        genres="",
+                        artwork_url="",
+                        format="mp3",
+                        bitrate_kbps=320,
+                        file_size_bytes=0,
+                        duration_seconds=3600,
+                        track_count=0,
+                        source_platform="direct",
+                        telegram_channel_id="-100123",
+                        telegram_message_id=42,
+                        published_at=stale_ts,
+                    )
+                )
+                rel = TrackedRelease(
+                    tracklist_id="tr01",
+                    url=tl_url,
+                    title="DJ - Tracked Set",
+                    performer="DJ",
+                    artwork_url="",
+                    has_audio=False,
+                    has_timecodes=False,
+                    updated_at=stale_ts,
+                    created_at=stale_ts,
+                )
+                store.save_tracked_release(rel)
+                # Force updated_at back 7h in SQLite
+                with store._lock:
+                    store._conn.execute(
+                        "UPDATE tracked_releases SET data = ?, updated_at = ? WHERE tracklist_id = ?",
+                        (json.dumps({**rel.to_dict(), "updatedAt": stale_ts}), stale_ts, "tr01"),
+                    )
+                    store._conn.commit()
+
+                # In external mode, local VPS follow-up check MUST NOT call scraper.fetch_tracklist_details
+                with patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "tok", "TELEGRAM_CHANNEL_ID": "-100123"}):
+                    with patch.object(scraper, "fetch_tracklist_details", side_effect=AssertionError("must not scrape")):
+                        runner.run_tracked_releases_check_once(allow_remote_scrape=False)
+
+                # Auth enforced on /api/internal/tracked/*
+                self.assertEqual(req("GET", "/api/internal/tracked/next")[0], 401)
+
+                # GHA fetches due tracked release; second immediate call returns empty (updated_at touched)
+                code, nxt = req("GET", "/api/internal/tracked/next?limit=3", token="ing_secret_tracked")
+                self.assertEqual(code, 200)
+                self.assertEqual([r["tracklistId"] for r in nxt["releases"]], ["tr01"])
+                code, nxt2 = req("GET", "/api/internal/tracked/next?limit=3", token="ing_secret_tracked")
+                self.assertEqual(code, 200)
+                self.assertEqual(nxt2["releases"], [])
+
+                # GHA posts refreshed details with an unsafe private URL + valid HearThis URL
+                with patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "tok", "TELEGRAM_CHANNEL_ID": "-100123"}):
+                    with patch.object(runner, "process_tracked_release", return_value="updated") as m_proc:
+                        code, saved = req(
+                            "POST",
+                            "/api/internal/tracked/result",
+                            {
+                                "tracklistId": "tr01",
+                                "sync": True,
+                                "details": {
+                                    "id": "tr01",
+                                    "url": tl_url,
+                                    "title": "DJ - Tracked Set",
+                                    "performer": "DJ",
+                                    "setTitle": "Tracked Set",
+                                    "tracks": [{"position": "01", "cueSeconds": 30, "cueFormatted": "00:30", "title": "Intro"}],
+                                    "mediaSources": [
+                                        {"platform": "direct", "url": "http://127.0.0.1/secret", "downloadable": True},
+                                        {"platform": "hearthis", "url": "https://hearthis.at/dj/tracked/", "downloadable": True},
+                                    ],
+                                },
+                            },
+                            token="ing_secret_tracked",
+                        )
+                        self.assertEqual(code, 200)
+                        self.assertEqual(saved["status"], "updated")
+                        self.assertEqual(saved["mediaSourceCount"], 1)
+                        self.assertEqual(m_proc.call_count, 1)
+                        cached = store.get_cached_tracklist_details("tr01")
+                        self.assertEqual(cached.media_sources[0].platform, "hearthis")
+
+                # max_enqueue=100 supported cleanly
+                many = [_sum(f"m{i:03d}") for i in range(45)]
+                ing = runner.ingest_feed_items(many, source="gha", max_enqueue=100, update_cursor=False)
+                self.assertEqual(ing["enqueued"], 45)
+            finally:
+                server.shutdown()
+                server.server_close()
+                store.close()
+
 
 if __name__ == "__main__":
     unittest.main()

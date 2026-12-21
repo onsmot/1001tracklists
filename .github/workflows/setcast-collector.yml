@@ -1,25 +1,21 @@
-name: SetCast Collector & Enricher (Stateless)
+name: SetCast Worker 1 — Collector (Last Added)
 
 on:
   schedule:
-    - cron: '*/15 * * * *'
+    - cron: '0 * * * *'
   workflow_dispatch:
     inputs:
       max_enqueue:
-        description: 'Max new Last Added sets to enqueue per run'
+        description: 'Max new Last Added sets to enqueue per run (up to 100)'
         required: false
-        default: '8'
-      max_enrich:
-        description: 'Max discovered sets to enrich per run'
-        required: false
-        default: '8'
+        default: '100'
 
 concurrency:
   group: setcast-collector
   cancel-in-progress: false
 
 jobs:
-  collect-and-enrich:
+  collect:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -36,11 +32,10 @@ jobs:
       - name: Install scraper dependencies
         run: pip install --no-cache-dir curl_cffi httpx beautifulsoup4 lxml
 
-      - name: Run stateless Last Added collector and enricher
+      - name: Run stateless Last Added collector
         env:
           VPS_BASE_URL: ${{ secrets.VPS_BASE_URL }}
           INGEST_SECRET: ${{ secrets.INGEST_SECRET }}
           TRACKLISTS_PROXY_URL: ${{ secrets.TRACKLISTS_PROXY_URL }}
-          MAX_ENQUEUE: ${{ github.event.inputs.max_enqueue || '8' }}
-          MAX_ENRICH: ${{ github.event.inputs.max_enrich || '8' }}
-        run: python -m worker.gha_collector
+          MAX_ENQUEUE: ${{ github.event.inputs.max_enqueue || '100' }}
+        run: python -m worker.gha_collector --mode collect

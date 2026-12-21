@@ -23,6 +23,8 @@ from .internal_handlers import (
     handle_internal_enrich_result,
     handle_internal_feed_ingest,
     handle_internal_status,
+    handle_internal_tracked_next,
+    handle_internal_tracked_result,
 )
 from .post_handlers import (
     handle_delete_post,
@@ -129,6 +131,14 @@ class SetCastHandler(BaseApiHandler):
                 code, payload = handle_internal_enrich_next(self.state, limit=limit)
                 self.send_json(code, payload)
                 return
+            if path == "/api/internal/tracked/next":
+                try:
+                    limit = int((qs.get("limit", ["3"])[0] or "3").strip())
+                except ValueError:
+                    limit = 3
+                code, payload = handle_internal_tracked_next(self.state, limit=limit)
+                self.send_json(code, payload)
+                return
             self.send_json(404, {"error": "Internal API endpoint not found"})
             return
 
@@ -228,6 +238,10 @@ class SetCastHandler(BaseApiHandler):
                 return
             if path == "/api/internal/enrich/result":
                 code, payload = handle_internal_enrich_result(self.state, body)
+                self.send_json(code, payload)
+                return
+            if path == "/api/internal/tracked/result":
+                code, payload = handle_internal_tracked_result(self.state, body)
                 self.send_json(code, payload)
                 return
             self.send_json(404, {"error": "Internal API endpoint not found"})

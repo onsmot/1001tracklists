@@ -3,17 +3,19 @@
 Uses zero local database and zero Cloudflare D1 — the VPS SQLite database is the
 single source of truth. Communicates exclusively over HTTPS with ``INGEST_SECRET``.
 
-Steps:
-    1. Fetch 1001Tracklists homepage (``Last Added`` only, no RSS mixing) and push
-       to ``POST /api/internal/feed/ingest``.
-    2. Lease up to ``MAX_ENRICH`` earliest ``discovered`` jobs from
-       ``GET /api/internal/enrich/next``.
-    3. Scrape each tracklist page with calm jitter and push parsed details (or
-       ``rateLimited=true`` on anti-bot) to ``POST /api/internal/enrich/result``.
+Modes (``--mode``):
+    - ``collect`` (Worker 1, hourly): fetch 1001Tracklists homepage (``Last Added``
+      with AJAX pagination up to ``MAX_ENQUEUE`` <= 100, no RSS mixing) and push to
+      ``POST /api/internal/feed/ingest``.
+    - ``enrich`` (Worker 2, every 30 min): lease up to ``MAX_ENRICH`` earliest
+      ``discovered`` jobs, enrich each page, AND refresh up to ``MAX_TRACKED`` stale
+      ``tracked_releases`` (older than 6h) via ``/api/internal/tracked/*``.
+    - ``all`` (default): run both ``collect`` and ``enrich`` sequentially.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import random
@@ -54,31 +56,14 @@ def _api_request(
         raise RuntimeError(f"VPS API {method} {path} returned HTTP {exc.code}: {detail}") from exc
 
 
-def main() -> int:
-    base_url = (os.environ.get("VPS_BASE_URL") or "").strip().rstrip("/")
-    token = (os.environ.get("INGEST_SECRET") or "").strip()
-    if not base_url.startswith("https://") and not base_url.startswith("http://127.0.0.1"):
-        print("[ghaCollector] VPS_BASE_URL must be an HTTPS URL.", file=sys.stderr)
-        return 1
-    if not token:
-        print("[ghaCollector] INGEST_SECRET is required.", file=sys.stderr)
-        return 1
-
+def _run_collector(scraper: ScraperClient, base_url: str, token: str, max_enqueue: int) -> None:
     try:
-        max_enqueue = max(1, min(30, int(os.environ.get("MAX_ENQUEUE") or "8")))
-    except ValueError:
-        max_enqueue = 8
-    try:
-        max_enrich = max(1, min(20, int(os.environ.get("MAX_ENRICH") or "8")))
-    except ValueError:
-        max_enrich = 8
-
-    proxy_url = (os.environ.get("TRACKLISTS_PROXY_URL") or "").strip()
-    scraper = ScraperClient(proxy_url=proxy_url)
-
-    # 1) Collect Last Added homepage (no RSS mixing) and push to VPS SQLite
-    try:
-        items = scraper.fetch_latest_tracklists(genre_slug="", include_rss=False)
+        items = scraper.fetch_latest_tracklists(
+            genre_slug="",
+            include_rss=False,
+            include_ajax_enrichment=(max_enqueue > 25),
+            max_ajax_items=max_enqueue,
+        )
         res = _api_request(
             base_url,
             token,
@@ -92,7 +77,7 @@ def main() -> int:
             },
         )
         print(
-            f"[ghaCollector] Feed ingest OK: scanned={res.get('scanned')}, "
+            f"[ghaCollector] Feed ingest OK: fetched={len(items)}, scanned={res.get('scanned')}, "
             f"enqueued={res.get('enqueued')}, cursor={res.get('cursorCount')}"
         )
     except RateLimitError as exc:
@@ -100,10 +85,15 @@ def main() -> int:
     except Exception as exc:
         print(f"[ghaCollector] Feed ingest warning: {exc}", file=sys.stderr)
 
-    # 2) Lease earliest discovered jobs and enrich each page calmly
+
+def _run_enricher(
+    scraper: ScraperClient, base_url: str, token: str, max_enrich: int, max_tracked: int
+) -> None:
+    # 1) Lease earliest discovered jobs and enrich each page calmly
     leased_res = _api_request(base_url, token, "GET", f"/api/internal/enrich/next?limit={max_enrich}")
     jobs = leased_res.get("jobs") if isinstance(leased_res.get("jobs"), list) else []
-    print(f"[ghaCollector] Leased {len(jobs)} job(s) for enrichment")
+    print(f"[ghaEnricher] Leased {len(jobs)} job(s) for enrichment")
+    rate_limited = False
 
     for idx, job in enumerate(jobs):
         job_id = str(job.get("id") or "")
@@ -122,10 +112,11 @@ def main() -> int:
                 {"jobId": job_id, "details": details.to_dict()},
             )
             print(
-                f"[ghaCollector] Enriched #{job.get('queueOrder')} {job.get('tracklistId')}: "
+                f"[ghaEnricher] Enriched #{job.get('queueOrder')} {job.get('tracklistId')}: "
                 f"{len(details.tracks)} tracks, {len(details.media_sources)} media source(s)"
             )
         except RateLimitError as exc:
+            rate_limited = True
             _api_request(
                 base_url,
                 token,
@@ -138,8 +129,7 @@ def main() -> int:
                     "error": str(exc),
                 },
             )
-            print(f"[ghaCollector] Rate-limited on #{job.get('queueOrder')}; stopping run calmly")
-            # Release remaining leased jobs back to discovered without burning retries
+            print(f"[ghaEnricher] Rate-limited on #{job.get('queueOrder')}; stopping run calmly")
             for rem in jobs[idx + 1 :]:
                 rem_id = str(rem.get("id") or "")
                 if rem_id:
@@ -169,9 +159,92 @@ def main() -> int:
                     {"jobId": job_id, "error": str(exc)},
                 )
             except Exception as post_exc:
-                print(f"[ghaCollector] Failed to report error for {job_id}: {post_exc}", file=sys.stderr)
-            print(f"[ghaCollector] Failed #{job.get('queueOrder')} {job.get('tracklistId')}: {exc}")
+                print(f"[ghaEnricher] Failed to report error for {job_id}: {post_exc}", file=sys.stderr)
+            print(f"[ghaEnricher] Failed #{job.get('queueOrder')} {job.get('tracklistId')}: {exc}")
 
+    # 2) Refresh stale tracked releases (missing timecodes or audio, older than 6h)
+    if rate_limited or max_tracked <= 0:
+        return
+    tracked_res = _api_request(base_url, token, "GET", f"/api/internal/tracked/next?limit={max_tracked}")
+    releases = tracked_res.get("releases") if isinstance(tracked_res.get("releases"), list) else []
+    print(f"[ghaEnricher] Refreshing {len(releases)} tracked release(s)")
+
+    for idx, rel in enumerate(releases):
+        tid = str(rel.get("tracklistId") or "")
+        url = str(rel.get("url") or "")
+        if not tid or not url:
+            continue
+        if jobs or idx > 0:
+            time.sleep(random.uniform(7.0, 12.0))
+        try:
+            details = scraper.fetch_tracklist_details(url, force_refresh=True)
+            _api_request(
+                base_url,
+                token,
+                "POST",
+                "/api/internal/tracked/result",
+                {"tracklistId": tid, "details": details.to_dict()},
+            )
+            print(
+                f"[ghaEnricher] Tracked refreshed {tid}: "
+                f"{len(details.tracks)} tracks, {len(details.media_sources)} media source(s)"
+            )
+        except RateLimitError as exc:
+            try:
+                _api_request(
+                    base_url,
+                    token,
+                    "POST",
+                    "/api/internal/tracked/result",
+                    {"tracklistId": tid, "rateLimited": True, "error": str(exc)},
+                )
+            except Exception:
+                pass
+            print(f"[ghaEnricher] Rate-limited on tracked {tid}; stopping calmly")
+            break
+        except Exception as exc:
+            print(f"[ghaEnricher] Failed tracked refresh {tid}: {exc}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Stateless SetCast GitHub Actions collector/enricher")
+    parser.add_argument(
+        "--mode",
+        choices=("collect", "enrich", "all"),
+        default="all",
+        help="Run Worker 1 (collect), Worker 2 (enrich + tracked), or both (all).",
+    )
+    args = parser.parse_args(argv)
+
+    base_url = (os.environ.get("VPS_BASE_URL") or "").strip().rstrip("/")
+    token = (os.environ.get("INGEST_SECRET") or "").strip()
+    if not base_url.startswith("https://") and not base_url.startswith("http://127.0.0.1"):
+        print("[ghaCollector] VPS_BASE_URL must be an HTTPS URL.", file=sys.stderr)
+        return 1
+    if not token:
+        print("[ghaCollector] INGEST_SECRET is required.", file=sys.stderr)
+        return 1
+
+    try:
+        max_enqueue = max(1, min(100, int(os.environ.get("MAX_ENQUEUE") or "100")))
+    except ValueError:
+        max_enqueue = 100
+    try:
+        max_enrich = max(1, min(20, int(os.environ.get("MAX_ENRICH") or "10")))
+    except ValueError:
+        max_enrich = 10
+    try:
+        max_tracked = max(0, min(10, int(os.environ.get("MAX_TRACKED") or "3")))
+    except ValueError:
+        max_tracked = 3
+
+    proxy_url = (os.environ.get("TRACKLISTS_PROXY_URL") or "").strip()
+    scraper = ScraperClient(proxy_url=proxy_url)
+
+    if args.mode in ("collect", "all"):
+        _run_collector(scraper, base_url, token, max_enqueue=max_enqueue)
+    if args.mode in ("enrich", "all"):
+        _run_enricher(scraper, base_url, token, max_enrich=max_enrich, max_tracked=max_tracked)
     return 0
 
 

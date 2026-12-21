@@ -8,6 +8,7 @@ source of truth on the VPS).
 from __future__ import annotations
 
 import re
+import threading
 from typing import Any
 
 from ..media import validate_external_media_url
@@ -228,3 +229,75 @@ def handle_internal_enrich_result(state: SetCastServerState, body: dict[str, Any
 
     updated = state.runner.apply_enrich_result(job_id, error=error_text or "Ошибка парсинга")
     return 200, {"ok": True, "job": updated.to_dict() if updated else None}
+
+
+def handle_internal_tracked_next(state: SetCastServerState, limit: int = 3) -> tuple[int, dict[str, Any]]:
+    """Return up to *limit* tracked releases older than 6h for GHA refresh."""
+    cap = max(1, min(10, int(limit)))
+    due = state.runner.get_due_tracked_releases(limit=cap, min_age_seconds=6 * 3600, touch_updated_at=True)
+    return 200, {
+        "ok": True,
+        "releases": [
+            {
+                "tracklistId": rel.tracklist_id,
+                "url": rel.url,
+                "title": rel.title,
+                "hasAudio": bool(rel.has_audio),
+                "hasTimecodes": bool(rel.has_timecodes),
+            }
+            for rel in due
+        ],
+    }
+
+
+def handle_internal_tracked_result(state: SetCastServerState, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    """Accept refreshed tracklist details for a tracked release and process it on the VPS."""
+    tid = str(body.get("tracklistId") or "").strip()
+    if not tid or not _SAFE_ID_RE.match(tid):
+        return 400, {"error": "Некорректный tracklistId."}
+
+    tracked_list = state.store.get_tracked_releases()
+    rel = next((r for r in tracked_list if r.tracklist_id == tid), None)
+    if rel is None:
+        return 404, {"error": "Отслеживаемый релиз не найден."}
+
+    if bool(body.get("rateLimited", False)):
+        return 200, {"ok": True, "status": "rate_limited"}
+
+    raw_details = body.get("details")
+    if not isinstance(raw_details, dict):
+        return 400, {"error": "Поле details должно быть объектом."}
+    try:
+        details = _sanitize_details_payload(raw_details, rel.tracklist_id, rel.url)
+    except ValueError as exc:
+        return 400, {"error": str(exc)}
+
+    state.store.save_tracklist_details(details)
+    sync_exec = bool(body.get("sync", False))
+    if sync_exec:
+        outcome = state.runner.process_tracked_release(
+            rel, details_override=details, allow_remote_scrape=False
+        )
+        return 200, {
+            "ok": True,
+            "status": outcome,
+            "trackCount": len(details.tracks),
+            "mediaSourceCount": len(details.media_sources),
+        }
+
+    def _run_bg() -> None:
+        try:
+            outcome = state.runner.process_tracked_release(
+                rel, details_override=details, allow_remote_scrape=False
+            )
+            print(f"[internal] Processed tracked release {rel.tracklist_id}: {outcome}")
+        except Exception as exc:
+            print(f"[internal] Tracked release {rel.tracklist_id} error: {exc}")
+
+    threading.Thread(target=_run_bg, daemon=True).start()
+    return 200, {
+        "ok": True,
+        "status": "scheduled",
+        "trackCount": len(details.tracks),
+        "mediaSourceCount": len(details.media_sources),
+    }

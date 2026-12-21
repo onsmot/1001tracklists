@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 from .api_server import SetCastServerState, create_http_server
-from .gha_trigger import get_gha_dispatch_config, trigger_gha_collector
+from .gha_trigger import get_gha_dispatch_config, trigger_gha_collector, trigger_gha_enricher
 from .job_runner import JobRunner
 from .local_store import LocalStore
 from .scraper import ScraperClient
@@ -53,11 +53,14 @@ def _publisher_loop(state: SetCastServerState, stop_event: threading.Event) -> N
                 stop_event.wait(6.0)
                 continue
 
-            # Periodically check tracked releases missing audio or timecodes
+            # Periodically check tracked releases missing audio or timecodes.
+            # In external mode, VPS NEVER hits 1001Tracklists directly (GHA refreshes tracked pages).
             if (time.time() - last_tracked_check) >= 20 * 60:
                 last_tracked_check = time.time()
                 try:
-                    state.runner.run_tracked_releases_check_once()
+                    state.runner.run_tracked_releases_check_once(
+                        allow_remote_scrape=(state.enrich_mode != "external")
+                    )
                 except Exception as exc:
                     print(f"[main] Tracked releases check warning: {exc}")
         except Exception as exc:
@@ -79,7 +82,8 @@ def _collector_enricher_loop(state: SetCastServerState, stop_event: threading.Ev
       - ``local`` (default): runs Last Added Collector + calm sequential Enricher on VPS.
     """
     mode = state.enrich_mode
-    last_gha_dispatch = 0.0
+    last_collector_dispatch = 0.0
+    last_enricher_dispatch = 0.0
     print(f"[main] Collector/Enricher thread started (mode={mode})")
     while not stop_event.is_set():
         try:
@@ -93,23 +97,22 @@ def _collector_enricher_loop(state: SetCastServerState, stop_event: threading.Ev
             gha_ready = get_gha_dispatch_config() is not None
 
             if mode in ("external", "hybrid") and gha_ready:
-                need_dispatch = (poll_due or discovered_waiting > 0) and (
-                    time.time() - last_gha_dispatch
-                ) >= 5 * 60
-                if need_dispatch:
-                    last_gha_dispatch = time.time()
-                    ok = trigger_gha_collector(max_enqueue=state.max_per_run)
-                    if ok:
+                now_m = time.time()
+                dispatched_any = False
+                if poll_due and (now_m - last_collector_dispatch) >= 5 * 60:
+                    last_collector_dispatch = now_m
+                    if trigger_gha_collector(max_enqueue=max(state.max_per_run, 100)):
                         auto_state.last_poll_at = utc_now_iso()
                         state.store.save_auto_poll_state(auto_state)
-                        print("[main] Dispatched stateless GitHub Actions collector/enricher")
-                        stop_event.wait(30.0)
-                        continue
-                    if mode == "external":
-                        stop_event.wait(30.0)
-                        continue
-                else:
-                    stop_event.wait(20.0)
+                        print("[main] Dispatched Worker 1 (GitHub Actions Collector)")
+                        dispatched_any = True
+                if discovered_waiting > 0 and (now_m - last_enricher_dispatch) >= 5 * 60:
+                    last_enricher_dispatch = now_m
+                    if trigger_gha_enricher(max_enrich=10, max_tracked=3):
+                        print("[main] Dispatched Worker 2 (GitHub Actions Enricher + Tracked)")
+                        dispatched_any = True
+                if dispatched_any or mode == "external":
+                    stop_event.wait(30.0)
                     continue
 
             if mode == "external":
