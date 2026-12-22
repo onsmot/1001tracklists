@@ -7,7 +7,7 @@ re-exported here so existing imports continue to work unchanged.
 from __future__ import annotations
 
 import json
-import os
+import logging
 import random
 import re
 import threading
@@ -16,6 +16,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any
+
+from ..config import env_bool
+
+logger = logging.getLogger("scraper")
 
 try:
     from curl_cffi import requests as cffi_requests  # type: ignore
@@ -27,8 +31,8 @@ try:
 except ImportError:  # pragma: no cover
     httpx = None  # type: ignore
 
-from .models import TracklistDetails, TracklistSummary
-from .parsing import (  # noqa: F401 - re-exported for compatibility
+from ..models import TracklistDetails, TracklistSummary
+from ..parsing import (  # noqa: F401 - re-exported for compatibility
     ALLOWED_TRACKLIST_HOSTS,
     MIN_REQUEST_GAP_S,
     USER_AGENT,
@@ -71,13 +75,11 @@ class ScraperClient:
         self.set_proxy_url(proxy_url)
         self._lock = threading.Lock()
         self._last_fetch_at = 0.0
-        self._guid_cookie = ""
         self._cookies: dict[str, str] = {}
         self._browser_user_agent = ""
         self._subpage_rate_limited_until = 0.0
         self._subpage_rate_limit_hits = 0
         self._last_anti_bot_reason = ""
-        self._last_anti_bot_via = ""
         self._listings_cache: dict[str, tuple[float, list[TracklistSummary]]] = {}
         self._details_cache: dict[str, tuple[float, TracklistDetails]] = {}
         self._rss_cache: tuple[float, list[TracklistSummary]] | None = None
@@ -106,10 +108,8 @@ class ScraperClient:
                     val = str(v or "")
                     if name and val:
                         self._cookies[name] = val
-                        if name == "guid":
-                            self._guid_cookie = f"guid={val}"
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Failed to read response cookies: %s", exc)
         for raw_sc in set_cookie_headers or []:
             first_part = raw_sc.split(";", 1)[0].strip()
             if "=" not in first_part:
@@ -119,13 +119,9 @@ class ScraperClient:
             val = val.strip()
             if name and val:
                 self._cookies[name] = val
-                if name == "guid":
-                    self._guid_cookie = f"guid={val}"
 
     def _build_cookie_header(self) -> str:
-        if self._cookies:
-            return "; ".join(f"{k}={v}" for k, v in self._cookies.items())
-        return self._guid_cookie
+        return "; ".join(f"{k}={v}" for k, v in self._cookies.items())
 
     def _effective_request_profile(self) -> tuple[str, str]:
         """Return ``(impersonate, user_agent)`` keeping UA aligned with ``cf_clearance``."""
@@ -149,8 +145,6 @@ class ScraperClient:
                 val = str(v or "")
                 if name and val:
                     self._cookies[name] = val
-                    if name == "guid":
-                        self._guid_cookie = f"guid={val}"
             ua = str(session.get("user_agent") or "").strip()
             if ua:
                 self._browser_user_agent = ua
@@ -242,21 +236,22 @@ class ScraperClient:
         try:
             return runner(bool(self._proxy_url))
         except Exception as exc:
-            allow_direct = (os.environ.get("ALLOW_DIRECT_PROXY_FALLBACK") or "0").strip().lower() in (
-                "1",
-                "true",
-                "yes",
-                "on",
-            )
+            allow_direct = env_bool("ALLOW_DIRECT_PROXY_FALLBACK", False)
             if self._proxy_url and allow_direct:
-                print(
-                    f"[scraper] Proxy {mask_proxy_url(self._proxy_url)} failed for {target_url} ({exc}), retrying direct..."
+                logger.warning(
+                    "Proxy %s failed for %s (%s), retrying direct...",
+                    mask_proxy_url(self._proxy_url),
+                    target_url,
+                    exc,
                 )
                 return runner(False)
             if self._proxy_url:
-                print(
-                    f"[scraper] Proxy {mask_proxy_url(self._proxy_url)} failed for {target_url} ({exc}); "
-                    f"direct VPS IP fallback disabled (set ALLOW_DIRECT_PROXY_FALLBACK=1 to override)."
+                logger.warning(
+                    "Proxy %s failed for %s (%s); direct VPS IP fallback disabled "
+                    "(set ALLOW_DIRECT_PROXY_FALLBACK=1 to override).",
+                    mask_proxy_url(self._proxy_url),
+                    target_url,
+                    exc,
                 )
             raise
 
@@ -311,8 +306,8 @@ class ScraperClient:
                 if parsed:
                     self._rss_cache = (time.monotonic(), parsed)
                     return parsed
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("RSS feed fetch failed, using cached entries: %s", exc)
         return self._rss_cache[1] if self._rss_cache else []
 
     def scrape_listing_page(self, target_url: str) -> tuple[list[TracklistSummary], str]:
@@ -330,14 +325,19 @@ class ScraperClient:
             if not is_home:
                 cooldown_s = self._record_subpage_rate_limit(anti_bot_reason)
                 cooldown_min = max(1, (cooldown_s + 59) // 60)
-                print(
-                    f"[scraper] Anti-bot on {target_url} via={self.route_label()}: "
-                    f"{anti_bot_reason}; paused ~{cooldown_min}m"
+                logger.warning(
+                    "Anti-bot on %s via=%s: %s; paused ~%sm",
+                    target_url,
+                    self.route_label(),
+                    anti_bot_reason,
+                    cooldown_min,
                 )
             else:
-                print(
-                    f"[scraper] Anti-bot on {target_url} via={self.route_label()}: "
-                    f"{anti_bot_reason}"
+                logger.warning(
+                    "Anti-bot on %s via=%s: %s",
+                    target_url,
+                    self.route_label(),
+                    anti_bot_reason,
                 )
             if cached:
                 return cached[1], html
@@ -347,7 +347,6 @@ class ScraperClient:
         if 200 <= status < 300 and not is_home:
             self._subpage_rate_limit_hits = 0
             self._last_anti_bot_reason = ""
-            self._last_anti_bot_via = ""
         if status < 200 or status >= 300:
             if cached:
                 return cached[1], html
@@ -469,7 +468,6 @@ class ScraperClient:
         self._subpage_rate_limited_until = time.monotonic() + cooldown_s
         if reason:
             self._last_anti_bot_reason = reason
-            self._last_anti_bot_via = self.route_label()
         return cooldown_s
 
     def rate_limit_remaining_seconds(self) -> float:
@@ -491,7 +489,7 @@ class ScraperClient:
         status, final_url, html = self.throttled_fetch(safe_url)
         is_overuse = "limited due to overuse" in html.lower()
         if status == 429 and not is_overuse and "turnstile-container" not in html:
-            print(f"[scraper] Soft rate limit (HTTP {status}) for {safe_url}; retrying once after 10s...")
+            logger.info("Soft rate limit (HTTP %s) for %s; retrying once after 10s...", status, safe_url)
             time.sleep(10.0)
             status, final_url, html = self.throttled_fetch(safe_url)
 
@@ -513,9 +511,11 @@ class ScraperClient:
                 from .browser_fetcher import fetch_html_with_browser, is_browser_fallback_available
 
                 if is_browser_fallback_available():
-                    print(
-                        f"[scraper] Challenge ({http_reason}) on {safe_url} via={via}; "
-                        f"trying Camoufox browser fallback..."
+                    logger.info(
+                        "Challenge (%s) on %s via=%s; trying Camoufox browser fallback...",
+                        http_reason,
+                        safe_url,
+                        via,
                     )
                     try:
                         b_status, b_final_url, b_html = fetch_html_with_browser(
@@ -526,28 +526,38 @@ class ScraperClient:
                             status, final_url, html = b_status, b_final_url, b_html
                             anti_bot_reason = ""
                             self._apply_browser_session(self._proxy_url)
-                            print(
-                                f"[scraper] Camoufox resolved {safe_url} via={via} "
-                                f"(len={len(html)}, tlpItem={html.count('tlpItem')}, "
-                                f"cf_clearance={'yes' if self._cookies.get('cf_clearance') else 'no'})"
+                            logger.info(
+                                "Camoufox resolved %s via=%s (len=%s, tlpItem=%s, cf_clearance=%s)",
+                                safe_url,
+                                via,
+                                len(html),
+                                html.count("tlpItem"),
+                                "yes" if self._cookies.get("cf_clearance") else "no",
                             )
                         else:
                             actual_reason = b_reason or f"HTTP {b_status}"
                             anti_bot_reason = f"HTTP: {http_reason} → Camoufox: {actual_reason}"
-                            print(
-                                f"[scraper] Camoufox still blocked on {safe_url} via={via}: "
-                                f"{anti_bot_reason}"
+                            logger.warning(
+                                "Camoufox still blocked on %s via=%s: %s",
+                                safe_url,
+                                via,
+                                anti_bot_reason,
                             )
                     except Exception as b_exc:
                         exc_brief = f"{type(b_exc).__name__}: {str(b_exc)[:120]}"
                         anti_bot_reason = f"HTTP: {http_reason} → Camoufox error: {exc_brief}"
-                        print(
-                            f"[scraper] Camoufox fallback error on {safe_url} via={via}: {b_exc}"
+                        logger.warning(
+                            "Camoufox fallback error on %s via=%s: %s",
+                            safe_url,
+                            via,
+                            b_exc,
                         )
                 else:
-                    print(
-                        f"[scraper] Challenge ({http_reason}) on {safe_url} via={via}; "
-                        f"Camoufox fallback unavailable."
+                    logger.info(
+                        "Challenge (%s) on %s via=%s; Camoufox fallback unavailable.",
+                        http_reason,
+                        safe_url,
+                        via,
                     )
 
         if anti_bot_reason:
@@ -565,7 +575,6 @@ class ScraperClient:
 
         self._subpage_rate_limit_hits = 0
         self._last_anti_bot_reason = ""
-        self._last_anti_bot_via = ""
         assert_safe_tracklist_url(final_url)
         details = parse_tracklist_details_html(html, final_url)
         self._details_cache[safe_url] = (time.monotonic(), details)

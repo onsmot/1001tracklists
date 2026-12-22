@@ -3,21 +3,24 @@ Telegram webhook, strict Publisher thread, and Collector/Enricher scheduler."""
 
 from __future__ import annotations
 
-import os
+import logging
 import signal
-import sys
 import threading
 import time
 from pathlib import Path
 
-from .gha_trigger import get_gha_dispatch_config, trigger_gha_collector, trigger_gha_enricher
+from .config import env_int, env_str
+from .gha import get_gha_dispatch_config, trigger_gha_collector, trigger_gha_enricher
 from .http_api import SetCastServerState, create_http_server
-from .job_runner import JobRunner
-from .scraper import ScraperClient
+from .jobs import JobRunner
+from .logging_setup import configure_logging
+from .scraping import ScraperClient
 from .store import LocalStore
 from .telegram import telegram_request
 from .utils import parse_iso_timestamp as _parse_iso_ts
 from .utils import utc_now_iso
+
+logger = logging.getLogger("main")
 
 
 def _auto_register_webhook(state: SetCastServerState) -> None:
@@ -36,16 +39,16 @@ def _auto_register_webhook(state: SetCastServerState) -> None:
         body["secret_token"] = state.webhook_secret
     try:
         telegram_request(token, "setWebhook", body, timeout_s=15.0)
-        print(f"[main] Registered Telegram webhook -> {webhook_url}")
+        logger.info("Registered Telegram webhook -> %s", webhook_url)
     except Exception as exc:
-        print(f"[main] Webhook registration skipped/warning: {exc}")
+        logger.warning("Webhook registration skipped/warning: %s", exc)
 
 
 def _publisher_loop(state: SetCastServerState, stop_event: threading.Event) -> None:
     """Worker 3 (Publisher): strictly drains the head ``ready`` job in ``queue_order ASC``."""
     state.worker_running = True
     last_tracked_check = 0.0
-    print("[main] Publisher thread started (strict queue_order ASC, head-of-line)")
+    logger.info("Publisher thread started (strict queue_order ASC, head-of-line)")
     while not stop_event.is_set():
         try:
             did_work = state.runner.run_next_job()
@@ -77,15 +80,15 @@ def _publisher_loop(state: SetCastServerState, stop_event: threading.Event) -> N
                         ),
                     )
                 except Exception as exc:
-                    print(f"[main] Tracked releases check warning: {exc}")
+                    logger.warning("Tracked releases check warning: %s", exc)
         except Exception as exc:
-            print(f"[main] Unexpected publisher loop error: {exc}", file=sys.stderr)
+            logger.exception("Unexpected publisher loop error: %s", exc)
 
         state.wake_event.wait(timeout=10.0)
         state.wake_event.clear()
 
     state.worker_running = False
-    print("[main] Publisher thread stopped")
+    logger.info("Publisher thread stopped")
 
 
 def _collector_enricher_loop(state: SetCastServerState, stop_event: threading.Event) -> None:
@@ -98,7 +101,7 @@ def _collector_enricher_loop(state: SetCastServerState, stop_event: threading.Ev
     """
     last_collector_dispatch = 0.0
     last_enricher_dispatch = 0.0
-    print(f"[main] Collector/Enricher thread started (mode={state.effective_enrich_mode()})")
+    logger.info("Collector/Enricher thread started (mode=%s)", state.effective_enrich_mode())
     while not stop_event.is_set():
         try:
             settings = state.store.get_settings()
@@ -127,7 +130,7 @@ def _collector_enricher_loop(state: SetCastServerState, stop_event: threading.Ev
                     if trigger_gha_collector():
                         auto_state.last_poll_at = utc_now_iso()
                         state.store.save_auto_poll_state(auto_state)
-                        print(f"[main] Dispatched Worker 1 (GitHub Actions Collector, live max_enqueue={max_enq})")
+                        logger.info("Dispatched Worker 1 (GitHub Actions Collector, live max_enqueue=%s)", max_enq)
                         dispatched_any = True
                 has_gha_discovered = state.store.has_eligible_discovered_job(
                     include_local_preferred=False,
@@ -144,13 +147,16 @@ def _collector_enricher_loop(state: SetCastServerState, stop_event: threading.Ev
                 if (enrich_for_discovered or enrich_for_tracked) and gha_cooldown_rem <= 0:
                     last_enricher_dispatch = now_m
                     if trigger_gha_enricher():
-                        print(
-                            f"[main] Dispatched Worker 2 (GitHub Actions Enricher, live max={max_enr}, tracked={max_trk})"
+                        logger.info(
+                            "Dispatched Worker 2 (GitHub Actions Enricher, live max=%s, tracked=%s)",
+                            max_enr,
+                            max_trk,
                         )
                         dispatched_any = True
                 elif (enrich_for_discovered or enrich_for_tracked) and gha_cooldown_rem > 0:
-                    print(
-                        f"[main] Skipping GHA enricher dispatch: global cooldown active ({gha_cooldown_rem}s left)"
+                    logger.info(
+                        "Skipping GHA enricher dispatch: global cooldown active (%ss left)",
+                        gha_cooldown_rem,
                     )
 
                 if mode == "hybrid" and state.store.has_local_preferred_discovered_job():
@@ -174,7 +180,7 @@ def _collector_enricher_loop(state: SetCastServerState, stop_event: threading.Ev
                 and state.scraper.rate_limit_remaining_seconds() <= 0
                 and int(q_stats.get("pending", 0)) < max(3, min(30, max_enq))
             ):
-                print(f"[main] Starting local Last Added collector (max_enqueue={max_enq})")
+                logger.info("Starting local Last Added collector (max_enqueue=%s)", max_enq)
                 try:
                     res = state.runner.run_auto_poll_once(max_enqueue=max_enq)
                     auto_state.last_poll_at = utc_now_iso()
@@ -186,7 +192,7 @@ def _collector_enricher_loop(state: SetCastServerState, stop_event: threading.Ev
                     if res["enqueued"] > 0:
                         state.wake_event.set()
                 except Exception as exc:
-                    print(f"[main] Collector error: {exc}")
+                    logger.warning("Collector error: %s", exc)
                     auto_state.last_poll_at = utc_now_iso()
                     state.store.save_auto_poll_state(auto_state)
 
@@ -196,42 +202,37 @@ def _collector_enricher_loop(state: SetCastServerState, stop_event: threading.Ev
                 stop_event.wait(20.0)
                 continue
         except Exception as exc:
-            print(f"[main] Unexpected collector/enricher error: {exc}", file=sys.stderr)
+            logger.exception("Unexpected collector/enricher error: %s", exc)
 
         stop_event.wait(20.0)
 
-    print("[main] Collector/Enricher thread stopped")
+    logger.info("Collector/Enricher thread stopped")
 
 
 def main() -> int:
-    host = (os.environ.get("HOST") or "0.0.0.0").strip()
-    try:
-        port = int(os.environ.get("PORT") or "8000")
-    except ValueError:
-        port = 8000
-    data_dir = Path(os.environ.get("DATA_DIR") or "/app/data")
-    dist_dir = Path(os.environ.get("DIST_DIR") or "/app/dist")
+    configure_logging()
+    host = env_str("HOST", "0.0.0.0")
+    port = env_int("PORT", 8000, lo=1, hi=65535)
+    data_dir = Path(env_str("DATA_DIR", "/app/data"))
+    dist_dir = Path(env_str("DIST_DIR", "/app/dist"))
     if not dist_dir.exists():
         dist_dir = Path.cwd() / "dist"
-    try:
-        max_per_run = max(1, min(30, int(os.environ.get("MAX_PER_RUN") or "8")))
-    except ValueError:
-        max_per_run = 8
+    max_per_run = env_int("MAX_PER_RUN", 8, lo=1, hi=30)
 
-    proxy_url = (os.environ.get("TRACKLISTS_PROXY_URL") or "").strip()
-    admin_secret = (os.environ.get("ADMIN_SECRET") or "").strip()
-    ingest_secret = (os.environ.get("INGEST_SECRET") or "").strip()
-    raw_mode = (os.environ.get("ENRICH_MODE") or "local").strip().lower()
+    proxy_url = env_str("TRACKLISTS_PROXY_URL")
+    admin_secret = env_str("ADMIN_SECRET")
+    ingest_secret = env_str("INGEST_SECRET")
+    raw_mode = env_str("ENRICH_MODE", "local").lower()
     enrich_mode = raw_mode if raw_mode in ("local", "external", "hybrid") else "local"
-    webhook_secret = (os.environ.get("TELEGRAM_WEBHOOK_SECRET") or "").strip()
-    allowed_origin = (os.environ.get("ALLOWED_ORIGIN") or "").strip()
-    public_base_url = (os.environ.get("PUBLIC_BASE_URL") or "").strip()
-    admin_chat_id = (os.environ.get("TELEGRAM_ADMIN_CHAT_ID") or "").strip()
+    webhook_secret = env_str("TELEGRAM_WEBHOOK_SECRET")
+    allowed_origin = env_str("ALLOWED_ORIGIN")
+    public_base_url = env_str("PUBLIC_BASE_URL")
+    admin_chat_id = env_str("TELEGRAM_ADMIN_CHAT_ID")
 
     store = LocalStore(data_dir=data_dir)
     requeued = store.requeue_interrupted_jobs()
     if requeued:
-        print(f"[main] Requeued {requeued} interrupted job(s) from previous run")
+        logger.info("Requeued %s interrupted job(s) from previous run", requeued)
 
     boot_settings = store.get_settings()
     effective_proxy = boot_settings.scraper_proxy_url or proxy_url
@@ -258,14 +259,14 @@ def main() -> int:
     )
 
     if not state.is_auth_configured():
-        print("[main] ADMIN_SECRET not set — first visit to the web UI will prompt to create an admin password.")
+        logger.warning("ADMIN_SECRET not set — first visit to the web UI will prompt to create an admin password.")
 
     _auto_register_webhook(state)
 
     server = create_http_server(host, port, state)
 
     def _handle_signal(signum: int, _frame: object) -> None:
-        print(f"[main] Received signal {signum}, shutting down...")
+        logger.info("Received signal %s, shutting down...", signum)
         stop_event.set()
         wake_event.set()
         threading.Thread(target=server.shutdown, daemon=True).start()
@@ -282,9 +283,13 @@ def main() -> int:
     pub_thread.start()
     enrich_thread.start()
 
-    print(
-        f"[main] SetCast listening on http://{host}:{port} "
-        f"(data={data_dir}, dist={dist_dir}, enrich_mode={state.effective_enrich_mode()})"
+    logger.info(
+        "SetCast listening on http://%s:%s (data=%s, dist=%s, enrich_mode=%s)",
+        host,
+        port,
+        data_dir,
+        dist_dir,
+        state.effective_enrich_mode(),
     )
     try:
         server.serve_forever()
@@ -295,7 +300,7 @@ def main() -> int:
         pub_thread.join(timeout=5.0)
         enrich_thread.join(timeout=5.0)
         store.close()
-        print("[main] Shutdown complete")
+        logger.info("Shutdown complete")
     return 0
 
 

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hmac
-import os
+import logging
 import threading
 import time
 from dataclasses import dataclass, field
@@ -11,14 +11,17 @@ from pathlib import Path
 from typing import Any
 
 from ..auth import SessionManager, mask_secret, verify_password
-from ..gha_trigger import get_gha_dispatch_config
-from ..job_runner import JobRunner
+from ..config import env_str
+from ..gha import get_gha_dispatch_config
+from ..jobs import JobRunner
 from ..store import LocalStore
 from ..models import TrackItem
 from ..parsing import mask_proxy_url
-from ..scraper import ScraperClient
+from ..scraping import ScraperClient
 from ..telegram import telegram_request
 from ..utils import normalize_chat_key
+
+logger = logging.getLogger("api")
 
 
 def parse_tracks_from_payload(raw_tracks: Any) -> list[TrackItem]:
@@ -143,7 +146,7 @@ class SetCastServerState:
         if not token or not channel_id:
             return {
                 "configured": False,
-                "fromEnv": bool(os.environ.get("TELEGRAM_BOT_TOKEN")),
+                "fromEnv": bool(env_str("TELEGRAM_BOT_TOKEN")),
                 "maskedToken": mask_secret(token),
                 "channelId": channel_id,
             }
@@ -153,7 +156,7 @@ class SetCastServerState:
                 return dict(self.telegram_meta_cache)
         status: dict[str, Any] = {
             "configured": True,
-            "fromEnv": bool(os.environ.get("TELEGRAM_BOT_TOKEN")),
+            "fromEnv": bool(env_str("TELEGRAM_BOT_TOKEN")),
             "maskedToken": mask_secret(token),
             "channelId": channel_id,
         }
@@ -172,8 +175,8 @@ class SetCastServerState:
                     status["webhookPendingCount"] = int(wh.get("pending_update_count") or 0)
                     if wh.get("last_error_message"):
                         status["webhookLastError"] = str(wh["last_error_message"])
-            except Exception:
-                pass
+            except Exception as wh_exc:
+                logger.debug("Failed to read Telegram webhook info: %s", wh_exc)
         except Exception as exc:
             status["connectionError"] = str(exc)
         with self.telegram_cache_lock:

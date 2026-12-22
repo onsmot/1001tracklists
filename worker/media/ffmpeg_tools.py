@@ -197,9 +197,9 @@ def prepare_artwork_files(
     finally:
         if raw_path.exists():
             try:
-                raw_path.unlink()
-            except Exception:
-                pass
+                raw_path.unlink(missing_ok=True)
+            except OSError:
+                return cover_hq, thumb
 
 
 def select_bitrate_kbps(duration_seconds: int, allow_large_mtproto: bool) -> int:

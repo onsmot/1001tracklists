@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html as html_lib
 import json
+import logging
 import re
 import time
 import urllib.parse
@@ -12,6 +13,8 @@ from pathlib import Path
 from typing import Callable
 
 from .security import BROWSER_USER_AGENT, is_safe_http_url
+
+logger = logging.getLogger("hearthis")
 
 
 def extract_hearthis_attrs(html: str) -> tuple[str | None, str | None, str | None]:
@@ -180,8 +183,8 @@ def resolve_hearthis_audio_candidates(raw_url: str) -> tuple[list[str], str | No
                             f"https://app.hearthis.at/embed/{t_id}/transparent_black/"
                         )
                         push_unique(fb_s)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("HearThis fallback embed lookup failed: %s", exc)
 
     return stream_urls, canonical_page_url
 

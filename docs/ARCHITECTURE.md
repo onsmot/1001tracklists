@@ -23,7 +23,7 @@ flowchart TD
         SCHED["Планировщик (hybrid / external / local)"]
         PUB["Worker 3 — Publisher (queue_order ASC)"]
         MEDIA["worker/media/ + worker/search/"]
-        TG_OUT["worker/telegram/ + mtproto_client.py"]
+        TG_OUT["worker/telegram/ (вкл. mtproto_client.py)"]
     end
 
     subgraph GHA["GitHub Actions (stateless)"]
@@ -77,11 +77,11 @@ flowchart TD
   - Внутренние `/api/internal/*` (защищены `Bearer INGEST_SECRET`) для GitHub Actions: `config`, `status`, `feed/ingest`, `enrich/next`, `enrich/result`, `tracked/next`, `tracked/result`.
   - Webhook `POST /webhook/telegram` (`X-Telegram-Bot-Api-Secret-Token`): сохраняет `is_automatic_forward`, обрабатывает `/start`, `/help`, `/status`, `/queue`, `/poll`, `/publish <url>`.
 
-### 2. Stateless GitHub Actions (`worker/gha_collector.py`)
+### 2. Stateless GitHub Actions (`worker/gha/main.py`, `collect.py`, `enrich.py`)
 - **Worker 1** (`.github/workflows/setcast-collector.yml`, `--mode collect`): парсит только главную `Last Added` (с AJAX-пагинацией до `collectorMaxEnqueue`, без смешивания с RSS) и пушит в `POST /api/internal/feed/ingest`.
 - **Worker 2** (`.github/workflows/setcast-enricher.yml`, `--mode enrich`): берёт в аренду до `enrichMaxPerRun` самых ранних задач `discovered` в окне `enrichMaxAhead`, обогащает их и обновляет до `trackedMaxPerRun` старых релизов из `tracked_releases`.
 - Живые настройки считываются напрямую с VPS (`GET /api/internal/config`).
-- Вызываются по расписанию планировщиком VPS через `worker/gha_trigger.py` (`workflow_dispatch`).
+- Вызываются по расписанию планировщиком VPS через `worker/gha/trigger.py` (`workflow_dispatch`).
 
 ### 3. Режимы `ENRICH_MODE` (приоритет: UI SQLite → `.env`)
 - `hybrid` — основной сбор и парсинг идут через GitHub Actions; при первом срабатывании антибота/Turnstile задача сразу передаётся локальному прокси на VPS (`enrich_prefer_local=True`).
@@ -91,7 +91,7 @@ flowchart TD
 ### 4. Аудио и публикация (`worker/media/`, `worker/search/`, `worker/telegram/`)
 - **Worker 3 (Publisher)** строго публикует головную задачу в `queue_order ASC`, не обгоняя незавершённые более ранние сеты.
 - Приоритет источников: `SoundCloud → Apple Podcasts → HearThis.at → Direct → YouTube → Mixcloud` (с расширенным поиском при отсутствии или сбое первичной ссылки).
-- Файлы `<= 48 МБ` отправляются через Bot API (`worker/telegram/bot_api.py`, с повторами при временных сбросах соединения), `> 48 МБ` (до `2 ГБ`) — через Telethon (`worker/mtproto_client.py`).
+- Файлы `<= 48 МБ` отправляются через Bot API (`worker/telegram/bot_api.py`, с повторами при временных сбросах соединения), `> 48 МБ` (до `2 ГБ`) — через Telethon (`worker/telegram/mtproto_client.py`).
 - Таймкоды выводятся обычным текстом вне `<code>...</code>`; длинные треклисты публикуются комментарием к пересланному посту.
 
 ### 5. Фронтенд (`src/`, `shared/types.ts`)

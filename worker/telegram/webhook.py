@@ -10,9 +10,10 @@ import re
 import threading
 from typing import Any, Callable
 
-from .job_runner import JobRunner
-from .store import LocalStore
-from .telegram import escape_html, notify_telegram_chat
+from ..jobs.runner import JobRunner
+from ..store import LocalStore
+from .formatting import escape_html
+from .bot_api import notify_telegram_chat
 
 _URL_IN_TEXT_RE = re.compile(r"https?://(?:www\.)?(?:1001tracklists\.com|1001\.tl)/\S+", re.I)
 

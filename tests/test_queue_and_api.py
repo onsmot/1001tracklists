@@ -1,4 +1,4 @@
-"""Unit tests for :mod:`worker.job_runner` and :mod:`worker.http_api`."""
+"""Unit tests for :mod:`worker.jobs` and :mod:`worker.http_api`."""
 
 from __future__ import annotations
 
@@ -18,10 +18,10 @@ from unittest.mock import patch
 
 from worker.auth import verify_telegram_init_data
 from worker.http_api import BaseApiHandler, SetCastHandler, SetCastServerState, create_http_server
-from worker.job_runner import JobRunner
+from worker.jobs import JobRunner
 from worker.models import AppSettings, MediaSource, TrackItem, TracklistDetails, TracklistSummary
 from worker.parsing import RateLimitError
-from worker.scraper import ScraperClient
+from worker.scraping import ScraperClient
 from worker.store import LocalStore
 
 
@@ -36,7 +36,7 @@ class QueueAndCacheTests(unittest.TestCase):
                 scraper = ScraperClient()
                 runner = JobRunner(store=store, scraper=scraper)
 
-                with patch("worker.gha_trigger.get_gha_dispatch_config", return_value=None), patch.object(
+                with patch("worker.gha.trigger.get_gha_dispatch_config", return_value=None), patch.object(
                     runner, "run_auto_poll_once", return_value={"scanned": 10, "enqueued": 2}
                 ) as m_local:
                     res_ext = runner.dispatch_collector_poll(effective_mode="external", fallback_max_per_run=8)
@@ -49,9 +49,9 @@ class QueueAndCacheTests(unittest.TestCase):
                     m_local.assert_called_once_with(max_enqueue=42)
 
                 with patch(
-                    "worker.gha_trigger.get_gha_dispatch_config",
+                    "worker.gha.trigger.get_gha_dispatch_config",
                     return_value={"token": "t", "repo": "o/r", "workflow_file": "w.yml", "branch": "main"},
-                ), patch("worker.gha_trigger.trigger_gha_collector", return_value=True) as m_gha:
+                ), patch("worker.gha.trigger.trigger_gha_collector", return_value=True) as m_gha:
                     res_gha = runner.dispatch_collector_poll(effective_mode="hybrid", fallback_max_per_run=8)
                     self.assertEqual(res_gha["mode"], "gha")
                     m_gha.assert_called_once_with(max_enqueue=42)

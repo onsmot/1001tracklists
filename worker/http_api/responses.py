@@ -49,8 +49,8 @@ class BaseApiHandler(BaseHTTPRequestHandler):
             parsed = urllib.parse.urlsplit(origin)
             if host and parsed.netloc.lower() == host.lower():
                 return origin
-        except Exception:
-            pass
+        except ValueError:
+            return None
         return None
 
     def send_common_headers(self) -> None:

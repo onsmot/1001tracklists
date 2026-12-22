@@ -2,19 +2,22 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import time
 from typing import Any
 
-from .job_helpers import build_last_added_chronological_batch
-from .media import validate_external_media_url
-from .models import PublishJob, TracklistDetails, TracklistSummary
-from .scraper import RateLimitError, ScraperClient, assert_safe_tracklist_url
-from .store import LocalStore
-from .telegram import format_network_error
-from .utils import iso_after_seconds as _iso_after_seconds
-from .utils import utc_now_iso
+from .helpers import build_last_added_chronological_batch
+from ..media import validate_external_media_url
+from ..models import PublishJob, TracklistDetails, TracklistSummary
+from ..scraping import RateLimitError, ScraperClient, assert_safe_tracklist_url
+from ..store import LocalStore
+from ..telegram import format_network_error
+from ..utils import iso_after_seconds as _iso_after_seconds
+from ..utils import utc_now_iso
+
+logger = logging.getLogger("enricher")
 
 
 class JobIntakeMixin:
@@ -198,9 +201,12 @@ class JobIntakeMixin:
             if update_cursor:
                 self.store.save_feed_cursor([it.id for it in deduped[:40]], source=source)
 
-        print(
-            f"[jobRunner] ingest({source}): scanned={len(deduped)}, cursor={len(cursor_ids)}, "
-            f"enqueued={len(enqueued_ids)} (Last Added chronological)"
+        logger.info(
+            "ingest(%s): scanned=%s, cursor=%s, enqueued=%s (Last Added chronological)",
+            source,
+            len(deduped),
+            len(cursor_ids),
+            len(enqueued_ids),
         )
         return {
             "scanned": len(deduped),
@@ -350,9 +356,13 @@ class JobIntakeMixin:
         try:
             details = self.scraper.fetch_tracklist_details(job.tracklist_url)
             self.apply_enrich_result(job.id, details=details, source="local")
-            print(
-                f"[enricher] Enriched job {job.id} (order={job.queue_order}, tl={job.tracklist_id}): "
-                f"{len(details.tracks)} tracks, {len(details.media_sources)} media source(s)"
+            logger.info(
+                "Enriched job %s (order=%s, tl=%s): %s tracks, %s media source(s)",
+                job.id,
+                job.queue_order,
+                job.tracklist_id,
+                len(details.tracks),
+                len(details.media_sources),
             )
             return True
         except RateLimitError as exc:
@@ -366,15 +376,18 @@ class JobIntakeMixin:
                 source="local",
                 set_global_cooldown=False,
             )
-            print(
-                f"[enricher] Rate limit hit on {job.id} "
-                f"(order={job.queue_order}, via={self.scraper.route_label()}): {exc}; "
-                f"paused ~{wait_min}m"
+            logger.warning(
+                "Rate limit hit on %s (order=%s, via=%s): %s; paused ~%sm",
+                job.id,
+                job.queue_order,
+                self.scraper.route_label(),
+                exc,
+                wait_min,
             )
             return False
         except Exception as exc:
             self.apply_enrich_result(job.id, error=str(exc), source="local")
-            print(f"[enricher] Failed to enrich {job.id} (order={job.queue_order}): {exc}")
+            logger.warning("Failed to enrich %s (order=%s): %s", job.id, job.queue_order, exc)
             return True
 
     def run_auto_poll_once(self, max_enqueue: int = 8) -> dict[str, Any]:
@@ -403,8 +416,10 @@ class JobIntakeMixin:
                         candidates_map[it.id] = it
             except Exception as exc:
                 last_err = exc
-                print(
-                    f'[jobRunner] autoPoll failed for genre "{slug or "all"}": {format_network_error(exc)}'
+                logger.warning(
+                    'autoPoll failed for genre "%s": %s',
+                    slug or "all",
+                    format_network_error(exc),
                 )
 
         if total_scanned == 0 and last_err is not None:
@@ -432,7 +447,7 @@ class JobIntakeMixin:
 
         Returns ``{"mode": "gha" | "local" | "skipped_external", "maxEnqueue": int, ...}``.
         """
-        from .gha_trigger import get_gha_dispatch_config, trigger_gha_collector
+        from ..gha.trigger import get_gha_dispatch_config, trigger_gha_collector
 
         settings = self.store.get_settings()
         max_enq = max(1, min(100, int(settings.collector_max_enqueue or fallback_max_per_run or 100)))

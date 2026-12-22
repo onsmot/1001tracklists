@@ -71,8 +71,8 @@ def extract_media_sources(soup: Any, raw_html: str) -> list[MediaSource]:
                 sc_url = (urllib.parse.parse_qs(parsed.query).get("url") or [""])[0]
                 if sc_url:
                     add_source("soundcloud", sc_url, "SoundCloud", True)
-            except Exception:
-                pass
+            except ValueError:
+                continue
         elif "youtube.com/embed/" in src or "youtube-nocookie.com/embed/" in src:
             m = re.search(r"embed/([A-Za-z0-9_-]{11})", src)
             if m:

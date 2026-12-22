@@ -2,24 +2,27 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from collections.abc import Callable
 from pathlib import Path
 
-from .job_helpers import compute_cue_status
-from .media import download_and_prepare_audio
-from .models import TrackedRelease, TracklistDetails
-from .scraper import RateLimitError, ScraperClient
-from .search import search_external_media_sources
-from .store import LocalStore
-from .telegram import (
+from .helpers import compute_cue_status
+from ..media import download_and_prepare_audio
+from ..models import TrackedRelease, TracklistDetails
+from ..scraping import RateLimitError, ScraperClient
+from ..search import search_external_media_sources
+from ..store import LocalStore
+from ..telegram import (
     attach_audio_to_published_post,
     build_telegram_post_texts,
     compact_tracks_text,
     has_tracklist_timecodes,
     update_published_telegram_post,
 )
-from .utils import parse_iso_timestamp
+from ..utils import parse_iso_timestamp
+
+logger = logging.getLogger("tracked")
 
 
 class TrackedReleasesMixin:
@@ -185,8 +188,8 @@ class TrackedReleasesMixin:
                     for temp_f in (*prep.audio_paths, prep.cover_hq_path, prep.thumb_path):
                         if temp_f:
                             Path(temp_f).unlink(missing_ok=True)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning("Tracked audio attach failed for %s: %s", rel.tracklist_id, exc)
 
         if not next_has_tc and has_tracklist_timecodes(details.tracks):
             try:
@@ -240,8 +243,8 @@ class TrackedReleasesMixin:
                         or next_record
                     )
                     next_has_tc = True
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Tracked timecode update failed for %s: %s", rel.tracklist_id, exc)
 
         if next_has_audio and next_has_tc:
             self.store.remove_tracked_release(rel.tracklist_id)

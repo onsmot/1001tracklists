@@ -8,7 +8,7 @@ from typing import Any
 
 from ..auth import hash_password
 from ..telegram import telegram_request
-from ..telegram_webhook import handle_telegram_update
+from ..telegram.webhook import handle_telegram_update
 from .state import SetCastServerState
 
 

@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import time
 from pathlib import Path
 from typing import Any
 
+from ..config import env_str
 from ..models import AppSettings, AutoPollState, CookiesPayload, TracklistSummary
 from ..utils import iso_after_seconds, parse_iso_timestamp, utc_now_iso
 from .base import BaseRepository
+
+logger = logging.getLogger("store")
 
 
 class SettingsRepository(BaseRepository):
@@ -127,7 +131,7 @@ class SettingsRepository(BaseRepository):
 
     @staticmethod
     def _parse_cookies_env(env_name: str) -> CookiesPayload | None:
-        raw = (os.environ.get(env_name) or "").strip()
+        raw = env_str(env_name)
         if not raw:
             return None
         normalized = raw.replace("\r\n", "\n").replace("\r", "\n").strip()
@@ -148,8 +152,8 @@ class SettingsRepository(BaseRepository):
                 parsed = CookiesPayload.from_dict(raw)
                 if parsed:
                     return parsed
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Failed to parse stored cookies %s: %s", key, exc)
         return self._parse_cookies_env(env_name)
 
     def _save_cookies(self, key: str, payload: CookiesPayload | None, target_path: Path) -> None:
@@ -200,8 +204,8 @@ class SettingsRepository(BaseRepository):
 
     def get_telegram_credentials(self) -> tuple[str, str]:
         """Return ``(bot_token, channel_id)`` from env plus optional DB channel override."""
-        token = (os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip()
-        channel_id = (os.environ.get("TELEGRAM_CHANNEL_ID") or "").strip()
+        token = env_str("TELEGRAM_BOT_TOKEN")
+        channel_id = env_str("TELEGRAM_CHANNEL_ID")
         override = self.get_setting_raw("telegram_channel_override")
         if override:
             channel_id = override.strip()
@@ -213,9 +217,9 @@ class SettingsRepository(BaseRepository):
 
     def get_mtproto_credentials(self) -> dict[str, Any] | None:
         """Return ``{api_id, api_hash, session_string}`` or ``None`` if unconfigured."""
-        raw_api_id = (os.environ.get("TELEGRAM_API_ID") or "").strip()
-        api_hash = (os.environ.get("TELEGRAM_API_HASH") or "").strip()
-        session = (os.environ.get("TELEGRAM_MTPROTO_SESSION") or "").strip()
+        raw_api_id = env_str("TELEGRAM_API_ID")
+        api_hash = env_str("TELEGRAM_API_HASH")
+        session = env_str("TELEGRAM_MTPROTO_SESSION")
         try:
             api_id = int(raw_api_id) if raw_api_id else 0
         except ValueError:

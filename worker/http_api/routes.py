@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import re
 import urllib.parse
+from typing import Any, Callable
 
-from ..job_runner import compute_cue_status
+from ..config import parse_bool
+from ..jobs import compute_cue_status
 from ..models import GENRE_OPTIONS
 from .admin_handlers import (
     dispatch_telegram_webhook,
@@ -39,9 +41,132 @@ from .post_handlers import (
 )
 from .responses import SAFE_TRACKLIST_ID_RE, BaseApiHandler
 
+_INTERNAL_POST_ROUTES: dict[str, Callable[..., tuple[int, dict[str, Any]]]] = {
+    "/api/internal/feed/ingest": handle_internal_feed_ingest,
+    "/api/internal/enrich/result": handle_internal_enrich_result,
+    "/api/internal/tracked/result": handle_internal_tracked_result,
+}
+
+_ADMIN_POST_ROUTES: dict[str, Callable[..., tuple[int, dict[str, Any]]]] = {
+    "/api/inspect": handle_inspect,
+    "/api/search-audio": handle_search_audio,
+    "/api/jobs": handle_enqueue_job,
+    "/api/telegram/verify": handle_telegram_verify,
+    "/api/telegram/setup-webhook": handle_telegram_setup_webhook,
+    "/api/telegram/update-post": handle_update_post,
+    "/api/telegram/delete-post": handle_delete_post,
+}
+
+_JOB_RETRY_RE = re.compile(r"^/api/jobs/([^/]+)/retry$")
+_JOB_DETAILS_RE = re.compile(r"^/api/jobs/([^/]+)/details$")
+
+
+def _parse_int_query(qs: dict[str, list[str]], key: str, default: int | None = None) -> int | None:
+    raw = (qs.get(key, [""])[0] or "").strip()
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return default
+
 
 class SetCastHandler(BaseApiHandler):
     """Concrete HTTP handler mapping SetCast REST endpoints and Telegram webhook."""
+
+    def _read_json_or_respond(self) -> dict[str, Any] | None:
+        try:
+            return self.read_json_body()
+        except ValueError as exc:
+            self.send_json(400, {"error": str(exc)})
+            return None
+
+    def _require_internal_auth(self) -> bool:
+        status_code, err = self.state.verify_ingest_bearer(self.headers.get("Authorization") or "")
+        if status_code != 200:
+            self.send_json(status_code, {"error": err})
+            return False
+        return True
+
+    def _handle_get_cue_points(self, path: str) -> None:
+        if self.require_admin_or_tg_webapp() is None:
+            return
+        tid = urllib.parse.unquote(path[len("/api/cue-points/") :]).strip()
+        if not SAFE_TRACKLIST_ID_RE.match(tid):
+            self.send_json(400, {"error": "Некорректный ID треклиста"})
+            return
+        cues = self.state.store.get_cue_points(tid)
+        record = self.state.store.get_history_record(tid)
+        if cues:
+            self.send_json(200, {"cuePoints": cues, "title": record.title if record else ""})
+            return
+        if record:
+            self.send_json(
+                200,
+                {
+                    "cuePoints": {
+                        "tracklistId": record.tracklist_id,
+                        "tracks": [t.to_dict() for t in (record.tracks or [])],
+                        "cueStatus": record.cue_status or compute_cue_status(record.tracks or []),
+                        "source": "history",
+                        "audioUrl": None,
+                        "updatedAt": record.updated_at or record.published_at,
+                        "updatedBy": None,
+                    },
+                    "title": record.title,
+                },
+            )
+            return
+        self.send_json(404, {"error": "Треклист не найден"})
+
+    def _handle_internal_get(self, path: str, qs: dict[str, list[str]]) -> None:
+        if not self._require_internal_auth():
+            return
+        internal_get_routes: dict[str, Callable[[], tuple[int, dict[str, Any]]]] = {
+            "/api/internal/status": lambda: handle_internal_status(self.state),
+            "/api/internal/config": lambda: handle_internal_config(self.state),
+            "/api/internal/enrich/next": lambda: handle_internal_enrich_next(
+                self.state,
+                limit=_parse_int_query(qs, "limit", self.state.store.get_settings().enrich_max_per_run) or 1,
+            ),
+            "/api/internal/tracked/next": lambda: handle_internal_tracked_next(
+                self.state,
+                limit=_parse_int_query(qs, "limit", None),
+            ),
+        }
+        handler = internal_get_routes.get(path)
+        if handler is None:
+            self.send_json(404, {"error": "Internal API endpoint not found"})
+            return
+        code, payload = handler()
+        self.send_json(code, payload)
+
+    def _handle_admin_get(self, path: str, qs: dict[str, list[str]]) -> None:
+        ok, _ = self.require_admin()
+        if not ok:
+            return
+        admin_get_routes: dict[str, Callable[[], tuple[int, dict[str, Any]]]] = {
+            "/api/bootstrap": lambda: (200, self.state.build_bootstrap()),
+            "/api/tracklists": lambda: handle_get_tracklists(self.state, qs),
+            "/api/jobs": lambda: (
+                200,
+                {
+                    "jobs": [j.to_dict() for j in self.state.store.load_jobs(120)],
+                    "queueStats": self.state.store.queue_stats(),
+                },
+            ),
+            "/api/history": lambda: (200, {"history": [r.to_dict() for r in self.state.store.load_history()]}),
+            "/api/telegram/status": lambda: (
+                200,
+                {"config": self.state.get_telegram_status(force=parse_bool(qs.get("force", ["0"])[0], False))},
+            ),
+        }
+        handler = admin_get_routes.get(path)
+        if handler is None:
+            self.send_json(404, {"error": "API endpoint not found"})
+            return
+        code, payload = handler()
+        self.send_json(code, payload)
 
     def do_OPTIONS(self) -> None:  # noqa: N802
         """Respond to CORS preflight requests."""
@@ -71,7 +196,6 @@ class SetCastHandler(BaseApiHandler):
                 },
             )
             return
-
         if path == "/api/auth/status":
             self.send_json(
                 200,
@@ -82,101 +206,17 @@ class SetCastHandler(BaseApiHandler):
                 },
             )
             return
-
         if path == "/api/genres":
             self.send_json(200, {"genres": GENRE_OPTIONS})
             return
-
         if path.startswith("/api/cue-points/"):
-            if self.require_admin_or_tg_webapp() is None:
-                return
-            tid = urllib.parse.unquote(path[len("/api/cue-points/") :]).strip()
-            if not SAFE_TRACKLIST_ID_RE.match(tid):
-                self.send_json(400, {"error": "Некорректный ID треклиста"})
-                return
-            cues = self.state.store.get_cue_points(tid)
-            record = self.state.store.get_history_record(tid)
-            if cues:
-                self.send_json(200, {"cuePoints": cues, "title": record.title if record else ""})
-                return
-            if record:
-                self.send_json(
-                    200,
-                    {
-                        "cuePoints": {
-                            "tracklistId": record.tracklist_id,
-                            "tracks": [t.to_dict() for t in (record.tracks or [])],
-                            "cueStatus": record.cue_status or compute_cue_status(record.tracks or []),
-                            "source": "history",
-                            "audioUrl": None,
-                            "updatedAt": record.updated_at or record.published_at,
-                            "updatedBy": None,
-                        },
-                        "title": record.title,
-                    },
-                )
-                return
-            self.send_json(404, {"error": "Треклист не найден"})
+            self._handle_get_cue_points(path)
             return
-
         if path.startswith("/api/internal/"):
-            status_code, err = self.state.verify_ingest_bearer(self.headers.get("Authorization") or "")
-            if status_code != 200:
-                self.send_json(status_code, {"error": err})
-                return
-            if path == "/api/internal/status":
-                code, payload = handle_internal_status(self.state)
-            elif path == "/api/internal/config":
-                code, payload = handle_internal_config(self.state)
-            elif path == "/api/internal/enrich/next":
-                default_enrich = self.state.store.get_settings().enrich_max_per_run
-                raw_lim = (qs.get("limit", [""])[0] or "").strip()
-                try:
-                    limit = int(raw_lim) if raw_lim else default_enrich
-                except ValueError:
-                    limit = default_enrich
-                code, payload = handle_internal_enrich_next(self.state, limit=limit)
-            elif path == "/api/internal/tracked/next":
-                raw_lim = (qs.get("limit", [""])[0] or "").strip()
-                try:
-                    limit_opt: int | None = int(raw_lim) if raw_lim else None
-                except ValueError:
-                    limit_opt = None
-                code, payload = handle_internal_tracked_next(self.state, limit=limit_opt)
-            else:
-                self.send_json(404, {"error": "Internal API endpoint not found"})
-                return
-            self.send_json(code, payload)
+            self._handle_internal_get(path, qs)
             return
-
         if path.startswith("/api/"):
-            ok, _ = self.require_admin()
-            if not ok:
-                return
-            if path == "/api/bootstrap":
-                self.send_json(200, self.state.build_bootstrap())
-                return
-            if path == "/api/tracklists":
-                code, payload = handle_get_tracklists(self.state, qs)
-                self.send_json(code, payload)
-                return
-            if path == "/api/jobs":
-                self.send_json(
-                    200,
-                    {
-                        "jobs": [j.to_dict() for j in self.state.store.load_jobs(120)],
-                        "queueStats": self.state.store.queue_stats(),
-                    },
-                )
-                return
-            if path == "/api/history":
-                self.send_json(200, {"history": [r.to_dict() for r in self.state.store.load_history()]})
-                return
-            if path == "/api/telegram/status":
-                force = (qs.get("force", ["0"])[0] or "0").lower() in ("1", "true")
-                self.send_json(200, {"config": self.state.get_telegram_status(force=force)})
-                return
-            self.send_json(404, {"error": "API endpoint not found"})
+            self._handle_admin_get(path, qs)
             return
 
         self.serve_static(path)
@@ -191,23 +231,17 @@ class SetCastHandler(BaseApiHandler):
             ):
                 self.send_json(401, {"error": "Invalid webhook secret"})
                 return
-            try:
-                update = self.read_json_body()
-            except ValueError as exc:
-                self.send_json(400, {"error": str(exc)})
+            update = self._read_json_or_respond()
+            if update is None:
                 return
             code, payload = dispatch_telegram_webhook(self.state, update)
             self.send_json(code, payload)
             return
 
         if path in ("/api/auth/setup", "/api/auth/login", "/api/auth/logout"):
-            body = None
-            if path != "/api/auth/logout":
-                try:
-                    body = self.read_json_body()
-                except ValueError as exc:
-                    self.send_json(400, {"error": str(exc)})
-                    return
+            body = None if path == "/api/auth/logout" else self._read_json_or_respond()
+            if path != "/api/auth/logout" and body is None:
+                return
             code, payload = handle_auth_post(
                 self.state, path, self.headers.get("Authorization") or "", body
             )
@@ -215,21 +249,12 @@ class SetCastHandler(BaseApiHandler):
             return
 
         if path.startswith("/api/internal/"):
-            status_code, err = self.state.verify_ingest_bearer(self.headers.get("Authorization") or "")
-            if status_code != 200:
-                self.send_json(status_code, {"error": err})
+            if not self._require_internal_auth():
                 return
-            try:
-                body = self.read_json_body()
-            except ValueError as exc:
-                self.send_json(400, {"error": str(exc)})
+            body = self._read_json_or_respond()
+            if body is None:
                 return
-            internal_routes = {
-                "/api/internal/feed/ingest": handle_internal_feed_ingest,
-                "/api/internal/enrich/result": handle_internal_enrich_result,
-                "/api/internal/tracked/result": handle_internal_tracked_result,
-            }
-            handler = internal_routes.get(path)
+            handler = _INTERNAL_POST_ROUTES.get(path)
             if handler is None:
                 self.send_json(404, {"error": "Internal API endpoint not found"})
                 return
@@ -240,13 +265,11 @@ class SetCastHandler(BaseApiHandler):
         ok, _ = self.require_admin()
         if not ok:
             return
-        try:
-            body = self.read_json_body()
-        except ValueError as exc:
-            self.send_json(400, {"error": str(exc)})
+        body = self._read_json_or_respond()
+        if body is None:
             return
 
-        retry_m = re.match(r"^/api/jobs/([^/]+)/retry$", path)
+        retry_m = _JOB_RETRY_RE.match(path)
         if retry_m:
             job_id = urllib.parse.unquote(retry_m.group(1))
             job = self.state.runner.retry_job(job_id)
@@ -257,7 +280,7 @@ class SetCastHandler(BaseApiHandler):
             self.send_json(200, {"job": job.to_dict(), "queueStats": self.state.store.queue_stats()})
             return
 
-        details_m = re.match(r"^/api/jobs/([^/]+)/details$", path)
+        details_m = _JOB_DETAILS_RE.match(path)
         if details_m:
             job_id = urllib.parse.unquote(details_m.group(1))
             code, payload = handle_submit_job_details(self.state, job_id, body)
@@ -269,16 +292,7 @@ class SetCastHandler(BaseApiHandler):
             self.send_json(code, payload)
             return
 
-        post_routes = {
-            "/api/inspect": handle_inspect,
-            "/api/search-audio": handle_search_audio,
-            "/api/jobs": handle_enqueue_job,
-            "/api/telegram/verify": handle_telegram_verify,
-            "/api/telegram/setup-webhook": handle_telegram_setup_webhook,
-            "/api/telegram/update-post": handle_update_post,
-            "/api/telegram/delete-post": handle_delete_post,
-        }
-        handler = post_routes.get(path)
+        handler = _ADMIN_POST_ROUTES.get(path)
         if handler is None:
             self.send_json(404, {"error": "API endpoint not found"})
             return
@@ -297,10 +311,8 @@ class SetCastHandler(BaseApiHandler):
             if not SAFE_TRACKLIST_ID_RE.match(tid):
                 self.send_json(400, {"error": "Некорректный ID треклиста"})
                 return
-            try:
-                body = self.read_json_body()
-            except ValueError as exc:
-                self.send_json(400, {"error": str(exc)})
+            body = self._read_json_or_respond()
+            if body is None:
                 return
             status, payload = handle_save_cue_points(self.state, tid, actor, body)
             self.send_json(status, payload)
@@ -309,10 +321,8 @@ class SetCastHandler(BaseApiHandler):
         ok, _ = self.require_admin()
         if not ok:
             return
-        try:
-            body = self.read_json_body()
-        except ValueError as exc:
-            self.send_json(400, {"error": str(exc)})
+        body = self._read_json_or_respond()
+        if body is None:
             return
 
         if path == "/api/settings":
