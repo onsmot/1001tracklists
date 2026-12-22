@@ -13,6 +13,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { PublishJob, QueueStats, TracklistDetails } from '../../shared/types.ts';
 import { importTracklistHtml } from '../api.ts';
 import { usePageSize } from '../hooks/usePageSize.ts';
+import { parseAntiBotError } from '../utils/antiBot.ts';
 import { formatBytes, formatDuration } from '../utils/format.ts';
 import { ArtworkImage } from './ArtworkImage.tsx';
 import { HtmlImportForm } from './HtmlImportForm.tsx';
@@ -115,7 +116,8 @@ export function JobsView({
         return false;
       }
       if (q) {
-        const hay = `${job.title} ${job.performer} ${job.sourcePlatform || ''} ${job.progressText} ${job.error || ''}`.toLowerCase();
+        const antiBotInfo = parseAntiBotError(job.error);
+        const hay = `${job.title} ${job.performer} ${job.sourcePlatform || ''} ${job.progressText} ${job.error || ''} ${antiBotInfo?.title || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -273,6 +275,7 @@ export function JobsView({
                   const isActive = job.status !== 'completed' && job.status !== 'failed';
                   const retries = job.retryCount ?? 0;
                   const maxRetries = job.maxRetries ?? 2;
+                  const antiBot = parseAntiBotError(job.error);
 
                   return (
                     <tr key={job.id} className="hover:bg-slate-50 dark:hover:bg-white/[0.02]">
@@ -308,9 +311,26 @@ export function JobsView({
                               )}
                             </div>
                             {job.error && (
-                              <div className="text-[11px] text-red-600 dark:text-red-400 mt-1 max-w-md leading-snug">
-                                {job.error}
-                              </div>
+                              antiBot ? (
+                                <div className="mt-1 max-w-md leading-snug space-y-0.5">
+                                  <div className="text-[11px] font-medium text-red-600 dark:text-red-400">
+                                    {antiBot.title}
+                                    {antiBot.cooldownMinutes ? ` · пауза ~${antiBot.cooldownMinutes} мин` : ''}
+                                  </div>
+                                  <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                                    {antiBot.hint}
+                                  </div>
+                                  {antiBot.detail && antiBot.detail !== antiBot.title && (
+                                    <div className="text-[10px] font-mono text-slate-400 dark:text-slate-500 break-words">
+                                      {antiBot.detail}
+                                    </div>
+                                  )}
+                                </div>
+                              ) : (
+                                <div className="text-[11px] text-red-600 dark:text-red-400 mt-1 max-w-md leading-snug">
+                                  {job.error}
+                                </div>
+                              )
                             )}
                           </div>
                         </div>

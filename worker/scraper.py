@@ -76,9 +76,26 @@ class ScraperClient:
         self._browser_user_agent = ""
         self._subpage_rate_limited_until = 0.0
         self._subpage_rate_limit_hits = 0
+        self._last_anti_bot_reason = ""
+        self._last_anti_bot_via = ""
         self._listings_cache: dict[str, tuple[float, list[TracklistSummary]]] = {}
         self._details_cache: dict[str, tuple[float, TracklistDetails]] = {}
         self._rss_cache: tuple[float, list[TracklistSummary]] | None = None
+
+    def route_label(self) -> str:
+        """Return masked proxy label or ``'direct'`` for safe diagnostic logging."""
+        return mask_proxy_url(self._proxy_url) if self._proxy_url else "direct"
+
+    def _format_cooldown_message(self, scope: str) -> str:
+        rem_min = max(1, (int(self.rate_limit_remaining_seconds()) + 59) // 60)
+        if self._last_anti_bot_reason:
+            return (
+                f"1001Tracklists на паузе (~{rem_min} мин) после: {self._last_anti_bot_reason}."
+            )
+        return (
+            f"1001Tracklists временно ограничил {scope} "
+            f"(пауза ~{rem_min} мин, антибот-проверка)."
+        )
 
     def _capture_cookies(self, resp_cookies: Any = None, set_cookie_headers: list[str] | None = None) -> None:
         if resp_cookies is not None:
@@ -306,14 +323,22 @@ class ScraperClient:
         if not is_home and time.monotonic() < self._subpage_rate_limited_until:
             if cached:
                 return cached[1], ""
-            raise RateLimitError(
-                "1001Tracklists временно ограничил запросы жанров (антибот-проверка)."
-            )
+            raise RateLimitError(self._format_cooldown_message("запросы жанров"))
         status, _u, html = self.throttled_fetch(target_url)
         anti_bot_reason = describe_anti_bot_reason(status, html)
         if anti_bot_reason:
             if not is_home:
-                self._record_subpage_rate_limit()
+                cooldown_s = self._record_subpage_rate_limit(anti_bot_reason)
+                cooldown_min = max(1, (cooldown_s + 59) // 60)
+                print(
+                    f"[scraper] Anti-bot on {target_url} via={self.route_label()}: "
+                    f"{anti_bot_reason}; paused ~{cooldown_min}m"
+                )
+            else:
+                print(
+                    f"[scraper] Anti-bot on {target_url} via={self.route_label()}: "
+                    f"{anti_bot_reason}"
+                )
             if cached:
                 return cached[1], html
             raise RateLimitError(
@@ -321,6 +346,8 @@ class ScraperClient:
             )
         if 200 <= status < 300 and not is_home:
             self._subpage_rate_limit_hits = 0
+            self._last_anti_bot_reason = ""
+            self._last_anti_bot_via = ""
         if status < 200 or status >= 300:
             if cached:
                 return cached[1], html
@@ -434,12 +461,15 @@ class ScraperClient:
 
         return merge_summary_lists(home_items, rss_items)
 
-    def _record_subpage_rate_limit(self) -> int:
+    def _record_subpage_rate_limit(self, reason: str = "") -> int:
         self._subpage_rate_limit_hits = min(self._subpage_rate_limit_hits + 1, 4)
         # Escalating cooldown so repeated hits let 1001Tracklists' IP overuse window expire cleanly:
         # 15m -> 30m -> 60m -> 60m
         cooldown_s = min(60 * 60, (15 * 60) * (2 ** (self._subpage_rate_limit_hits - 1)))
         self._subpage_rate_limited_until = time.monotonic() + cooldown_s
+        if reason:
+            self._last_anti_bot_reason = reason
+            self._last_anti_bot_via = self.route_label()
         return cooldown_s
 
     def rate_limit_remaining_seconds(self) -> float:
@@ -456,9 +486,7 @@ class ScraperClient:
         if time.monotonic() < self._subpage_rate_limited_until:
             if cached:
                 return cached[1]
-            raise RateLimitError(
-                "1001Tracklists временно ограничил загрузку страниц треклистов (антибот-проверка)."
-            )
+            raise RateLimitError(self._format_cooldown_message("загрузку страниц треклистов"))
 
         status, final_url, html = self.throttled_fetch(safe_url)
         is_overuse = "limited due to overuse" in html.lower()
@@ -469,7 +497,9 @@ class ScraperClient:
 
         challenge_type = classify_challenge_type(status, html)
         anti_bot_reason = describe_anti_bot_reason(status, html)
+        via = self.route_label()
         if anti_bot_reason:
+            http_reason = anti_bot_reason
             # A challenged response means any previously cached cf_clearance is invalid.
             if self._cookies.get("cf_clearance"):
                 self._clear_cf_clearance()
@@ -484,7 +514,7 @@ class ScraperClient:
 
                 if is_browser_fallback_available():
                     print(
-                        f"[scraper] Challenge ({anti_bot_reason}) on {safe_url}; "
+                        f"[scraper] Challenge ({http_reason}) on {safe_url} via={via}; "
                         f"trying Camoufox browser fallback..."
                     )
                     try:
@@ -497,20 +527,31 @@ class ScraperClient:
                             anti_bot_reason = ""
                             self._apply_browser_session(self._proxy_url)
                             print(
-                                f"[scraper] Camoufox resolved {safe_url} "
+                                f"[scraper] Camoufox resolved {safe_url} via={via} "
                                 f"(len={len(html)}, tlpItem={html.count('tlpItem')}, "
                                 f"cf_clearance={'yes' if self._cookies.get('cf_clearance') else 'no'})"
                             )
                         else:
+                            actual_reason = b_reason or f"HTTP {b_status}"
+                            anti_bot_reason = f"HTTP: {http_reason} → Camoufox: {actual_reason}"
                             print(
-                                f"[scraper] Camoufox still blocked on {safe_url}: "
-                                f"{b_reason or f'HTTP {b_status}'}"
+                                f"[scraper] Camoufox still blocked on {safe_url} via={via}: "
+                                f"{anti_bot_reason}"
                             )
                     except Exception as b_exc:
-                        print(f"[scraper] Camoufox fallback error on {safe_url}: {b_exc}")
+                        exc_brief = f"{type(b_exc).__name__}: {str(b_exc)[:120]}"
+                        anti_bot_reason = f"HTTP: {http_reason} → Camoufox error: {exc_brief}"
+                        print(
+                            f"[scraper] Camoufox fallback error on {safe_url} via={via}: {b_exc}"
+                        )
+                else:
+                    print(
+                        f"[scraper] Challenge ({http_reason}) on {safe_url} via={via}; "
+                        f"Camoufox fallback unavailable."
+                    )
 
         if anti_bot_reason:
-            self._record_subpage_rate_limit()
+            self._record_subpage_rate_limit(anti_bot_reason)
             if cached:
                 return cached[1]
             raise RateLimitError(
@@ -523,6 +564,8 @@ class ScraperClient:
             raise RuntimeError(f"Не удалось загрузить страницу треклиста (HTTP {status})")
 
         self._subpage_rate_limit_hits = 0
+        self._last_anti_bot_reason = ""
+        self._last_anti_bot_via = ""
         assert_safe_tracklist_url(final_url)
         details = parse_tracklist_details_html(html, final_url)
         self._details_cache[safe_url] = (time.monotonic(), details)

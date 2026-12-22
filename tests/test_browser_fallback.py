@@ -183,16 +183,27 @@ class BrowserFallbackTests(unittest.TestCase):
     def test_scraper_rate_limits_when_browser_fallback_still_blocked(self) -> None:
         url = "https://www.1001tracklists.com/tracklist/svjxzb9/test-set.html"
         turnstile_html = "<html><div class='turnstile-container'></div></html>"
+        overuse_html = "<html>limited due to overuse</html>"
         sc = ScraperClient(proxy_url="http://100.102.210.104:8080")
         with patch.object(sc, "throttled_fetch", return_value=(206, url, turnstile_html)), patch(
             "worker.browser_fetcher.is_browser_fallback_available", return_value=True
         ), patch(
             "worker.browser_fetcher.fetch_html_with_browser",
-            return_value=(206, url, turnstile_html),
+            return_value=(403, url, overuse_html),
         ):
-            with self.assertRaises(RateLimitError):
+            with self.assertRaises(RateLimitError) as ctx:
                 sc.fetch_tracklist_details(url)
+            msg = str(ctx.exception)
+            self.assertIn("HTTP: HTTP 206, Cloudflare Turnstile → Camoufox: HTTP 403, limited due to overuse", msg)
             self.assertGreater(sc.rate_limit_remaining_seconds(), 0.0)
+
+            # Subsequent call while on cooldown includes remaining minutes and last reason
+            with self.assertRaises(RateLimitError) as cd_ctx:
+                sc.fetch_tracklist_details(url)
+            cd_msg = str(cd_ctx.exception)
+            self.assertIn("мин", cd_msg)
+            self.assertIn("overuse", cd_msg)
+            self.assertIn("HTTP 206, Cloudflare Turnstile → Camoufox:", cd_msg)
 
     def test_classify_and_diagnose_managed_challenge_vs_turnstile(self) -> None:
         from worker.browser_fetcher import diagnose_challenge_html

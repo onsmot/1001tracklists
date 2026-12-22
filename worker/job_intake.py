@@ -292,7 +292,7 @@ class JobIntakeMixin:
                 else f"{hits}x"
             )
             job.progress_text = (
-                f"Пауза парсера из-за антибота ({hit_label}, ~{wait_min} мин, порядок сохранён)"
+                f"Пауза парсера [{source}] из-за антибота ({hit_label}, ~{wait_min} мин, порядок сохранён)"
             )
             job.updated_at = utc_now_iso()
             self.store.save_job(job)
@@ -357,6 +357,7 @@ class JobIntakeMixin:
             return True
         except RateLimitError as exc:
             cooldown_s = max(int(self.scraper.rate_limit_remaining_seconds()), 900)
+            wait_min = max(1, (cooldown_s + 59) // 60)
             self.apply_enrich_result(
                 job.id,
                 rate_limited=True,
@@ -366,8 +367,9 @@ class JobIntakeMixin:
                 set_global_cooldown=False,
             )
             print(
-                f"[enricher] Rate limit hit on {job.id} (order={job.queue_order}): {exc}; "
-                f"paused ~{cooldown_s // 60}m"
+                f"[enricher] Rate limit hit on {job.id} "
+                f"(order={job.queue_order}, via={self.scraper.route_label()}): {exc}; "
+                f"paused ~{wait_min}m"
             )
             return False
         except Exception as exc:

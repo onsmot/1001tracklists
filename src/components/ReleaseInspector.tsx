@@ -17,6 +17,7 @@ import type {
   PublishMode,
   TracklistDetails,
 } from '../../shared/types.ts';
+import { parseAntiBotError } from '../utils/antiBot.ts';
 import { readImageFileAsDataUrl } from '../utils/imageFile.ts';
 import { ArtworkImage } from './ArtworkImage.tsx';
 import { HtmlImportForm } from './HtmlImportForm.tsx';
@@ -141,12 +142,29 @@ export function ReleaseInspector({
   }
 
   if (error) {
+    const antiBot = parseAntiBotError(error);
     return (
       <div className="bg-white dark:bg-[#121721] border border-red-300 dark:border-red-500/30 rounded-xl p-6 space-y-4 max-h-[90vh] overflow-y-auto overscroll-contain">
         <div className="flex items-start justify-between gap-3">
-          <div>
-            <h3 className="text-sm font-semibold text-red-600 dark:text-red-400">Ошибка загрузки треклиста</h3>
-            <p className="mt-1.5 text-sm text-slate-700 dark:text-slate-300">{error}</p>
+          <div className="min-w-0">
+            <h3 className="text-sm font-semibold text-red-600 dark:text-red-400">
+              {antiBot ? `Ошибка загрузки треклиста · ${antiBot.title}` : 'Ошибка загрузки треклиста'}
+            </h3>
+            {antiBot ? (
+              <div className="mt-1.5 space-y-1.5">
+                <p className="text-sm text-slate-700 dark:text-slate-300">
+                  {antiBot.hint}
+                  {antiBot.cooldownMinutes ? ` (пауза ~${antiBot.cooldownMinutes} мин)` : ''}
+                </p>
+                {antiBot.detail && (
+                  <p className="text-xs font-mono text-slate-500 dark:text-slate-400 break-words">
+                    {antiBot.detail}
+                  </p>
+                )}
+              </div>
+            ) : (
+              <p className="mt-1.5 text-sm text-slate-700 dark:text-slate-300">{error}</p>
+            )}
           </div>
           {onClose && (
             <button
