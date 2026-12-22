@@ -114,10 +114,10 @@ def _collector_enricher_loop(state: SetCastServerState, stop_event: threading.Ev
                 gha_cooldown_rem = state.store.get_enrich_cooldown_remaining_seconds(source="gha")
                 if poll_due and (now_m - last_collector_dispatch) >= 5 * 60:
                     last_collector_dispatch = now_m
-                    if trigger_gha_collector(max_enqueue=max_enq):
+                    if trigger_gha_collector():
                         auto_state.last_poll_at = utc_now_iso()
                         state.store.save_auto_poll_state(auto_state)
-                        print(f"[main] Dispatched Worker 1 (GitHub Actions Collector, max_enqueue={max_enq})")
+                        print(f"[main] Dispatched Worker 1 (GitHub Actions Collector, live max_enqueue={max_enq})")
                         dispatched_any = True
                 has_gha_discovered = state.store.has_eligible_discovered_job(
                     include_local_preferred=False,
@@ -133,9 +133,9 @@ def _collector_enricher_loop(state: SetCastServerState, stop_event: threading.Ev
                 )
                 if (enrich_for_discovered or enrich_for_tracked) and gha_cooldown_rem <= 0:
                     last_enricher_dispatch = now_m
-                    if trigger_gha_enricher(max_enrich=max_enr, max_tracked=max_trk):
+                    if trigger_gha_enricher():
                         print(
-                            f"[main] Dispatched Worker 2 (GitHub Actions Enricher max={max_enr}, tracked={max_trk})"
+                            f"[main] Dispatched Worker 2 (GitHub Actions Enricher, live max={max_enr}, tracked={max_trk})"
                         )
                         dispatched_any = True
                 elif (enrich_for_discovered or enrich_for_tracked) and gha_cooldown_rem > 0:

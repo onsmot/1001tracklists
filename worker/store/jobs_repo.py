@@ -11,6 +11,19 @@ from .base import BaseRepository
 _ACTIVE_STATUSES = ("scraping", "downloading", "transcoding", "uploading")
 _WAITING_STATUSES = ("discovered", "queued", "ready")
 _UNFINISHED_STATUSES = (*_WAITING_STATUSES, *_ACTIVE_STATUSES)
+_UNFINISHED_PLACEHOLDERS = ",".join("?" for _ in _UNFINISHED_STATUSES)
+_ACTIVE_PLACEHOLDERS = ",".join("?" for _ in _ACTIVE_STATUSES)
+_WAITING_PLACEHOLDERS = ",".join("?" for _ in _WAITING_STATUSES)
+
+
+def _parse_job_row(row: object) -> PublishJob | None:
+    """Decode a JSON-encoded ``jobs.data`` SQLite row into a :class:`PublishJob`."""
+    if not row:
+        return None
+    try:
+        return PublishJob.from_dict(json.loads(row["data"]))  # type: ignore[index]
+    except Exception:
+        return None
 
 
 class JobsRepository(BaseRepository):
@@ -23,6 +36,64 @@ class JobsRepository(BaseRepository):
     Legacy ``queued`` jobs remain fully supported for backwards compatibility.
     """
 
+    def _head_window_ids(self, max_ahead: int | None) -> set[str] | None:
+        """Return IDs of the earliest *max_ahead* unfinished jobs, or ``None`` if unbounded."""
+        if max_ahead is None or int(max_ahead) <= 0:
+            return None
+        head_rows = self.fetch_all(
+            f"""
+            SELECT id FROM jobs
+            WHERE status IN ({_UNFINISHED_PLACEHOLDERS})
+            ORDER BY queue_order ASC, created_at ASC
+            LIMIT ?
+            """,
+            (*_UNFINISHED_STATUSES, int(max_ahead)),
+        )
+        return {str(r["id"]) for r in head_rows}
+
+    def _query_enrich_candidates(
+        self,
+        now_iso: str,
+        *,
+        include_local_preferred: bool = True,
+        prefer_local_only: bool = False,
+        max_ahead: int | None = None,
+        limit: int | None = None,
+    ) -> list[PublishJob]:
+        """Query and filter ``discovered`` / expired ``scraping`` jobs lacking cache entries."""
+        head_window_ids = self._head_window_ids(max_ahead)
+        if head_window_ids is not None and not head_window_ids:
+            return []
+
+        sql = """
+            SELECT j.id, j.data FROM jobs j
+            LEFT JOIN tracklist_cache c ON c.tracklist_id = j.tracklist_id
+            WHERE (
+                (j.status = 'discovered' AND (j.next_retry_at IS NULL OR j.next_retry_at <= ?))
+                OR (j.status = 'scraping' AND (j.lease_until IS NULL OR j.lease_until <= ?))
+            )
+              AND c.tracklist_id IS NULL
+            ORDER BY j.queue_order ASC, j.created_at ASC
+        """
+        params: tuple[object, ...] = (now_iso, now_iso)
+        if limit is not None and int(limit) > 0:
+            sql += "\n            LIMIT ?"
+            params = (*params, int(limit))
+
+        candidates: list[PublishJob] = []
+        for row in self.fetch_all(sql, params):
+            if head_window_ids is not None and str(row["id"]) not in head_window_ids:
+                continue
+            job = _parse_job_row(row)
+            if job is None:
+                continue
+            if prefer_local_only and not job.enrich_prefer_local:
+                continue
+            if not include_local_preferred and job.enrich_prefer_local:
+                continue
+            candidates.append(job)
+        return candidates
+
     def next_queue_order(self) -> int:
         """Return the next monotonic ``queue_order`` preserving chronological order."""
         row = self.fetch_one("SELECT COALESCE(MAX(queue_order), 0) AS max_ord FROM jobs")
@@ -30,22 +101,16 @@ class JobsRepository(BaseRepository):
 
     def get_head_unfinished_job(self) -> PublishJob | None:
         """Return the lowest ``queue_order`` job that is not yet completed or failed."""
-        placeholders = ",".join("?" for _ in _UNFINISHED_STATUSES)
         row = self.fetch_one(
             f"""
             SELECT data FROM jobs
-            WHERE status IN ({placeholders})
+            WHERE status IN ({_UNFINISHED_PLACEHOLDERS})
             ORDER BY queue_order ASC, created_at ASC
             LIMIT 1
             """,
             _UNFINISHED_STATUSES,
         )
-        if not row:
-            return None
-        try:
-            return PublishJob.from_dict(json.loads(row["data"]))
-        except Exception:
-            return None
+        return _parse_job_row(row)
 
     def get_next_runnable_job(self, strict_head_of_line: bool = True) -> PublishJob | None:
         """Return the next job ready for the Publisher (Worker 3).
@@ -57,9 +122,7 @@ class JobsRepository(BaseRepository):
         now_iso = utc_now_iso()
         if strict_head_of_line:
             head = self.get_head_unfinished_job()
-            if not head:
-                return None
-            if head.status not in ("ready", "queued"):
+            if not head or head.status not in ("ready", "queued"):
                 return None
             if head.next_retry_at and head.next_retry_at > now_iso:
                 return None
@@ -75,38 +138,17 @@ class JobsRepository(BaseRepository):
             """,
             (now_iso,),
         )
-        if not row:
-            return None
-        try:
-            return PublishJob.from_dict(json.loads(row["data"]))
-        except Exception:
-            return None
+        return _parse_job_row(row)
 
     def has_local_preferred_discovered_job(self) -> bool:
         """Return ``True`` when at least one discovered job was handed off to the local VPS enricher."""
-        now_iso = utc_now_iso()
-        rows = self.fetch_all(
-            """
-            SELECT j.data FROM jobs j
-            LEFT JOIN tracklist_cache c ON c.tracklist_id = j.tracklist_id
-            WHERE (
-                (j.status = 'discovered' AND (j.next_retry_at IS NULL OR j.next_retry_at <= ?))
-                OR (j.status = 'scraping' AND (j.lease_until IS NULL OR j.lease_until <= ?))
+        return bool(
+            self._query_enrich_candidates(
+                utc_now_iso(),
+                prefer_local_only=True,
+                limit=30,
             )
-              AND c.tracklist_id IS NULL
-            ORDER BY j.queue_order ASC, j.created_at ASC
-            LIMIT 30
-            """,
-            (now_iso, now_iso),
         )
-        for row in rows:
-            try:
-                job = PublishJob.from_dict(json.loads(row["data"]))
-            except Exception:
-                continue
-            if job.enrich_prefer_local:
-                return True
-        return False
 
     def has_eligible_discovered_job(
         self,
@@ -116,49 +158,14 @@ class JobsRepository(BaseRepository):
         max_ahead: int | None = None,
     ) -> bool:
         """Return ``True`` if at least one job would currently be leased by ``lease_jobs_for_enrich``."""
-        now_iso = utc_now_iso()
-        head_window_ids: set[str] | None = None
-        if max_ahead is not None and int(max_ahead) > 0:
-            placeholders = ",".join("?" for _ in _UNFINISHED_STATUSES)
-            head_rows = self.fetch_all(
-                f"""
-                SELECT id FROM jobs
-                WHERE status IN ({placeholders})
-                ORDER BY queue_order ASC, created_at ASC
-                LIMIT ?
-                """,
-                (*_UNFINISHED_STATUSES, int(max_ahead)),
+        return bool(
+            self._query_enrich_candidates(
+                utc_now_iso(),
+                include_local_preferred=include_local_preferred,
+                prefer_local_only=prefer_local_only,
+                max_ahead=max_ahead,
             )
-            head_window_ids = {str(r["id"]) for r in head_rows}
-            if not head_window_ids:
-                return False
-
-        rows = self.fetch_all(
-            """
-            SELECT j.id, j.data FROM jobs j
-            LEFT JOIN tracklist_cache c ON c.tracklist_id = j.tracklist_id
-            WHERE (
-                (j.status = 'discovered' AND (j.next_retry_at IS NULL OR j.next_retry_at <= ?))
-                OR (j.status = 'scraping' AND (j.lease_until IS NULL OR j.lease_until <= ?))
-            )
-              AND c.tracklist_id IS NULL
-            ORDER BY j.queue_order ASC, j.created_at ASC
-            """,
-            (now_iso, now_iso),
         )
-        for row in rows:
-            if head_window_ids is not None and str(row["id"]) not in head_window_ids:
-                continue
-            try:
-                job = PublishJob.from_dict(json.loads(row["data"]))
-            except Exception:
-                continue
-            if prefer_local_only and not job.enrich_prefer_local:
-                continue
-            if not include_local_preferred and job.enrich_prefer_local:
-                continue
-            return True
-        return False
 
     def lease_jobs_for_enrich(
         self,
@@ -188,49 +195,12 @@ class JobsRepository(BaseRepository):
         lease_iso = iso_after_seconds(max(60, int(lease_seconds)))
         leased: list[PublishJob] = []
         with self.ctx.lock:
-            head_window_ids: set[str] | None = None
-            if max_ahead is not None and int(max_ahead) > 0:
-                placeholders = ",".join("?" for _ in _UNFINISHED_STATUSES)
-                head_rows = self.ctx.conn.execute(
-                    f"""
-                    SELECT id FROM jobs
-                    WHERE status IN ({placeholders})
-                    ORDER BY queue_order ASC, created_at ASC
-                    LIMIT ?
-                    """,
-                    (*_UNFINISHED_STATUSES, int(max_ahead)),
-                ).fetchall()
-                head_window_ids = {str(r["id"]) for r in head_rows}
-                if not head_window_ids:
-                    return []
-
-            rows = self.ctx.conn.execute(
-                """
-                SELECT j.id, j.data FROM jobs j
-                LEFT JOIN tracklist_cache c ON c.tracklist_id = j.tracklist_id
-                WHERE (
-                    (j.status = 'discovered' AND (j.next_retry_at IS NULL OR j.next_retry_at <= ?))
-                    OR (j.status = 'scraping' AND (j.lease_until IS NULL OR j.lease_until <= ?))
-                )
-                  AND c.tracklist_id IS NULL
-                ORDER BY j.queue_order ASC, j.created_at ASC
-                """,
-                (now_iso, now_iso),
-            ).fetchall()
-            candidates: list[PublishJob] = []
-            for row in rows:
-                if head_window_ids is not None and str(row["id"]) not in head_window_ids:
-                    continue
-                try:
-                    job = PublishJob.from_dict(json.loads(row["data"]))
-                except Exception:
-                    continue
-                if prefer_local_only and not job.enrich_prefer_local:
-                    continue
-                if not include_local_preferred and job.enrich_prefer_local:
-                    continue
-                candidates.append(job)
-
+            candidates = self._query_enrich_candidates(
+                now_iso,
+                include_local_preferred=include_local_preferred,
+                prefer_local_only=prefer_local_only,
+                max_ahead=max_ahead,
+            )
             if include_local_preferred and not prefer_local_only:
                 candidates.sort(key=lambda j: (0 if j.enrich_prefer_local else 1, int(j.queue_order or 0)))
 
@@ -326,25 +296,19 @@ class JobsRepository(BaseRepository):
     def load_jobs(self, limit: int = 100) -> list[PublishJob]:
         """List jobs ordered with active first, waiting in direct order, then finished."""
         rows = self.fetch_all(
-            """
+            f"""
             SELECT data FROM jobs
             ORDER BY
-              CASE WHEN status IN ('scraping','downloading','transcoding','uploading') THEN 0
-                   WHEN status IN ('discovered','ready','queued') THEN 1
+              CASE WHEN status IN ({_ACTIVE_PLACEHOLDERS}) THEN 0
+                   WHEN status IN ({_WAITING_PLACEHOLDERS}) THEN 1
                    ELSE 2 END ASC,
-              CASE WHEN status IN ('discovered','ready','queued') THEN queue_order ELSE -queue_order END ASC,
+              CASE WHEN status IN ({_WAITING_PLACEHOLDERS}) THEN queue_order ELSE -queue_order END ASC,
               created_at DESC
             LIMIT ?
             """,
-            (limit,),
+            (*_ACTIVE_STATUSES, *_WAITING_STATUSES, *_WAITING_STATUSES, limit),
         )
-        out: list[PublishJob] = []
-        for row in rows:
-            try:
-                out.append(PublishJob.from_dict(json.loads(row["data"])))
-            except Exception:
-                continue
-        return out
+        return [job for row in rows if (job := _parse_job_row(row)) is not None]
 
     def get_job(self, job_id: str) -> PublishJob | None:
         """Fetch a single job by ID, or ``None`` if absent."""
@@ -401,13 +365,13 @@ class JobsRepository(BaseRepository):
     def requeue_interrupted_jobs(self) -> int:
         """Restore active jobs left behind after a crash/restart without changing order."""
         rows = self.fetch_all(
-            "SELECT data FROM jobs WHERE status IN (?,?,?,?)", _ACTIVE_STATUSES
+            f"SELECT data FROM jobs WHERE status IN ({_ACTIVE_PLACEHOLDERS})",
+            _ACTIVE_STATUSES,
         )
         count = 0
         for row in rows:
-            try:
-                job = PublishJob.from_dict(json.loads(row["data"]))
-            except Exception:
+            job = _parse_job_row(row)
+            if job is None:
                 continue
             prev_status = job.status
             job.lease_until = None

@@ -33,12 +33,19 @@ def get_gha_dispatch_config(workflow_file_override: str | None = None) -> dict[s
     }
 
 
-def _dispatch_workflow(workflow_file: str, inputs: dict[str, Any], timeout_s: float = 15.0) -> bool:
+def _dispatch_workflow(
+    workflow_file: str,
+    inputs: dict[str, Any] | None = None,
+    timeout_s: float = 15.0,
+) -> bool:
     cfg = get_gha_dispatch_config(workflow_file_override=workflow_file)
     if not cfg:
         return False
     url = f"https://api.github.com/repos/{cfg['repo']}/actions/workflows/{cfg['workflow_file']}/dispatches"
-    body = json.dumps({"ref": cfg["branch"], "inputs": inputs}).encode("utf-8")
+    payload: dict[str, Any] = {"ref": cfg["branch"]}
+    if inputs:
+        payload["inputs"] = inputs
+    body = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
         url,
         data=body,
@@ -62,24 +69,31 @@ def _dispatch_workflow(workflow_file: str, inputs: dict[str, Any], timeout_s: fl
         return False
 
 
-def trigger_gha_collector(max_enqueue: int = 100, timeout_s: float = 15.0) -> bool:
-    """Dispatch Worker 1 (Last Added Collector) workflow."""
+def trigger_gha_collector(max_enqueue: int | None = None, timeout_s: float = 15.0) -> bool:
+    """Dispatch Worker 1 (Last Added Collector) workflow.
+
+    When *max_enqueue* is omitted, the workflow reads live settings from VPS ``/api/internal/config``.
+    """
     wf = (os.environ.get("GITHUB_WORKFLOW_FILE") or "setcast-collector.yml").strip()
-    return _dispatch_workflow(
-        wf,
-        {"max_enqueue": str(max(1, min(100, int(max_enqueue))))},
-        timeout_s=timeout_s,
-    )
+    inputs: dict[str, str] = {}
+    if max_enqueue is not None:
+        inputs["max_enqueue"] = str(max(1, min(100, int(max_enqueue))))
+    return _dispatch_workflow(wf, inputs=inputs or None, timeout_s=timeout_s)
 
 
-def trigger_gha_enricher(max_enrich: int = 10, max_tracked: int = 3, timeout_s: float = 15.0) -> bool:
-    """Dispatch Worker 2 (Enricher + Tracked follow-ups) workflow."""
+def trigger_gha_enricher(
+    max_enrich: int | None = None,
+    max_tracked: int | None = None,
+    timeout_s: float = 15.0,
+) -> bool:
+    """Dispatch Worker 2 (Enricher + Tracked follow-ups) workflow.
+
+    When overrides are omitted, the workflow reads live settings from VPS ``/api/internal/config``.
+    """
     wf = (os.environ.get("GITHUB_ENRICHER_WORKFLOW_FILE") or "setcast-enricher.yml").strip()
-    return _dispatch_workflow(
-        wf,
-        {
-            "max_enrich": str(max(1, min(20, int(max_enrich)))),
-            "max_tracked": str(max(0, min(10, int(max_tracked)))),
-        },
-        timeout_s=timeout_s,
-    )
+    inputs: dict[str, str] = {}
+    if max_enrich is not None:
+        inputs["max_enrich"] = str(max(1, min(20, int(max_enrich))))
+    if max_tracked is not None:
+        inputs["max_tracked"] = str(max(0, min(10, int(max_tracked))))
+    return _dispatch_workflow(wf, inputs=inputs or None, timeout_s=timeout_s)

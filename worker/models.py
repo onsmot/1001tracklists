@@ -26,6 +26,41 @@ GENRE_OPTIONS: list[dict[str, str]] = [
 ]
 
 
+def _clamp_int(val: Any, default: int, lo: int, hi: int) -> int:
+    try:
+        parsed = int(val)
+    except (TypeError, ValueError):
+        parsed = default
+    return max(lo, min(hi, parsed))
+
+
+def _opt_str(raw: dict[str, Any], key: str) -> str | None:
+    val = raw.get(key)
+    return str(val) if val is not None else None
+
+
+def _opt_nonempty_str(raw: dict[str, Any], key: str) -> str | None:
+    val = raw.get(key)
+    return str(val) if val else None
+
+
+def _opt_int(raw: dict[str, Any], key: str) -> int | None:
+    val = raw.get(key)
+    return int(val) if val is not None else None
+
+
+def _opt_bool(raw: dict[str, Any], key: str) -> bool | None:
+    val = raw.get(key)
+    return bool(val) if val is not None else None
+
+
+def _put_optional(d: dict[str, Any], pairs: tuple[tuple[str, Any], ...]) -> dict[str, Any]:
+    for key, val in pairs:
+        if val is not None:
+            d[key] = val
+    return d
+
+
 @dataclass
 class TrackItem:
     position: str
@@ -58,7 +93,7 @@ class TrackItem:
             cue_seconds=cue_sec,
             cue_formatted=str(raw.get("cueFormatted") or ""),
             title=str(raw.get("title") or ""),
-            label=str(raw["label"]) if raw.get("label") else None,
+            label=_opt_nonempty_str(raw, "label"),
         )
 
 
@@ -129,7 +164,7 @@ class TracklistSummary:
             id=str(raw.get("id") or ""),
             url=str(raw.get("url") or ""),
             title=str(raw.get("title") or ""),
-            kicker=str(raw["kicker"]) if raw.get("kicker") else None,
+            kicker=_opt_nonempty_str(raw, "kicker"),
             date=str(raw.get("date") or ""),
             duration=str(raw.get("duration") or ""),
             ided_ratio=str(raw.get("idedRatio") or ""),
@@ -191,7 +226,7 @@ class TracklistDetails:
             media_sources=[
                 MediaSource.from_dict(s) for s in (raw.get("mediaSources") or []) if isinstance(s, dict)
             ],
-            partial_reason=str(raw["partialReason"]) if raw.get("partialReason") else None,
+            partial_reason=_opt_nonempty_str(raw, "partialReason"),
         )
 
 
@@ -214,12 +249,11 @@ class TelegramTracklistTarget:
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> TelegramTracklistTarget:
-        reply_id = raw.get("replyToMessageId")
         return cls(
             chat_id=str(raw.get("chatId") or ""),
             placement=str(raw.get("placement") or "messages"),
             message_ids=[int(m) for m in (raw.get("messageIds") or [])],
-            reply_to_message_id=int(reply_id) if reply_id is not None else None,
+            reply_to_message_id=_opt_int(raw, "replyToMessageId"),
         )
 
 
@@ -278,36 +312,26 @@ class PublishJob:
             "createdAt": self.created_at,
             "updatedAt": self.updated_at,
         }
-        if self.batch_id is not None:
-            d["batchId"] = self.batch_id
-        if self.next_retry_at is not None:
-            d["nextRetryAt"] = self.next_retry_at
-        if self.lease_until is not None:
-            d["leaseUntil"] = self.lease_until
-        if self.enrich_rate_limit_hits > 0:
-            d["enrichRateLimitHits"] = int(self.enrich_rate_limit_hits)
-        if self.enrich_prefer_local:
-            d["enrichPreferLocal"] = True
-        if self.error is not None:
-            d["error"] = self.error
-        if self.file_size_bytes is not None:
-            d["fileSizeBytes"] = int(self.file_size_bytes)
-        if self.bitrate_kbps is not None:
-            d["bitrateKbps"] = int(self.bitrate_kbps)
-        if self.duration_seconds is not None:
-            d["durationSeconds"] = int(self.duration_seconds)
-        if self.download_ready is not None:
-            d["downloadReady"] = bool(self.download_ready)
-        if self.telegram_message_id is not None:
-            d["telegramMessageId"] = int(self.telegram_message_id)
-        if self.telegram_message_url is not None:
-            d["telegramMessageUrl"] = self.telegram_message_url
-        if self.source_platform is not None:
-            d["sourcePlatform"] = self.source_platform
-        if self.custom_audio_url is not None:
-            d["customAudioUrl"] = self.custom_audio_url
-        if self.custom_artwork_url is not None:
-            d["customArtworkUrl"] = self.custom_artwork_url
+        _put_optional(
+            d,
+            (
+                ("batchId", self.batch_id),
+                ("nextRetryAt", self.next_retry_at),
+                ("leaseUntil", self.lease_until),
+                ("enrichRateLimitHits", int(self.enrich_rate_limit_hits) if self.enrich_rate_limit_hits > 0 else None),
+                ("enrichPreferLocal", True if self.enrich_prefer_local else None),
+                ("error", self.error),
+                ("fileSizeBytes", int(self.file_size_bytes) if self.file_size_bytes is not None else None),
+                ("bitrateKbps", int(self.bitrate_kbps) if self.bitrate_kbps is not None else None),
+                ("durationSeconds", int(self.duration_seconds) if self.duration_seconds is not None else None),
+                ("downloadReady", bool(self.download_ready) if self.download_ready is not None else None),
+                ("telegramMessageId", int(self.telegram_message_id) if self.telegram_message_id is not None else None),
+                ("telegramMessageUrl", self.telegram_message_url),
+                ("sourcePlatform", self.source_platform),
+                ("customAudioUrl", self.custom_audio_url),
+                ("customArtworkUrl", self.custom_artwork_url),
+            ),
+        )
         return d
 
     @classmethod
@@ -324,23 +348,23 @@ class PublishJob:
             send_to_telegram=bool(raw.get("sendToTelegram", True)),
             status=str(raw.get("status") or "queued"),
             progress_text=str(raw.get("progressText") or ""),
-            error=str(raw["error"]) if raw.get("error") is not None else None,
-            file_size_bytes=int(raw["fileSizeBytes"]) if raw.get("fileSizeBytes") is not None else None,
-            bitrate_kbps=int(raw["bitrateKbps"]) if raw.get("bitrateKbps") is not None else None,
-            duration_seconds=int(raw["durationSeconds"]) if raw.get("durationSeconds") is not None else None,
-            download_ready=bool(raw["downloadReady"]) if raw.get("downloadReady") is not None else None,
-            telegram_message_id=int(raw["telegramMessageId"]) if raw.get("telegramMessageId") is not None else None,
-            telegram_message_url=str(raw["telegramMessageUrl"]) if raw.get("telegramMessageUrl") is not None else None,
-            source_platform=str(raw["sourcePlatform"]) if raw.get("sourcePlatform") is not None else None,
-            custom_audio_url=str(raw["customAudioUrl"]) if raw.get("customAudioUrl") is not None else None,
-            custom_artwork_url=str(raw["customArtworkUrl"]) if raw.get("customArtworkUrl") is not None else None,
+            error=_opt_str(raw, "error"),
+            file_size_bytes=_opt_int(raw, "fileSizeBytes"),
+            bitrate_kbps=_opt_int(raw, "bitrateKbps"),
+            duration_seconds=_opt_int(raw, "durationSeconds"),
+            download_ready=_opt_bool(raw, "downloadReady"),
+            telegram_message_id=_opt_int(raw, "telegramMessageId"),
+            telegram_message_url=_opt_str(raw, "telegramMessageUrl"),
+            source_platform=_opt_str(raw, "sourcePlatform"),
+            custom_audio_url=_opt_str(raw, "customAudioUrl"),
+            custom_artwork_url=_opt_str(raw, "customArtworkUrl"),
             track_count=int(raw.get("trackCount") or 0),
             queue_order=int(raw.get("queueOrder") or 0),
-            batch_id=str(raw["batchId"]) if raw.get("batchId") is not None else None,
+            batch_id=_opt_str(raw, "batchId"),
             retry_count=int(raw.get("retryCount") or 0),
             max_retries=int(raw.get("maxRetries") if raw.get("maxRetries") is not None else 2),
-            next_retry_at=str(raw["nextRetryAt"]) if raw.get("nextRetryAt") is not None else None,
-            lease_until=str(raw["leaseUntil"]) if raw.get("leaseUntil") is not None else None,
+            next_retry_at=_opt_str(raw, "nextRetryAt"),
+            lease_until=_opt_str(raw, "leaseUntil"),
             enrich_rate_limit_hits=int(raw.get("enrichRateLimitHits") or 0),
             enrich_prefer_local=bool(raw.get("enrichPreferLocal", False)),
             created_at=str(raw.get("createdAt") or ""),
@@ -393,28 +417,31 @@ class PublishedRecord:
             "sourcePlatform": self.source_platform,
             "publishedAt": self.published_at,
         }
-        if self.date is not None:
-            d["date"] = self.date
-        if self.publish_mode is not None:
-            d["publishMode"] = self.publish_mode
-        if self.telegram_channel_id is not None:
-            d["telegramChannelId"] = self.telegram_channel_id
-        if self.telegram_message_id is not None:
-            d["telegramMessageId"] = int(self.telegram_message_id)
-        if self.telegram_photo_message_id is not None:
-            d["telegramPhotoMessageId"] = int(self.telegram_photo_message_id)
-        if self.telegram_audio_message_id is not None:
-            d["telegramAudioMessageId"] = int(self.telegram_audio_message_id)
-        if self.telegram_tracklist_target is not None:
-            d["telegramTracklistTarget"] = self.telegram_tracklist_target.to_dict()
-        if self.telegram_message_url is not None:
-            d["telegramMessageUrl"] = self.telegram_message_url
-        if self.tracks is not None:
-            d["tracks"] = [t.to_dict() for t in self.tracks]
-        if self.cue_status is not None:
-            d["cueStatus"] = self.cue_status
-        if self.updated_at is not None:
-            d["updatedAt"] = self.updated_at
+        _put_optional(
+            d,
+            (
+                ("date", self.date),
+                ("publishMode", self.publish_mode),
+                ("telegramChannelId", self.telegram_channel_id),
+                ("telegramMessageId", int(self.telegram_message_id) if self.telegram_message_id is not None else None),
+                (
+                    "telegramPhotoMessageId",
+                    int(self.telegram_photo_message_id) if self.telegram_photo_message_id is not None else None,
+                ),
+                (
+                    "telegramAudioMessageId",
+                    int(self.telegram_audio_message_id) if self.telegram_audio_message_id is not None else None,
+                ),
+                (
+                    "telegramTracklistTarget",
+                    self.telegram_tracklist_target.to_dict() if self.telegram_tracklist_target is not None else None,
+                ),
+                ("telegramMessageUrl", self.telegram_message_url),
+                ("tracks", [t.to_dict() for t in self.tracks] if self.tracks is not None else None),
+                ("cueStatus", self.cue_status),
+                ("updatedAt", self.updated_at),
+            ),
+        )
         return d
 
     @classmethod
@@ -428,7 +455,7 @@ class PublishedRecord:
             title=str(raw.get("title") or ""),
             performer=str(raw.get("performer") or ""),
             genres=str(raw.get("genres") or ""),
-            date=str(raw["date"]) if raw.get("date") is not None else None,
+            date=_opt_str(raw, "date"),
             artwork_url=str(raw.get("artworkUrl") or ""),
             format=str(raw.get("format") or "mp3"),
             bitrate_kbps=int(raw.get("bitrateKbps") or 0),
@@ -436,23 +463,23 @@ class PublishedRecord:
             duration_seconds=int(raw.get("durationSeconds") or 0),
             track_count=int(raw.get("trackCount") or 0),
             source_platform=str(raw.get("sourcePlatform") or "direct"),
-            publish_mode=str(raw["publishMode"]) if raw.get("publishMode") is not None else None,
-            telegram_channel_id=str(raw["telegramChannelId"]) if raw.get("telegramChannelId") is not None else None,
-            telegram_message_id=int(raw["telegramMessageId"]) if raw.get("telegramMessageId") is not None else None,
-            telegram_photo_message_id=int(raw["telegramPhotoMessageId"]) if raw.get("telegramPhotoMessageId") is not None else None,
-            telegram_audio_message_id=int(raw["telegramAudioMessageId"]) if raw.get("telegramAudioMessageId") is not None else None,
+            publish_mode=_opt_str(raw, "publishMode"),
+            telegram_channel_id=_opt_str(raw, "telegramChannelId"),
+            telegram_message_id=_opt_int(raw, "telegramMessageId"),
+            telegram_photo_message_id=_opt_int(raw, "telegramPhotoMessageId"),
+            telegram_audio_message_id=_opt_int(raw, "telegramAudioMessageId"),
             telegram_tracklist_target=(
                 TelegramTracklistTarget.from_dict(target_raw) if isinstance(target_raw, dict) else None
             ),
-            telegram_message_url=str(raw["telegramMessageUrl"]) if raw.get("telegramMessageUrl") is not None else None,
+            telegram_message_url=_opt_str(raw, "telegramMessageUrl"),
             tracks=(
                 [TrackItem.from_dict(t) for t in tracks_raw if isinstance(t, dict)]
                 if isinstance(tracks_raw, list)
                 else None
             ),
-            cue_status=str(raw["cueStatus"]) if raw.get("cueStatus") is not None else None,
+            cue_status=_opt_str(raw, "cueStatus"),
             published_at=str(raw.get("publishedAt") or ""),
-            updated_at=str(raw["updatedAt"]) if raw.get("updatedAt") is not None else None,
+            updated_at=_opt_str(raw, "updatedAt"),
         )
 
 
@@ -482,14 +509,21 @@ class TrackedRelease:
             "hasTimecodes": bool(self.has_timecodes),
             "updatedAt": self.updated_at,
         }
-        if self.telegram_message_id is not None:
-            d["telegramMessageId"] = int(self.telegram_message_id)
-        if self.telegram_audio_message_id is not None:
-            d["telegramAudioMessageId"] = int(self.telegram_audio_message_id)
-        if self.telegram_tracklist_target is not None:
-            d["telegramTracklistTarget"] = self.telegram_tracklist_target.to_dict()
-        if self.created_at is not None:
-            d["createdAt"] = self.created_at
+        _put_optional(
+            d,
+            (
+                ("telegramMessageId", int(self.telegram_message_id) if self.telegram_message_id is not None else None),
+                (
+                    "telegramAudioMessageId",
+                    int(self.telegram_audio_message_id) if self.telegram_audio_message_id is not None else None,
+                ),
+                (
+                    "telegramTracklistTarget",
+                    self.telegram_tracklist_target.to_dict() if self.telegram_tracklist_target is not None else None,
+                ),
+                ("createdAt", self.created_at),
+            ),
+        )
         return d
 
     @classmethod
@@ -503,22 +537,14 @@ class TrackedRelease:
             artwork_url=str(raw.get("artworkUrl") or ""),
             has_audio=bool(raw.get("hasAudio", False)),
             has_timecodes=bool(raw.get("hasTimecodes", False)),
-            telegram_message_id=int(raw["telegramMessageId"]) if raw.get("telegramMessageId") is not None else None,
-            telegram_audio_message_id=int(raw["telegramAudioMessageId"]) if raw.get("telegramAudioMessageId") is not None else None,
+            telegram_message_id=_opt_int(raw, "telegramMessageId"),
+            telegram_audio_message_id=_opt_int(raw, "telegramAudioMessageId"),
             telegram_tracklist_target=(
                 TelegramTracklistTarget.from_dict(target_raw) if isinstance(target_raw, dict) else None
             ),
-            created_at=str(raw["createdAt"]) if raw.get("createdAt") is not None else None,
+            created_at=_opt_str(raw, "createdAt"),
             updated_at=str(raw.get("updatedAt") or ""),
         )
-
-
-def _clamp_int(val: Any, default: int, lo: int, hi: int) -> int:
-    try:
-        parsed = int(val)
-    except (TypeError, ValueError):
-        parsed = default
-    return max(lo, min(hi, parsed))
 
 
 @dataclass
@@ -624,14 +650,16 @@ class AutoPollState:
         if not isinstance(raw, dict):
             return cls()
         res = raw.get("lastPollResult")
-        parsed_res = None
-        if isinstance(res, dict):
-            parsed_res = {
+        parsed_res = (
+            {
                 "scanned": int(res.get("scanned") or 0),
                 "enqueued": int(res.get("enqueued") or 0),
             }
+            if isinstance(res, dict)
+            else None
+        )
         return cls(
-            last_poll_at=str(raw["lastPollAt"]) if raw.get("lastPollAt") else None,
+            last_poll_at=_opt_nonempty_str(raw, "lastPollAt"),
             last_poll_result=parsed_res,
         )
 
