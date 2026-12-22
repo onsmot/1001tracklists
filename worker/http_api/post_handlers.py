@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 from ..auth import parse_cookies_payload
@@ -22,12 +23,8 @@ def handle_update_post(state: SetCastServerState, body: dict[str, Any]) -> tuple
     if not token or not (record.telegram_channel_id or channel_id):
         return 400, {"error": "Telegram не настроен на сервере."}
     settings = state.store.get_settings()
-    eff_settings = AppSettings(
-        audio_format=settings.audio_format,
-        publish_mode=settings.publish_mode,
-        auto_poll_enabled=settings.auto_poll_enabled,
-        auto_poll_interval_minutes=settings.auto_poll_interval_minutes,
-        auto_publish_genres=settings.auto_publish_genres,
+    eff_settings = replace(
+        settings,
         include_genres_hashtags=bool(body.get("includeGenresHashtags", settings.include_genres_hashtags)),
         include_source_link=bool(body.get("includeSourceLink", settings.include_source_link)),
         custom_footer=str(body.get("customFooter") if body.get("customFooter") is not None else settings.custom_footer),

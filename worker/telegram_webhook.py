@@ -25,6 +25,7 @@ def handle_telegram_update(
     wake_event: threading.Event,
     max_per_run: int,
     is_authorized_chat: Callable[[Any, Any], bool],
+    effective_enrich_mode: str = "local",
 ) -> None:
     """Process a verified Telegram Bot API update payload.
 
@@ -71,7 +72,7 @@ def handle_telegram_update(
             f"Ошибки: {qs['failed']}",
         )
     elif cmd == "/poll":
-        _dispatch_poll_command(token, chat_id_str, runner, wake_event, max_per_run)
+        _dispatch_poll_command(token, chat_id_str, runner, wake_event, max_per_run, effective_enrich_mode)
     elif cmd == "/publish":
         _dispatch_publish_command(token, chat_id_str, text, runner, wake_event)
 
@@ -97,17 +98,34 @@ def _dispatch_poll_command(
     runner: JobRunner,
     wake_event: threading.Event,
     max_per_run: int,
+    effective_enrich_mode: str = "local",
 ) -> None:
     wake_event.set()
 
     def _run() -> None:
         try:
-            res = runner.run_auto_poll_once(max_enqueue=max_per_run)
-            notify_telegram_chat(
-                token,
-                chat_id_str,
-                f"Проверка завершена: найдено {res['scanned']}, добавлено в очередь {res['enqueued']}.",
+            res = runner.dispatch_collector_poll(
+                effective_mode=effective_enrich_mode,
+                fallback_max_per_run=max_per_run,
             )
+            if res["mode"] == "gha":
+                notify_telegram_chat(
+                    token,
+                    chat_id_str,
+                    f"Запущен Worker 1 (GitHub Actions, лимит {res['maxEnqueue']}).",
+                )
+            elif res["mode"] == "skipped_external":
+                notify_telegram_chat(
+                    token,
+                    chat_id_str,
+                    "Режим external: VPS не обращается к 1001Tracklists, а GitHub Actions dispatch не настроен.",
+                )
+            else:
+                notify_telegram_chat(
+                    token,
+                    chat_id_str,
+                    f"Проверка завершена: найдено {res['scanned']}, добавлено в очередь {res['enqueued']}.",
+                )
             wake_event.set()
         except Exception as exc:
             notify_telegram_chat(token, chat_id_str, f"Ошибка проверки: {escape_html(str(exc))}")

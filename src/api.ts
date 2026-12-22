@@ -50,13 +50,13 @@ interface BootstrapPayload {
 const DEFAULT_SETTINGS: AppSettings = {
   audioFormat: 'mp3',
   publishMode: 'photo_then_audio',
-  splitLongSets: false,
   autoPollEnabled: true,
   autoPollIntervalMinutes: 30,
   collectorMaxEnqueue: 100,
   enrichMode: '',
   enrichIntervalMinutes: 30,
   enrichMaxPerRun: 10,
+  enrichMaxAhead: 10,
   enrichRateLimitCooldownMinutes: 15,
   trackedEnabled: true,
   trackedIntervalMinutes: 20,
@@ -66,7 +66,6 @@ const DEFAULT_SETTINGS: AppSettings = {
   includeGenresHashtags: true,
   includeSourceLink: true,
   customFooter: '',
-  executionBackend: 'vps',
 };
 
 // Keep session token strictly in memory (never in localStorage).
@@ -418,8 +417,6 @@ export async function saveSettings(
   const updated: AppSettings = {
     ...current,
     ...patch,
-    splitLongSets: false,
-    executionBackend: 'vps',
     autoPollIntervalMinutes: Math.max(
       5,
       Math.min(360, Number(patch.autoPollIntervalMinutes ?? current.autoPollIntervalMinutes) || 30),
@@ -435,6 +432,10 @@ export async function saveSettings(
     enrichMaxPerRun: Math.max(
       1,
       Math.min(20, Number(patch.enrichMaxPerRun ?? current.enrichMaxPerRun) || 10),
+    ),
+    enrichMaxAhead: Math.max(
+      1,
+      Math.min(50, Number(patch.enrichMaxAhead ?? current.enrichMaxAhead) || 10),
     ),
     enrichRateLimitCooldownMinutes: Math.max(
       5,
@@ -585,8 +586,6 @@ export async function updatePublishedTelegramPost(
     customArtworkUrl?: string;
     targetPlacement?: 'audio_caption' | 'messages';
     deleteOldComments?: boolean;
-    overrideTargetInput?: string;
-    overrideTargetKind?: 'tracklist_message' | 'audio_caption' | 'photo_caption';
   },
 ): Promise<{ record: PublishedRecord; history: PublishedRecord[]; deletedCommentCount?: number }> {
   const tracks =

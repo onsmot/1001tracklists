@@ -735,6 +735,19 @@ export function SettingsView({
                   />
                 </label>
                 <label className="flex items-center justify-between gap-2">
+                  <span>Окно впереди (шт)</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={50}
+                    value={draft.enrichMaxAhead}
+                    onChange={(e) =>
+                      setDraft({ ...draft, enrichMaxAhead: Number(e.target.value) || 10 })
+                    }
+                    className="w-20 h-8 px-2 text-xs bg-white dark:bg-[#121721] border border-slate-200 dark:border-white/10 rounded-lg text-slate-900 dark:text-slate-100 font-mono tabular-nums focus:outline-none focus:border-sky-500"
+                  />
+                </label>
+                <label className="flex items-center justify-between gap-2">
                   <span>Пауза при лимите (мин)</span>
                   <input
                     type="number"

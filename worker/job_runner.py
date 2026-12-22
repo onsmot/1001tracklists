@@ -89,16 +89,6 @@ def compute_cue_status(tracks: list[TrackItem]) -> str:
     return "partial"
 
 
-def build_direct_order_batch(
-    ordered_from_site: list[TracklistSummary],
-    is_seen_fn: Any,
-    max_enqueue: int = 8,
-) -> list[TracklistSummary]:
-    """Select up to max_enqueue unseen sets in the EXACT direct order shown on 1001Tracklists."""
-    unseen = [item for item in ordered_from_site if not is_seen_fn(item)]
-    return unseen[: max(0, max_enqueue)]
-
-
 def build_last_added_chronological_batch(
     ordered_from_site: list[TracklistSummary],
     is_seen_fn: Any,
@@ -865,14 +855,6 @@ class JobRunner:
             )
             return True
 
-    def run_queue(self, pace_seconds: float = 8.0) -> int:
-        processed = 0
-        while self.run_next_job():
-            processed += 1
-            if pace_seconds > 0 and self.store.get_next_runnable_job() is not None:
-                time.sleep(pace_seconds)
-        return processed
-
     def get_due_tracked_releases(
         self,
         limit: int = 3,
@@ -1165,14 +1147,41 @@ class JobRunner:
             "feed_items": res["feed_items"],
         }
 
-    def refresh_feed_cache(self, pre_fetched: list[TracklistSummary] | None = None) -> list[TracklistSummary]:
-        items: list[TracklistSummary] = list(pre_fetched or [])
-        if len(items) < 25:
-            try:
-                fresh = self.scraper.fetch_latest_tracklists(genre_slug="", include_ajax_enrichment=True)
-                items = merge_summary_lists(fresh, items)
-            except Exception as exc:
-                print(f"[jobRunner] refresh_feed_cache scrape warning: {exc}")
-        if items:
-            self.store.save_feed_cache(items[:60], source="vps")
-        return items[:60]
+    def dispatch_collector_poll(
+        self,
+        *,
+        effective_mode: str,
+        fallback_max_per_run: int = 8,
+    ) -> dict[str, Any]:
+        """Run or dispatch Worker 1 (Collector) respecting UI settings and ENRICH_MODE.
+
+        Returns ``{"mode": "gha" | "local" | "skipped_external", "maxEnqueue": int, ...}``.
+        """
+        from .gha_trigger import get_gha_dispatch_config, trigger_gha_collector
+
+        settings = self.store.get_settings()
+        max_enq = max(1, min(100, int(settings.collector_max_enqueue or fallback_max_per_run or 100)))
+        if effective_mode in ("external", "hybrid") and get_gha_dispatch_config() is not None:
+            ok = trigger_gha_collector(max_enqueue=max_enq)
+            if ok:
+                st = self.store.get_auto_poll_state()
+                st.last_poll_at = utc_now_iso()
+                self.store.save_auto_poll_state(st)
+                return {"mode": "gha", "maxEnqueue": max_enq, "dispatched": True}
+            if effective_mode == "external":
+                return {"mode": "skipped_external", "maxEnqueue": max_enq, "dispatched": False}
+        elif effective_mode == "external":
+            return {"mode": "skipped_external", "maxEnqueue": max_enq, "dispatched": False}
+
+        res = self.run_auto_poll_once(max_enqueue=max_enq)
+        st = self.store.get_auto_poll_state()
+        st.last_poll_at = utc_now_iso()
+        st.last_poll_result = {"scanned": int(res["scanned"]), "enqueued": int(res["enqueued"])}
+        self.store.save_auto_poll_state(st)
+        return {
+            "mode": "local",
+            "maxEnqueue": max_enq,
+            "scanned": int(res["scanned"]),
+            "enqueued": int(res["enqueued"]),
+        }
+

@@ -15,6 +15,7 @@ services:
     container_name: setcast
     restart: unless-stopped
     network_mode: host
+    shm_size: "1gb"
     depends_on:
       - bgutil
     env_file:

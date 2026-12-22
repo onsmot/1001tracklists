@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -16,6 +17,14 @@ except ImportError:  # pragma: no cover
 from .formatting import format_network_error
 
 BOT_API_SAFE_LIMIT_BYTES = 48 * 1024 * 1024
+_RETRYABLE_NET_ERRORS: tuple[type[BaseException], ...] = (
+    ConnectionError,
+    TimeoutError,
+    OSError,
+    urllib.error.URLError,
+)
+if httpx is not None:
+    _RETRYABLE_NET_ERRORS = (*_RETRYABLE_NET_ERRORS, httpx.TransportError)
 
 
 def telegram_request(
@@ -24,38 +33,39 @@ def telegram_request(
     """Call a JSON method on the Telegram Bot API and return its ``result`` field.
 
     Uses ``httpx`` when installed, falling back to stdlib ``urllib``.
-
-    Args:
-        token: Telegram bot token.
-        method: Bot API method name (e.g. ``"sendMessage"``).
-        body: JSON payload dictionary.
-        timeout_s: Request timeout in seconds.
-
-    Returns:
-        Decoded ``result`` object from Telegram's JSON response.
-
-    Raises:
-        RuntimeError: If Telegram returns ``ok: false`` or an unparseable HTTP error.
+    Retries transient network resets (such as ``[Errno 104] Connection reset by peer``)
+    up to 2 times before raising.
     """
     url = f"https://api.telegram.org/bot{token}/{method}"
-    if httpx is not None:
-        with httpx.Client(timeout=timeout_s) as client:
-            resp = client.post(url, json=body)
-            data = resp.json()
-    else:
-        raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
-        req = urllib.request.Request(
-            url, data=raw, headers={"Content-Type": "application/json"}, method="POST"
-        )
+    backoffs = (0.4, 1.0)
+    data: dict[str, Any] = {}
+    for attempt in range(len(backoffs) + 1):
         try:
-            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-        except urllib.error.HTTPError as http_err:
-            err_raw = http_err.read().decode("utf-8", errors="replace")
-            try:
-                data = json.loads(err_raw)
-            except Exception as exc:
-                raise RuntimeError(f"Telegram API ({method}): HTTP {http_err.code}") from exc
+            if httpx is not None:
+                with httpx.Client(timeout=timeout_s) as client:
+                    resp = client.post(url, json=body)
+                    data = resp.json()
+            else:
+                raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
+                req = urllib.request.Request(
+                    url, data=raw, headers={"Content-Type": "application/json"}, method="POST"
+                )
+                try:
+                    with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                        data = json.loads(resp.read().decode("utf-8"))
+                except urllib.error.HTTPError as http_err:
+                    err_raw = http_err.read().decode("utf-8", errors="replace")
+                    try:
+                        data = json.loads(err_raw)
+                    except Exception as exc:
+                        raise RuntimeError(f"Telegram API ({method}): HTTP {http_err.code}") from exc
+            break
+        except urllib.error.HTTPError:
+            raise
+        except _RETRYABLE_NET_ERRORS:
+            if attempt >= len(backoffs):
+                raise
+            time.sleep(backoffs[attempt])
 
     if not data.get("ok"):
         raise RuntimeError(f"Telegram API ({method}): {data.get('description') or 'error'}")
@@ -143,7 +153,7 @@ def notify_telegram_chat(token: str, chat_id: str, html_text: str) -> None:
         )
     except Exception as exc:
         print(
-            f"[gh-worker] notify_telegram_chat failed: "
+            f"[telegram] notify_telegram_chat failed: "
             f"{format_network_error(exc, 'https://api.telegram.org/bot<token>/sendMessage')}"
         )
 

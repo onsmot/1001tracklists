@@ -166,13 +166,13 @@ export type EnrichMode = 'hybrid' | 'external' | 'local';
 export interface AppSettings {
   audioFormat: AudioFormat;
   publishMode: PublishMode;
-  splitLongSets: boolean;
   autoPollEnabled: boolean;
   autoPollIntervalMinutes: number;
   collectorMaxEnqueue: number;
   enrichMode?: EnrichMode | '';
   enrichIntervalMinutes: number;
   enrichMaxPerRun: number;
+  enrichMaxAhead: number;
   enrichRateLimitCooldownMinutes: number;
   trackedEnabled: boolean;
   trackedIntervalMinutes: number;
@@ -182,7 +182,6 @@ export interface AppSettings {
   includeGenresHashtags: boolean;
   includeSourceLink: boolean;
   customFooter: string;
-  executionBackend?: 'vps';
   scraperProxyUrl?: string;
 }
 

@@ -467,14 +467,15 @@ class SetCastHandler(BaseApiHandler):
 
     def _handle_poll_now(self) -> None:
         self.state.wake_event.set()
+        eff_mode = self.state.effective_enrich_mode()
 
         def _run_poll_bg() -> None:
             try:
-                res = self.state.runner.run_auto_poll_once(max_enqueue=self.state.max_per_run)
-                st = self.state.store.get_auto_poll_state()
-                st.last_poll_at = utc_now_iso()
-                st.last_poll_result = {"scanned": int(res["scanned"]), "enqueued": int(res["enqueued"])}
-                self.state.store.save_auto_poll_state(st)
+                res = self.state.runner.dispatch_collector_poll(
+                    effective_mode=eff_mode,
+                    fallback_max_per_run=self.state.max_per_run,
+                )
+                print(f"[api] manual poll finished: {res}")
                 self.state.wake_event.set()
             except Exception as exc:
                 print(f"[api] manual poll error: {exc}")
@@ -485,6 +486,7 @@ class SetCastHandler(BaseApiHandler):
             {
                 "ok": True,
                 "started": True,
+                "mode": eff_mode,
                 "lastPollAt": utc_now_iso(),
                 "lastPollResult": {"scanned": 0, "enqueued": 0},
             },
@@ -552,5 +554,6 @@ class SetCastHandler(BaseApiHandler):
             wake_event=self.state.wake_event,
             max_per_run=self.state.max_per_run,
             is_authorized_chat=self.state.is_authorized_tg_chat,
+            effective_enrich_mode=self.state.effective_enrich_mode(),
         )
         self.send_json(200, {"ok": True})

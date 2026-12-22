@@ -1,62 +1,47 @@
 flowchart TD
-    subgraph CTRL["Запуск и управление"]
-        direction TB
-        FE["Фронтенд<br/>(React SPA: AI Studio / GitHub Pages / Cloudflare Pages)"]
-        GHA["GitHub Actions<br/>(worker/gh_worker.py · cron & workflow_dispatch)"]
+    subgraph UI["Интерфейс и управление"]
+        FE["React SPA (src/)<br/>настройки · очередь · история"]
+        TG_IN["Telegram Bot Webhook<br/>(/poll · /publish · forward-связка)"]
     end
 
-    subgraph SYNC["Хранилище и синхронизация"]
-        direction TB
-        D1[("Cloudflare D1<br/>(источник истины)")]
-        CFW["Cloudflare Worker<br/>(API · cron · webhook · feed_cache)"]
-        CDB["CloudDbBridge<br/>(sync в начале → live-мутации → flush в конце)"]
-        LS[("LocalStore / SQLite<br/>(временный буфер прогона)")]
-
-        D1 <--> CFW
-        CFW <--> CDB
-        CDB <--> LS
+    subgraph VPS["VPS (Docker Compose · worker/main.py)"]
+        API["HTTP API (worker/http_api/)<br/>/api/* · /api/internal/* · SPA dist"]
+        DB[("SQLite WAL (worker/store/)<br/>единый источник истины")]
+        SCHED["Планировщик<br/>(ENRICH_MODE: hybrid / external / local)"]
+        PUB["Worker 3 — Publisher<br/>(строгий queue_order ASC)"]
+        MEDIA["worker/media/ + worker/search/<br/>yt-dlp · bgutil · ffmpeg"]
+        TG_OUT["worker/telegram/ + mtproto_client.py<br/>Bot API <= 48 МБ · Telethon <= 2 ГБ"]
     end
 
-    subgraph EXEC["Исполнение задачи (Python)"]
-        direction TB
-        JR["JobRunner<br/>(очередь · батчинг · доотслеживание)"]
-        SCR["scraper.py<br/>(curl_cffi + httpx + bs4)"]
-        AUD["audio_pipeline.py<br/>(yt-dlp + bgutil + ffmpeg)"]
-        TGC["telegram_client.py<br/>(<= 48 МБ · Bot API)"]
-        MT["mtproto_client.py<br/>(> 48 МБ до 2 ГБ · Telethon)"]
-
-        JR -->|"1. парсинг"| SCR
-        JR -->|"2. звук"| AUD
-        JR -->|"3. отправка <= 48 МБ"| TGC
-        JR -->|"3. отправка > 48 МБ"| MT
+    subgraph GHA["GitHub Actions (stateless)"]
+        W1["Worker 1 — Collector<br/>setcast-collector.yml (Last Added)"]
+        W2["Worker 2 — Enricher & Tracked<br/>setcast-enricher.yml"]
     end
 
     subgraph EXT["Внешние сервисы"]
-        direction LR
-        TL["1001tracklists"]
-        MEDIA["SC / HT / YT / Apple / Mixcloud"]
-        TOOLS["bgutil (PO Token) / ffmpeg"]
+        TL["1001Tracklists"]
+        PROXY["Tailscale HTTP-прокси<br/>(опционально, только на VPS)"]
+        SRC["SoundCloud / HearThis / Apple / YouTube / Mixcloud"]
         TG["Telegram"]
     end
 
-    FE <-->|"REST + D1 feed_cache"| CFW
-    CFW -.->|"запуск workflow<br/>(/actions/dispatch, cron)"| GHA
-    GHA ==> JR
-    JR <--> LS
+    FE <-->|"HTTPS Bearer session"| API
+    TG_IN -->|"POST /webhook/telegram"| API
+    API <--> DB
+    SCHED <--> DB
+    SCHED -.->|"workflow_dispatch"| W1
+    SCHED -.->|"workflow_dispatch"| W2
 
-    SCR <--> TL
-    AUD <--> MEDIA
-    AUD <--> TOOLS
-    TGC <--> TG
-    MT <--> TG
-    TG -->|"webhook<br/>(связка постов и комментариев, /poll)"| CFW
+    W1 -->|"GET /api/internal/config<br/>POST /api/internal/feed/ingest"| API
+    W2 -->|"GET /api/internal/enrich/next<br/>POST /api/internal/enrich/result<br/>/api/internal/tracked/*"| API
+    W1 <--> TL
+    W2 <--> TL
 
-    classDef ctrl fill:#fce4ec,stroke:#c2185b,color:#1a1a1a
-    classDef sync fill:#e8f5e9,stroke:#2e7d32,color:#1a1a1a
-    classDef exec fill:#fff9c4,stroke:#f9a825,color:#1a1a1a
-    classDef ext fill:#e3f2fd,stroke:#1565c0,color:#1a1a1a
+    SCHED -.->|"hybrid/local fallback"| PROXY
+    PROXY <--> TL
 
-    class FE,GHA ctrl
-    class D1,CFW,CDB,LS sync
-    class JR,SCR,AUD,TGC,MT exec
-    class TL,MEDIA,TOOLS,TG ext
+    PUB <--> DB
+    PUB --> MEDIA
+    MEDIA <--> SRC
+    PUB --> TG_OUT
+    TG_OUT <--> TG

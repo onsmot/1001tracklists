@@ -383,6 +383,36 @@ class ScraperClient:
 
         anti_bot_reason = describe_anti_bot_reason(status, html)
         if anti_bot_reason:
+            is_turnstile = status == 206 or "turnstile" in anti_bot_reason.lower()
+            if is_turnstile and not is_overuse:
+                from .browser_fetcher import fetch_html_with_browser, is_browser_fallback_available
+
+                if is_browser_fallback_available():
+                    print(
+                        f"[scraper] Turnstile ({anti_bot_reason}) on {safe_url}; "
+                        f"trying Camoufox browser fallback..."
+                    )
+                    try:
+                        b_status, b_final_url, b_html = fetch_html_with_browser(
+                            safe_url, proxy_url=self._proxy_url
+                        )
+                        b_reason = describe_anti_bot_reason(b_status, b_html)
+                        if not b_reason and 200 <= b_status < 300:
+                            status, final_url, html = b_status, b_final_url, b_html
+                            anti_bot_reason = ""
+                            print(
+                                f"[scraper] Camoufox resolved {safe_url} "
+                                f"(len={len(html)}, tlpItem={html.count('tlpItem')})"
+                            )
+                        else:
+                            print(
+                                f"[scraper] Camoufox still blocked on {safe_url}: "
+                                f"{b_reason or f'HTTP {b_status}'}"
+                            )
+                    except Exception as b_exc:
+                        print(f"[scraper] Camoufox fallback error on {safe_url}: {b_exc}")
+
+        if anti_bot_reason:
             self._record_subpage_rate_limit()
             if cached:
                 return cached[1]

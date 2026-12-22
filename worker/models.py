@@ -525,7 +525,6 @@ def _clamp_int(val: Any, default: int, lo: int, hi: int) -> int:
 class AppSettings:
     audio_format: str = "mp3"
     publish_mode: str = "photo_then_audio"
-    split_long_sets: bool = False
     auto_poll_enabled: bool = True
     auto_poll_interval_minutes: int = 30
     collector_max_enqueue: int = 100
@@ -542,7 +541,6 @@ class AppSettings:
     include_genres_hashtags: bool = True
     include_source_link: bool = True
     custom_footer: str = ""
-    execution_backend: str = "vps"
     scraper_proxy_url: str = ""
 
     def effective_enrich_mode(self, env_default: str = "local") -> str:
@@ -556,7 +554,6 @@ class AppSettings:
         d: dict[str, Any] = {
             "audioFormat": self.audio_format,
             "publishMode": self.publish_mode,
-            "splitLongSets": False,
             "autoPollEnabled": bool(self.auto_poll_enabled),
             "autoPollIntervalMinutes": int(self.auto_poll_interval_minutes),
             "collectorMaxEnqueue": int(self.collector_max_enqueue),
@@ -573,7 +570,6 @@ class AppSettings:
             "includeGenresHashtags": bool(self.include_genres_hashtags),
             "includeSourceLink": bool(self.include_source_link),
             "customFooter": self.custom_footer,
-            "executionBackend": "vps",
         }
         if self.scraper_proxy_url:
             d["scraperProxyUrl"] = self.scraper_proxy_url
@@ -590,7 +586,6 @@ class AppSettings:
         return cls(
             audio_format="m4a" if raw.get("audioFormat") == "m4a" else "mp3",
             publish_mode=str(raw.get("publishMode") or "photo_then_audio"),
-            split_long_sets=False,
             auto_poll_enabled=True if auto_poll is None else bool(auto_poll),
             auto_poll_interval_minutes=_clamp_int(raw.get("autoPollIntervalMinutes", 30), 30, 5, 360),
             collector_max_enqueue=_clamp_int(raw.get("collectorMaxEnqueue", 100), 100, 1, 100),
@@ -609,7 +604,6 @@ class AppSettings:
             include_genres_hashtags=bool(raw.get("includeGenresHashtags", True)),
             include_source_link=bool(raw.get("includeSourceLink", True)),
             custom_footer=str(raw.get("customFooter") or ""),
-            execution_backend="vps",
             scraper_proxy_url=str(raw.get("scraperProxyUrl") or "").strip(),
         )
 

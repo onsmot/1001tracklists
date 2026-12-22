@@ -81,13 +81,13 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof Radio }> = [
 const DEFAULT_SETTINGS: AppSettings = {
   audioFormat: 'mp3',
   publishMode: 'photo_then_audio',
-  splitLongSets: false,
   autoPollEnabled: true,
   autoPollIntervalMinutes: 30,
   collectorMaxEnqueue: 100,
   enrichMode: '',
   enrichIntervalMinutes: 30,
   enrichMaxPerRun: 10,
+  enrichMaxAhead: 10,
   enrichRateLimitCooldownMinutes: 15,
   trackedEnabled: true,
   trackedIntervalMinutes: 20,
@@ -97,7 +97,6 @@ const DEFAULT_SETTINGS: AppSettings = {
   includeGenresHashtags: true,
   includeSourceLink: true,
   customFooter: '',
-  executionBackend: 'vps',
 };
 
 const PLATFORM_SHORT_LABEL: Record<string, string> = {

@@ -44,7 +44,12 @@ RUN mkdir -p /app/bin/ytdlp-plugins/bgutil \
 
 COPY worker/requirements.txt /app/worker/requirements.txt
 RUN pip install --upgrade pip \
-    && pip install -r /app/worker/requirements.txt
+    && pip install -r /app/worker/requirements.txt \
+    && apt-get update && apt-get install -y --no-install-recommends xvfb \
+    && pip install --no-cache-dir camoufox \
+    && python3 -m playwright install-deps firefox \
+    && python3 -m camoufox fetch \
+    && rm -rf /var/lib/apt/lists/*
 
 COPY worker/ /app/worker/
 COPY --from=frontend /app/dist /app/dist

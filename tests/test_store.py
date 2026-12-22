@@ -41,7 +41,6 @@ class StoreRepositoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             store = LocalStore(data_dir=tmpdir)
             try:
-                self.assertEqual(store.get_settings().execution_backend, "vps")
                 store.save_settings(AppSettings(audio_format="m4a", auto_poll_interval_minutes=15))
                 self.assertEqual(store.get_settings().audio_format, "m4a")
 

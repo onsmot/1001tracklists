@@ -162,16 +162,6 @@ export function EditPublishedPostModal({
   const [targetPlacement, setTargetPlacement] = useState<'audio_caption' | 'messages'>(defaultPlacement);
   const [deleteOldComments, setDeleteOldComments] = useState(true);
 
-  const needsLegacyTarget =
-    !record.telegramTracklistTarget &&
-    record.publishMode !== 'audio_with_tracklist' &&
-    record.publishMode !== 'audio_only';
-  const [showTargetOverride, setShowTargetOverride] = useState(needsLegacyTarget);
-  const [overrideTargetInput, setOverrideTargetInput] = useState('');
-  const [overrideTargetKind, setOverrideTargetKind] = useState<
-    'tracklist_message' | 'audio_caption' | 'photo_caption'
-  >('tracklist_message');
-
   const [fetchNote, setFetchNote] = useState<string | null>(null);
   const [showHtmlImport, setShowHtmlImport] = useState(seedTracks.length === 0);
   const [htmlInput, setHtmlInput] = useState('');
@@ -266,8 +256,6 @@ export function EditPublishedPostModal({
         customArtworkUrl: trimmedCover && trimmedCover !== record.artworkUrl ? trimmedCover : undefined,
         targetPlacement,
         deleteOldComments,
-        overrideTargetInput: overrideTargetInput.trim() || undefined,
-        overrideTargetKind: overrideTargetInput.trim() ? overrideTargetKind : undefined,
       });
       onUpdated(res.history, res.record);
       onClose();
@@ -596,50 +584,6 @@ export function EditPublishedPostModal({
               </div>
             </div>
           </div>
-
-          {/* Legacy target override */}
-          {(showTargetOverride || needsLegacyTarget) ? (
-            <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/25 space-y-2">
-              <div className="text-xs font-medium text-amber-900 dark:text-amber-200">
-                {needsLegacyTarget
-                  ? 'Для старого поста (до этого обновления) укажите ссылку на сообщение с треклистом'
-                  : 'Указать сообщение в Telegram вручную'}
-              </div>
-              <p className="text-[11px] text-amber-800 dark:text-amber-200/80 leading-relaxed">
-                В Telegram нажмите правой кнопкой по комментарию с треклистом (или по аудио/посту) → «Копировать ссылку на сообщение» и вставьте её сюда. Сервис запомнит ID для будущих правок.
-              </p>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                <input
-                  type="text"
-                  value={overrideTargetInput}
-                  onChange={(e) => setOverrideTargetInput(e.target.value)}
-                  placeholder="https://t.me/channel/12?comment=34 или ID"
-                  className="sm:col-span-2 h-8 px-2.5 text-xs bg-white dark:bg-[#0B0E14] border border-amber-300 dark:border-white/15 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-sky-500"
-                />
-                <select
-                  value={overrideTargetKind}
-                  onChange={(e) =>
-                    setOverrideTargetKind(
-                      e.target.value as 'tracklist_message' | 'audio_caption' | 'photo_caption',
-                    )
-                  }
-                  className="h-8 px-2 text-xs bg-white dark:bg-[#0B0E14] border border-amber-300 dark:border-white/15 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-sky-500"
-                >
-                  <option value="tracklist_message">Комментарий с треклистом</option>
-                  <option value="audio_caption">Подпись к аудио</option>
-                  <option value="photo_caption">Подпись к обложке</option>
-                </select>
-              </div>
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setShowTargetOverride(true)}
-              className="text-[11px] text-slate-500 dark:text-slate-400 hover:text-sky-600 dark:hover:text-sky-400 transition-colors"
-            >
-              Указать ссылку на сообщение в Telegram вручную
-            </button>
-          )}
 
           {error && (
             <div className="p-3 rounded-lg bg-red-50 dark:bg-red-500/10 border border-red-200 dark:border-red-500/30 text-xs text-red-700 dark:text-red-300">

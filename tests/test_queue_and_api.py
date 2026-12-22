@@ -18,24 +18,45 @@ from unittest.mock import patch
 
 from worker.auth import verify_telegram_init_data
 from worker.http_api import BaseApiHandler, SetCastHandler, SetCastServerState, create_http_server
-from worker.job_runner import JobRunner, build_direct_order_batch
-from worker.models import MediaSource, TrackItem, TracklistDetails, TracklistSummary
+from worker.job_runner import JobRunner
+from worker.models import AppSettings, MediaSource, TrackItem, TracklistDetails, TracklistSummary
 from worker.parsing import RateLimitError
 from worker.scraper import ScraperClient
 from worker.store import LocalStore
 
 
 class QueueAndCacheTests(unittest.TestCase):
-    """Verify direct-order batching, failure isolation, rate-limit pause, and scrape-once cache."""
+    """Verify failure isolation, rate-limit pause, poll dispatch, and scrape-once cache."""
 
-    def test_direct_order_batching(self) -> None:
-        items = [
-            TracklistSummary(id="first", url="u1", title="First"),
-            TracklistSummary(id="seen1", url="u2", title="Seen"),
-            TracklistSummary(id="second", url="u3", title="Second"),
-        ]
-        batch = build_direct_order_batch(items, lambda it: it.id == "seen1", max_enqueue=2)
-        self.assertEqual([it.id for it in batch], ["first", "second"])
+    def test_dispatch_collector_poll_respects_mode_and_settings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = LocalStore(data_dir=tmpdir)
+            try:
+                store.save_settings(AppSettings(collector_max_enqueue=42))
+                scraper = ScraperClient()
+                runner = JobRunner(store=store, scraper=scraper)
+
+                with patch("worker.gha_trigger.get_gha_dispatch_config", return_value=None), patch.object(
+                    runner, "run_auto_poll_once", return_value={"scanned": 10, "enqueued": 2}
+                ) as m_local:
+                    res_ext = runner.dispatch_collector_poll(effective_mode="external", fallback_max_per_run=8)
+                    self.assertEqual(res_ext["mode"], "skipped_external")
+                    self.assertEqual(res_ext["maxEnqueue"], 42)
+                    self.assertEqual(m_local.call_count, 0)
+
+                    res_loc = runner.dispatch_collector_poll(effective_mode="local", fallback_max_per_run=8)
+                    self.assertEqual(res_loc["mode"], "local")
+                    m_local.assert_called_once_with(max_enqueue=42)
+
+                with patch(
+                    "worker.gha_trigger.get_gha_dispatch_config",
+                    return_value={"token": "t", "repo": "o/r", "workflow_file": "w.yml", "branch": "main"},
+                ), patch("worker.gha_trigger.trigger_gha_collector", return_value=True) as m_gha:
+                    res_gha = runner.dispatch_collector_poll(effective_mode="hybrid", fallback_max_per_run=8)
+                    self.assertEqual(res_gha["mode"], "gha")
+                    m_gha.assert_called_once_with(max_enqueue=42)
+            finally:
+                store.close()
 
     def test_rate_limit_pause_and_scrape_once_cache(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -182,7 +203,7 @@ class QueueAndCacheTests(unittest.TestCase):
                 with patch.object(
                     scraper, "fetch_tracklist_details", side_effect=RateLimitError("anti-bot")
                 ):
-                    self.assertEqual(runner.run_queue(pace_seconds=0), 0)
+                    self.assertFalse(runner.run_next_job())
                     saved1 = store.get_job(j1.id)
                     saved2 = store.get_job(j2.id)
                     self.assertEqual(saved1.status, "queued")
