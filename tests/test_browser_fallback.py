@@ -193,3 +193,94 @@ class BrowserFallbackTests(unittest.TestCase):
             with self.assertRaises(RateLimitError):
                 sc.fetch_tracklist_details(url)
             self.assertGreater(sc.rate_limit_remaining_seconds(), 0.0)
+
+    def test_classify_and_diagnose_managed_challenge_vs_turnstile(self) -> None:
+        from worker.browser_fetcher import diagnose_challenge_html
+        from worker.parsing import classify_challenge_type, describe_anti_bot_reason
+
+        mc_html = "<html><head><title>Just a moment...</title></head><script>window.__cf_chl_opt={};</script></html>"
+        self.assertEqual(classify_challenge_type(403, mc_html), "managed_challenge")
+        self.assertIn("Managed Challenge", describe_anti_bot_reason(403, mc_html) or "")
+        self.assertFalse(_has_resolved_tracklist(mc_html + " " * 20000))
+
+        diag = diagnose_challenge_html(
+            206,
+            '<html><title>Verify</title><iframe src="https://challenges.cloudflare.com/turnstile/v0/api.js"></iframe></html>',
+            cookies=[{"name": "cf_clearance", "value": "tok123"}],
+        )
+        self.assertEqual(diag["challenge_type"], "turnstile_widget")
+        self.assertEqual(diag["title"], "Verify")
+        self.assertTrue(diag["has_cf_clearance"])
+        self.assertTrue(diag["has_turnstile_iframe"])
+
+    def test_try_click_turnstile_uses_left_checkbox_offset(self) -> None:
+        from worker.browser_fetcher import _try_click_turnstile
+
+        page = MagicMock()
+        page.frame_locator.side_effect = RuntimeError("cross-origin")
+        widget = MagicMock()
+        widget.bounding_box.return_value = {"x": 100.0, "y": 200.0, "width": 300.0, "height": 65.0}
+        page.locator.return_value.first = widget
+
+        clicked = _try_click_turnstile(page, wait_ms=500)
+        self.assertTrue(clicked)
+        page.mouse.click.assert_called_once_with(132.0, 232.5)
+
+    def test_scraper_triggers_browser_on_managed_challenge_and_reuses_cookies(self) -> None:
+        from worker.browser_fetcher import _save_browser_session_cookies
+
+        url = "https://www.1001tracklists.com/tracklist/svjxzb9/test-set.html"
+        mc_html = "<html><title>Just a moment...</title><script>__cf_chl_opt={}</script></html>"
+        resolved_html = "<html><h1>DJ - Set</h1><div class='tlpItem'>Track 1</div></html>"
+        fake_details = TracklistDetails(
+            id="svjxzb9", url=url, title="DJ - Set", performer="DJ", set_title="Set"
+        )
+        proxy = "http://100.102.210.104:8080"
+        sc = ScraperClient(proxy_url=proxy)
+        _save_browser_session_cookies(
+            cookies={"cf_clearance": "clear123", "guid": "g1"},
+            user_agent="Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0",
+            proxy_url=proxy,
+        )
+        with patch.object(sc, "throttled_fetch", return_value=(403, url, mc_html)), patch(
+            "worker.browser_fetcher.is_browser_fallback_available", return_value=True
+        ), patch(
+            "worker.browser_fetcher.fetch_html_with_browser",
+            return_value=(200, url, resolved_html),
+        ) as m_browser, patch(
+            "worker.scraper.parse_tracklist_details_html", return_value=fake_details
+        ):
+            sc.fetch_tracklist_details(url)
+            m_browser.assert_called_once_with(url, proxy_url=proxy)
+            self.assertEqual(sc._cookies.get("cf_clearance"), "clear123")
+            imp, ua = sc._effective_request_profile()
+            self.assertEqual(imp, "firefox")
+            self.assertIn("Firefox/128.0", ua)
+
+        # Next challenge on an uncached URL clears stale cf_clearance and restores chrome profile
+        sc._details_cache.clear()
+        with patch.object(sc, "throttled_fetch", return_value=(206, url, mc_html)), patch(
+            "worker.browser_fetcher.is_browser_fallback_available", return_value=False
+        ):
+            with self.assertRaises(RateLimitError):
+                sc.fetch_tracklist_details(url, force_refresh=True)
+            self.assertNotIn("cf_clearance", sc._cookies)
+            self.assertEqual(sc._effective_request_profile()[0], "chrome")
+        from worker import browser_fetcher
+
+        with browser_fetcher._SESSION_LOCK:
+            browser_fetcher._LAST_SESSION.update(
+                {"cookies": {}, "user_agent": "", "proxy_url": "", "updated_at": 0.0}
+            )
+
+    def test_scraper_does_not_leak_direct_ip_on_proxy_failure(self) -> None:
+        sc = ScraperClient(proxy_url="http://100.102.210.104:8080")
+        fake_cffi = MagicMock()
+        fake_cffi.request.side_effect = RuntimeError("proxy unreachable")
+        with patch("worker.scraper.cffi_requests", fake_cffi), patch.dict(
+            os.environ, {"ALLOW_DIRECT_PROXY_FALLBACK": "0"}, clear=False
+        ):
+            with self.assertRaises(RuntimeError):
+                sc._http_request("GET", "https://www.1001tracklists.com/", {})
+            self.assertEqual(fake_cffi.request.call_count, 1)
+

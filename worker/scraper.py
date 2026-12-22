@@ -7,6 +7,7 @@ re-exported here so existing imports continue to work unchanged.
 from __future__ import annotations
 
 import json
+import os
 import random
 import re
 import threading
@@ -42,6 +43,7 @@ from .parsing import (  # noqa: F401 - re-exported for compatibility
     _merge_one_summary,
     _normalize_mixcloud_url,
     assert_safe_tracklist_url,
+    classify_challenge_type,
     describe_anti_bot_reason,
     format_cue_seconds,
     is_anti_bot_response,
@@ -70,11 +72,71 @@ class ScraperClient:
         self._lock = threading.Lock()
         self._last_fetch_at = 0.0
         self._guid_cookie = ""
+        self._cookies: dict[str, str] = {}
+        self._browser_user_agent = ""
         self._subpage_rate_limited_until = 0.0
         self._subpage_rate_limit_hits = 0
         self._listings_cache: dict[str, tuple[float, list[TracklistSummary]]] = {}
         self._details_cache: dict[str, tuple[float, TracklistDetails]] = {}
         self._rss_cache: tuple[float, list[TracklistSummary]] | None = None
+
+    def _capture_cookies(self, resp_cookies: Any = None, set_cookie_headers: list[str] | None = None) -> None:
+        if resp_cookies is not None:
+            try:
+                items = resp_cookies.items() if hasattr(resp_cookies, "items") else []
+                for k, v in items:
+                    name = str(k or "").strip()
+                    val = str(v or "")
+                    if name and val:
+                        self._cookies[name] = val
+                        if name == "guid":
+                            self._guid_cookie = f"guid={val}"
+            except Exception:
+                pass
+        for raw_sc in set_cookie_headers or []:
+            first_part = raw_sc.split(";", 1)[0].strip()
+            if "=" not in first_part:
+                continue
+            name, val = first_part.split("=", 1)
+            name = name.strip()
+            val = val.strip()
+            if name and val:
+                self._cookies[name] = val
+                if name == "guid":
+                    self._guid_cookie = f"guid={val}"
+
+    def _build_cookie_header(self) -> str:
+        if self._cookies:
+            return "; ".join(f"{k}={v}" for k, v in self._cookies.items())
+        return self._guid_cookie
+
+    def _effective_request_profile(self) -> tuple[str, str]:
+        """Return ``(impersonate, user_agent)`` keeping UA aligned with ``cf_clearance``."""
+        if self._cookies.get("cf_clearance") and self._browser_user_agent:
+            impersonate = "firefox" if "firefox" in self._browser_user_agent.lower() else "chrome"
+            return impersonate, self._browser_user_agent
+        return "chrome", USER_AGENT
+
+    def _clear_cf_clearance(self) -> None:
+        self._cookies.pop("cf_clearance", None)
+        self._browser_user_agent = ""
+
+    def _apply_browser_session(self, proxy_url: str) -> None:
+        from .browser_fetcher import get_last_browser_session_cookies
+
+        session = get_last_browser_session_cookies(proxy_url=proxy_url)
+        cookies = session.get("cookies")
+        if isinstance(cookies, dict) and cookies:
+            for k, v in cookies.items():
+                name = str(k or "").strip()
+                val = str(v or "")
+                if name and val:
+                    self._cookies[name] = val
+                    if name == "guid":
+                        self._guid_cookie = f"guid={val}"
+            ua = str(session.get("user_agent") or "").strip()
+            if ua:
+                self._browser_user_agent = ua
 
     @property
     def proxy_url(self) -> str:
@@ -103,12 +165,13 @@ class ScraperClient:
         data: dict[str, str] | None = None,
     ) -> tuple[int, str, str]:
         proxies = {"http": self._proxy_url, "https": self._proxy_url} if self._proxy_url else None
+        impersonate_target, _ = self._effective_request_profile()
 
         def _do_cffi(use_proxy: bool) -> tuple[int, str, str]:
             assert cffi_requests is not None
             kwargs: dict[str, Any] = {
                 "headers": headers,
-                "impersonate": "chrome",
+                "impersonate": impersonate_target,
                 "timeout": 25.0,
                 "allow_redirects": True,
             }
@@ -116,11 +179,19 @@ class ScraperClient:
                 kwargs["data"] = data
             if use_proxy and proxies:
                 kwargs["proxies"] = proxies
-            resp = cffi_requests.request(method, target_url, **kwargs)
-            set_cookie = resp.headers.get("set-cookie") or ""
-            m_guid = re.search(r"guid=[^;]+", set_cookie)
-            if m_guid:
-                self._guid_cookie = m_guid.group(0)
+            try:
+                resp = cffi_requests.request(method, target_url, **kwargs)
+            except Exception as imp_exc:
+                msg = str(imp_exc).lower()
+                if impersonate_target == "firefox" and ("impersonat" in msg or "browser" in msg or "not supported" in msg):
+                    self._clear_cf_clearance()
+                    kwargs["impersonate"] = "chrome"
+                    kwargs["headers"] = {**headers, "User-Agent": USER_AGENT}
+                    resp = cffi_requests.request(method, target_url, **kwargs)
+                else:
+                    raise
+            sc = resp.headers.get("set-cookie") or ""
+            self._capture_cookies(getattr(resp, "cookies", None), [sc] if sc else None)
             return resp.status_code, str(resp.url or target_url), resp.text
 
         def _do_httpx(use_proxy: bool) -> tuple[int, str, str]:
@@ -128,10 +199,12 @@ class ScraperClient:
             proxy_arg = self._proxy_url if (use_proxy and self._proxy_url) else None
             with httpx.Client(proxy=proxy_arg, timeout=25.0, follow_redirects=True) as client:
                 resp = client.request(method, target_url, headers=headers, data=data)
-                set_cookie = resp.headers.get("set-cookie") or ""
-                m_guid = re.search(r"guid=[^;]+", set_cookie)
-                if m_guid:
-                    self._guid_cookie = m_guid.group(0)
+                sc_list = (
+                    resp.headers.get_list("set-cookie")
+                    if hasattr(resp.headers, "get_list")
+                    else ([resp.headers.get("set-cookie")] if resp.headers.get("set-cookie") else [])
+                )
+                self._capture_cookies(getattr(resp, "cookies", None), [x for x in sc_list if x])
                 return resp.status_code, str(resp.url or target_url), resp.text
 
         def _do_urllib() -> tuple[int, str, str]:
@@ -139,10 +212,8 @@ class ScraperClient:
             req = urllib.request.Request(target_url, data=encoded, headers=headers, method=method)
             try:
                 with urllib.request.urlopen(req, timeout=25.0) as resp:
-                    sc = resp.headers.get("Set-Cookie") or ""
-                    m_guid = re.search(r"guid=[^;]+", sc)
-                    if m_guid:
-                        self._guid_cookie = m_guid.group(0)
+                    sc_list = resp.headers.get_all("Set-Cookie") or []
+                    self._capture_cookies(None, sc_list)
                     return resp.status, str(resp.geturl() or target_url), resp.read().decode("utf-8", errors="replace")
             except urllib.error.HTTPError as http_err:
                 return http_err.code, target_url, http_err.read().decode("utf-8", errors="replace")
@@ -154,25 +225,38 @@ class ScraperClient:
         try:
             return runner(bool(self._proxy_url))
         except Exception as exc:
-            if self._proxy_url:
+            allow_direct = (os.environ.get("ALLOW_DIRECT_PROXY_FALLBACK") or "0").strip().lower() in (
+                "1",
+                "true",
+                "yes",
+                "on",
+            )
+            if self._proxy_url and allow_direct:
                 print(
                     f"[scraper] Proxy {mask_proxy_url(self._proxy_url)} failed for {target_url} ({exc}), retrying direct..."
                 )
                 return runner(False)
+            if self._proxy_url:
+                print(
+                    f"[scraper] Proxy {mask_proxy_url(self._proxy_url)} failed for {target_url} ({exc}); "
+                    f"direct VPS IP fallback disabled (set ALLOW_DIRECT_PROXY_FALLBACK=1 to override)."
+                )
             raise
 
     def throttled_fetch(self, target_url: str) -> tuple[int, str, str]:
         with self._lock:
             self._pace()
+            _, effective_ua = self._effective_request_profile()
             headers = {
-                "User-Agent": USER_AGENT,
+                "User-Agent": effective_ua,
                 "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
                 "Accept-Language": "en-US,en;q=0.9",
                 "Referer": "https://www.1001tracklists.com/",
                 "Upgrade-Insecure-Requests": "1",
             }
-            if self._guid_cookie:
-                headers["Cookie"] = self._guid_cookie
+            cookie_header = self._build_cookie_header()
+            if cookie_header:
+                headers["Cookie"] = cookie_header
             return self._http_request("GET", target_url, headers)
 
     def throttled_post_form(
@@ -180,8 +264,9 @@ class ScraperClient:
     ) -> tuple[int, str]:
         with self._lock:
             self._pace()
+            _, effective_ua = self._effective_request_profile()
             headers = {
-                "User-Agent": USER_AGENT,
+                "User-Agent": effective_ua,
                 "Accept": "application/json, text/javascript, */*; q=0.01",
                 "Accept-Language": "en-US,en;q=0.9",
                 "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
@@ -189,8 +274,9 @@ class ScraperClient:
                 "Origin": "https://www.1001tracklists.com",
                 "Referer": referer_url,
             }
-            if self._guid_cookie:
-                headers["Cookie"] = self._guid_cookie
+            cookie_header = self._build_cookie_header()
+            if cookie_header:
+                headers["Cookie"] = cookie_header
             status, _final, text = self._http_request("POST", target_url, headers, data=form_params)
             return status, text
 
@@ -381,15 +467,24 @@ class ScraperClient:
             time.sleep(10.0)
             status, final_url, html = self.throttled_fetch(safe_url)
 
+        challenge_type = classify_challenge_type(status, html)
         anti_bot_reason = describe_anti_bot_reason(status, html)
         if anti_bot_reason:
-            is_turnstile = status == 206 or "turnstile" in anti_bot_reason.lower()
-            if is_turnstile and not is_overuse:
+            # A challenged response means any previously cached cf_clearance is invalid.
+            if self._cookies.get("cf_clearance"):
+                self._clear_cf_clearance()
+            is_browser_challenge = challenge_type in (
+                "turnstile_widget",
+                "managed_challenge",
+                "js_forward",
+                "partial_206",
+            )
+            if is_browser_challenge and not is_overuse:
                 from .browser_fetcher import fetch_html_with_browser, is_browser_fallback_available
 
                 if is_browser_fallback_available():
                     print(
-                        f"[scraper] Turnstile ({anti_bot_reason}) on {safe_url}; "
+                        f"[scraper] Challenge ({anti_bot_reason}) on {safe_url}; "
                         f"trying Camoufox browser fallback..."
                     )
                     try:
@@ -400,9 +495,11 @@ class ScraperClient:
                         if not b_reason and 200 <= b_status < 300:
                             status, final_url, html = b_status, b_final_url, b_html
                             anti_bot_reason = ""
+                            self._apply_browser_session(self._proxy_url)
                             print(
                                 f"[scraper] Camoufox resolved {safe_url} "
-                                f"(len={len(html)}, tlpItem={html.count('tlpItem')})"
+                                f"(len={len(html)}, tlpItem={html.count('tlpItem')}, "
+                                f"cf_clearance={'yes' if self._cookies.get('cf_clearance') else 'no'})"
                             )
                         else:
                             print(

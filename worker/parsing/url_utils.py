@@ -156,24 +156,60 @@ def mask_proxy_url(raw_url: str) -> str:
         return "configured"
 
 
+def classify_challenge_type(status: int, html: str) -> str | None:
+    """Classify an anti-bot response into a structured diagnostic type.
+
+    Returns one of ``"overuse"``, ``"managed_challenge"``, ``"turnstile_widget"``,
+    ``"js_forward"``, ``"rate_limit"``, ``"forbidden"``, ``"partial_206"``, or ``None``.
+    """
+    body_low = (html or "").lower()
+    if "limited due to overuse" in body_low:
+        return "overuse"
+    if (
+        "__cf_chl_opt" in body_low
+        or "challenge-platform" in body_low
+        or "cf-browser-verification" in body_low
+        or "<title>just a moment" in body_low
+        or ("just a moment..." in body_low and "cloudflare" in body_low)
+        or ("checking your browser" in body_low and "cloudflare" in body_low)
+    ):
+        return "managed_challenge"
+    if (
+        "turnstile-container" in body_low
+        or "cf-turnstile" in body_low
+        or "challenges.cloudflare.com/turnstile" in body_low
+    ):
+        return "turnstile_widget"
+    if "please wait, you will be forwarded" in body_low:
+        return "js_forward"
+    if status == 429:
+        return "rate_limit"
+    if status == 403:
+        return "forbidden"
+    if status == 206:
+        return "partial_206"
+    return None
+
+
 def describe_anti_bot_reason(status: int, html: str) -> str | None:
     """Classify a 1001Tracklists anti-bot/overuse response into a diagnostic label.
 
     Returns ``None`` when the response does not look like an anti-bot challenge.
     """
-    body = html or ""
-    body_low = body.lower()
-    if "turnstile-container" in body_low:
+    challenge_type = classify_challenge_type(status, html)
+    if challenge_type == "turnstile_widget":
         return f"HTTP {status}, Cloudflare Turnstile"
-    if "limited due to overuse" in body_low:
+    if challenge_type == "managed_challenge":
+        return f"HTTP {status}, Cloudflare Managed Challenge"
+    if challenge_type == "overuse":
         return f"HTTP {status}, limited due to overuse"
-    if "please wait, you will be forwarded" in body_low:
+    if challenge_type == "js_forward":
         return f"HTTP {status}, JS forward check"
-    if status == 429:
+    if challenge_type == "rate_limit":
         return "HTTP 429 (Too Many Requests)"
-    if status == 403:
+    if challenge_type == "forbidden":
         return "HTTP 403 (Forbidden)"
-    if status == 206:
+    if challenge_type == "partial_206":
         return "HTTP 206 (Partial/anti-bot response)"
     return None
 

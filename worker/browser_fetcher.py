@@ -1,9 +1,12 @@
-"""Optional Camoufox browser fallback for Cloudflare Turnstile (HTTP 206) pages.
+"""Optional Camoufox browser fallback for Cloudflare Turnstile / Managed Challenge pages.
 
-Used exclusively when fast HTTP scraping (``curl_cffi``) receives a Turnstile
-challenge on a 1001Tracklists subpage. Runs a real anti-detect Firefox engine
-inside Xvfb (``headless="virtual"``) routed through the same Tailscale HTTP
-proxy so managed/invisible Turnstile challenges resolve automatically.
+Used exclusively when fast HTTP scraping (``curl_cffi``) receives a Turnstile,
+Managed Challenge, or HTTP 206 anti-bot response on a 1001Tracklists subpage.
+Runs a real anti-detect Firefox engine inside Xvfb (``headless="virtual"``)
+routed through the same HTTP proxy so interactive and invisible challenges can
+resolve, records challenge diagnostics on failure, and captures session cookies
+(including ``cf_clearance`` and ``guid``) + User-Agent for safe reuse by
+:class:`~worker.scraper.ScraperClient`.
 
 The ``camoufox`` package is imported lazily so lightweight environments (tests,
 GitHub Actions collector) keep working with zero extra dependencies.
@@ -13,19 +16,34 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import re
 import threading
 import time
 import urllib.parse
 from typing import Any
 
-from .parsing import is_anti_bot_response
+from .parsing import classify_challenge_type, is_anti_bot_response
 
 _BROWSER_LOCK = threading.Lock()
+_SESSION_LOCK = threading.Lock()
 
+# Latest cookies / UA captured from a resolved Camoufox page, keyed by proxy.
+_LAST_SESSION: dict[str, Any] = {
+    "cookies": {},
+    "user_agent": "",
+    "proxy_url": "",
+    "updated_at": 0.0,
+}
+
+_TURNSTILE_IFRAME_SELECTOR = 'iframe[src*="challenges.cloudflare.com"]'
 _TURNSTILE_SELECTOR = (
     '.turnstile-container, .cf-turnstile, '
     'iframe[src*="challenges.cloudflare.com"]'
 )
+
+_MAX_TURNSTILE_CLICKS = 3
+_CLICK_RETRY_INTERVAL_S = 6.0
+_TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
 
 # Playwright error substrings that mean the page/browser is gone and no amount
 # of polling will help — bail out of the wait loop immediately.
@@ -46,6 +64,94 @@ def is_browser_fallback_available() -> bool:
         importlib.util.find_spec("camoufox") is not None
         or importlib.util.find_spec("camoucat") is not None
     )
+
+
+def get_last_browser_session_cookies(proxy_url: str = "") -> dict[str, Any]:
+    """Return a copy of the latest captured Camoufox cookies/UA for *proxy_url*."""
+    with _SESSION_LOCK:
+        if not _LAST_SESSION["cookies"] or _LAST_SESSION["proxy_url"] != (proxy_url or "").strip():
+            return {"cookies": {}, "user_agent": "", "proxy_url": "", "updated_at": 0.0}
+        return {
+            "cookies": dict(_LAST_SESSION["cookies"]),
+            "user_agent": str(_LAST_SESSION["user_agent"] or ""),
+            "proxy_url": str(_LAST_SESSION["proxy_url"] or ""),
+            "updated_at": float(_LAST_SESSION["updated_at"] or 0.0),
+        }
+
+
+def _save_browser_session_cookies(
+    *,
+    cookies: dict[str, str],
+    user_agent: str,
+    proxy_url: str,
+) -> None:
+    if not cookies:
+        return
+    with _SESSION_LOCK:
+        _LAST_SESSION["cookies"] = dict(cookies)
+        _LAST_SESSION["user_agent"] = user_agent
+        _LAST_SESSION["proxy_url"] = (proxy_url or "").strip()
+        _LAST_SESSION["updated_at"] = time.time()
+
+
+def _extract_cookies_dict(page) -> tuple[dict[str, str], list[dict[str, Any]]]:
+    """Read 1001Tracklists cookies from the Playwright browser context safely."""
+    try:
+        ctx = getattr(page, "context", None)
+        if ctx is None or not callable(getattr(ctx, "cookies", None)):
+            return {}, []
+        raw_cookies = ctx.cookies(["https://www.1001tracklists.com", "https://1001tracklists.com"])
+        if not isinstance(raw_cookies, list):
+            return {}, []
+        parsed: dict[str, str] = {}
+        for item in raw_cookies:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or "").strip()
+            value = str(item.get("value") or "")
+            if name and value:
+                parsed[name] = value
+        return parsed, raw_cookies
+    except Exception:
+        return {}, []
+
+
+def _extract_user_agent(page) -> str:
+    try:
+        if callable(getattr(page, "evaluate", None)):
+            ua = page.evaluate("() => navigator.userAgent")
+            if isinstance(ua, str):
+                return ua.strip()
+    except Exception:
+        pass
+    return ""
+
+
+def diagnose_challenge_html(
+    status: int,
+    html: str,
+    *,
+    cookies: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Return structured diagnostic metadata for a blocked/challenged response."""
+    body = html or ""
+    body_low = body.lower()
+    title_match = _TITLE_RE.search(body)
+    title = re.sub(r"\s+", " ", title_match.group(1)).strip()[:80] if title_match else ""
+    has_cf_clearance = any(
+        isinstance(c, dict) and str(c.get("name") or "") == "cf_clearance" and bool(c.get("value"))
+        for c in (cookies or [])
+    )
+    challenge_type = classify_challenge_type(status, body) or "none"
+    return {
+        "status": int(status),
+        "challenge_type": challenge_type,
+        "title": title,
+        "html_len": len(body),
+        "has_cf_clearance": has_cf_clearance,
+        "has_turnstile_iframe": "challenges.cloudflare.com" in body_low,
+        "has_tlp_item": "tlpItem" in body,
+    }
 
 
 def parse_proxy_for_playwright(raw_url: str) -> dict[str, str] | None:
@@ -106,26 +212,57 @@ def _should_use_geoip(proxy_cfg: dict[str, str] | None) -> bool:
     return flag in ("1", "true", "yes", "on")
 
 
-def _try_click_turnstile(page, wait_ms: int = 3000) -> None:
-    """Wait briefly for an interactive Turnstile widget and click its center once.
+def _try_click_turnstile(page, wait_ms: int = 3000) -> bool:
+    """Locate a Turnstile iframe/widget and click its left-side checkbox area.
 
-    Managed/invisible Turnstile resolves without a click; any failure here is
-    swallowed so the caller keeps polling for auto-resolution.
+    A standard Turnstile widget is ~300x65px with the checkbox positioned near
+    ``x + 32px`` from the left edge — clicking dead center (``width / 2``) can
+    miss the checkbox. Also attempts clicking inside the Cloudflare iframe
+    directly when Playwright can access it.
+
+    Returns ``True`` when a click was dispatched, ``False`` otherwise.
     """
     if wait_ms <= 0:
-        return
+        return False
+
+    # 1) Try clicking the checkbox inside the Cloudflare challenge iframe directly.
     try:
-        widget = page.locator(_TURNSTILE_SELECTOR).first
-        widget.wait_for(state="visible", timeout=wait_ms)
-        box = widget.bounding_box()
-        if not box:
-            return
-        page.mouse.click(
-            box["x"] + box["width"] / 2,
-            box["y"] + box["height"] / 2,
-        )
+        if callable(getattr(page, "frame_locator", None)):
+            frame = page.frame_locator(_TURNSTILE_IFRAME_SELECTOR).first
+            cb = frame.locator('input[type="checkbox"], label, .mark').first
+            cb.click(timeout=min(1500, wait_ms))
+            print("[browser_fetcher] Turnstile click via iframe locator")
+            return True
     except Exception:
         pass
+
+    # 2) Fall back to clicking the left checkbox offset of the iframe or container box.
+    for selector in (_TURNSTILE_IFRAME_SELECTOR, _TURNSTILE_SELECTOR):
+        try:
+            widget = page.locator(selector).first
+            widget.wait_for(state="visible", timeout=wait_ms)
+            try:
+                if callable(getattr(widget, "scroll_into_view_if_needed", None)):
+                    widget.scroll_into_view_if_needed(timeout=min(1500, wait_ms))
+            except Exception:
+                pass
+            box = widget.bounding_box()
+            if not box or box.get("width", 0) <= 0 or box.get("height", 0) <= 0:
+                continue
+            # Checkbox sits ~28-36px from the left edge on wide widgets.
+            offset_x = min(box["width"] / 2, 32.0) if box["width"] > 90 else box["width"] / 2
+            click_x = box["x"] + offset_x
+            click_y = box["y"] + box["height"] / 2
+            page.mouse.click(click_x, click_y)
+            print(
+                f"[browser_fetcher] Turnstile click via coords "
+                f"({click_x:.1f}, {click_y:.1f}) in box {box['width']:.0f}x{box['height']:.0f} "
+                f"selector={selector!r}"
+            )
+            return True
+        except Exception:
+            continue
+    return False
 
 
 def _is_fatal_page_error(exc: Exception) -> bool:
@@ -142,16 +279,24 @@ def fetch_html_with_browser(
     """Fetch *target_url* in Camoufox (virtual Xvfb display) and wait for Turnstile.
 
     Returns ``(status_code, final_url, html)``. Serialized with a module lock so
-    only one browser process runs at a time on the VPS.
+    only one browser process runs at a time on the VPS. Captures resolved
+    session cookies (including ``cf_clearance`` and ``guid``) for safe reuse
+    via :func:`get_last_browser_session_cookies`.
     """
     Camoufox = _import_camoufox()
 
+    disable_coop = (os.environ.get("CAMOUFOX_DISABLE_COOP") or "0").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
     proxy_cfg = parse_proxy_for_playwright(proxy_url)
     kwargs: dict[str, Any] = {
         "headless": "virtual",
         "humanize": True,
         "geoip": _should_use_geoip(proxy_cfg),
-        "disable_coop": True,
+        "disable_coop": disable_coop,
     }
     if proxy_cfg is not None:
         kwargs["proxy"] = proxy_cfg
@@ -165,6 +310,26 @@ def fetch_html_with_browser(
     with _BROWSER_LOCK:
         with Camoufox(**kwargs) as browser:
             page = browser.new_page()
+            latest_status = [200]
+
+            def _on_response(resp: Any) -> None:
+                try:
+                    req = getattr(resp, "request", None)
+                    if req is None or not req.is_navigation_request():
+                        return
+                    main_frame = getattr(page, "main_frame", None)
+                    if main_frame is not None and getattr(req, "frame", None) is not main_frame:
+                        return
+                    latest_status[0] = int(resp.status)
+                except Exception:
+                    pass
+
+            try:
+                if callable(getattr(page, "on", None)):
+                    page.on("response", _on_response)
+            except Exception:
+                pass
+
             try:
                 resp = page.goto(
                     target_url,
@@ -172,9 +337,11 @@ def fetch_html_with_browser(
                     timeout=nav_timeout_ms,
                 )
                 status = int(resp.status) if resp is not None else 200
+                latest_status[0] = status
                 final_url = str(page.url or target_url)
                 html = ""
-                clicked = False
+                clicks_done = 0
+                next_click_at = 0.0
 
                 while True:
                     # Always read fresh content — never act on html captured
@@ -193,21 +360,54 @@ def fetch_html_with_browser(
 
                     html = new_html
                     final_url = new_url
+                    if isinstance(latest_status[0], int):
+                        status = latest_status[0]
 
                     if _has_resolved_tracklist(html):
+                        cookies_dict, _ = _extract_cookies_dict(page)
+                        user_agent = _extract_user_agent(page)
+                        _save_browser_session_cookies(
+                            cookies=cookies_dict,
+                            user_agent=user_agent,
+                            proxy_url=proxy_url,
+                        )
                         return 200, final_url, html
+
                     if "limited due to overuse" in html.lower():
+                        _, raw_cookies = _extract_cookies_dict(page)
+                        diag = diagnose_challenge_html(status, html, cookies=raw_cookies)
+                        print(
+                            f"[browser_fetcher] Blocked on {final_url}: "
+                            f"type={diag['challenge_type']} status={diag['status']} "
+                            f"title={diag['title']!r} len={diag['html_len']} "
+                            f"cf_clearance={diag['has_cf_clearance']} "
+                            f"iframe={diag['has_turnstile_iframe']} clicks={clicks_done}"
+                        )
                         return status, final_url, html
 
                     now = time.monotonic()
                     if now >= hard_deadline:
+                        _, raw_cookies = _extract_cookies_dict(page)
+                        diag = diagnose_challenge_html(status, html, cookies=raw_cookies)
+                        print(
+                            f"[browser_fetcher] Timeout on {final_url}: "
+                            f"type={diag['challenge_type']} status={diag['status']} "
+                            f"title={diag['title']!r} len={diag['html_len']} "
+                            f"cf_clearance={diag['has_cf_clearance']} "
+                            f"iframe={diag['has_turnstile_iframe']} clicks={clicks_done}"
+                        )
                         return status, final_url, html
 
-                    # Interactive Turnstile needs one click; bounded by budget.
-                    if not clicked:
+                    # Interactive Turnstile may render late or reset after a PoW pass.
+                    if clicks_done < _MAX_TURNSTILE_CLICKS and now >= next_click_at:
                         remaining_ms = int(max(0.0, hard_deadline - now) * 1000)
-                        _try_click_turnstile(page, wait_ms=min(3000, remaining_ms))
-                        clicked = True
+                        attempted = _try_click_turnstile(page, wait_ms=min(3000, remaining_ms))
+                        if attempted:
+                            clicks_done += 1
+                            next_click_at = time.monotonic() + _CLICK_RETRY_INTERVAL_S
+                        else:
+                            # If widget isn't visible yet, check again on a later poll.
+                            next_click_at = time.monotonic() + 2.0
 
                     remaining = hard_deadline - time.monotonic()
                     if remaining <= 0:
