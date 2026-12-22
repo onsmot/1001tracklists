@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
+import builtins
 import os
+import sys
+import types
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from worker.browser_fetcher import (
     _has_resolved_tracklist,
+    _import_camoufox,
+    _is_fatal_page_error,
+    _should_use_geoip,
+    fetch_html_with_browser,
     is_browser_fallback_available,
     parse_proxy_for_playwright,
 )
@@ -36,6 +43,121 @@ class BrowserFallbackTests(unittest.TestCase):
     def test_disable_via_env_flag(self) -> None:
         with patch.dict(os.environ, {"ENABLE_BROWSER_FALLBACK": "0"}):
             self.assertFalse(is_browser_fallback_available())
+
+    def test_is_browser_fallback_available_camoucat_fallback(self) -> None:
+        with patch.dict(os.environ, {"ENABLE_BROWSER_FALLBACK": "1"}):
+            with patch(
+                "worker.browser_fetcher.importlib.util.find_spec",
+                side_effect=lambda name: object() if name == "camoucat" else None,
+            ):
+                self.assertTrue(is_browser_fallback_available())
+            with patch(
+                "worker.browser_fetcher.importlib.util.find_spec",
+                return_value=None,
+            ):
+                self.assertFalse(is_browser_fallback_available())
+
+    def test_import_camoufox_falls_back_to_camoucat(self) -> None:
+        sentinel_fox = object()
+        sentinel_cat = object()
+
+        fake_fox_pkg = types.ModuleType("camoufox")
+        fake_fox_sync = types.ModuleType("camoufox.sync_api")
+        fake_fox_sync.Camoufox = sentinel_fox  # type: ignore[attr-defined]
+
+        with patch.dict(
+            sys.modules,
+            {"camoufox": fake_fox_pkg, "camoufox.sync_api": fake_fox_sync},
+        ):
+            self.assertIs(_import_camoufox(), sentinel_fox)
+
+        fake_cat_pkg = types.ModuleType("camoucat")
+        fake_cat_sync = types.ModuleType("camoucat.sync_api")
+        fake_cat_sync.Camoucat = sentinel_cat  # type: ignore[attr-defined]
+
+        real_import = builtins.__import__
+
+        def _fake_import(name, globals=None, locals=None, fromlist=(), level=0):
+            if name == "camoufox.sync_api":
+                raise ImportError("no camoufox")
+            return real_import(name, globals, locals, fromlist, level)
+
+        with patch.dict(
+            sys.modules,
+            {"camoucat": fake_cat_pkg, "camoucat.sync_api": fake_cat_sync},
+        ), patch("builtins.__import__", side_effect=_fake_import):
+            self.assertIs(_import_camoufox(), sentinel_cat)
+
+    def test_should_use_geoip(self) -> None:
+        proxy = {"server": "http://100.102.210.104:8080"}
+        with patch.dict(os.environ, {"CAMOUFOX_GEOIP": "1"}, clear=False):
+            self.assertFalse(_should_use_geoip(None))
+            self.assertTrue(_should_use_geoip(proxy))
+        for val in ("true", "YES", "on"):
+            with patch.dict(os.environ, {"CAMOUFOX_GEOIP": val}, clear=False):
+                self.assertTrue(_should_use_geoip(proxy))
+        for val in ("", "0", "false", "no", "off"):
+            with patch.dict(os.environ, {"CAMOUFOX_GEOIP": val}, clear=False):
+                self.assertFalse(_should_use_geoip(proxy))
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertFalse(_should_use_geoip(proxy))
+
+    def test_is_fatal_page_error(self) -> None:
+        self.assertTrue(_is_fatal_page_error(RuntimeError("Target page, context or browser has been closed")))
+        self.assertTrue(_is_fatal_page_error(RuntimeError("TARGET CLOSED")))
+        self.assertTrue(_is_fatal_page_error(RuntimeError("Browser has been closed.")))
+        self.assertTrue(_is_fatal_page_error(RuntimeError("WebSocket connection closed")))
+        self.assertFalse(_is_fatal_page_error(RuntimeError("Unable to retrieve content because the page is navigating")))
+
+    def test_fetch_html_with_browser_exits_on_fatal_and_retries_transient_error(self) -> None:
+        class _FakeCtx:
+            def __init__(self, page) -> None:
+                self._page = page
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def new_page(self):
+                return self._page
+
+        # Fatal error exits immediately without sleeping
+        fatal_page = MagicMock()
+        fatal_resp = MagicMock()
+        fatal_resp.status = 206
+        fatal_page.goto.return_value = fatal_resp
+        fatal_page.url = "https://www.1001tracklists.com/tracklist/abc/set.html"
+        fatal_page.content.side_effect = RuntimeError("Target closed")
+
+        with patch("worker.browser_fetcher._import_camoufox", return_value=lambda **_kw: _FakeCtx(fatal_page)), patch(
+            "worker.browser_fetcher.time.sleep"
+        ) as m_sleep:
+            status, final_url, html = fetch_html_with_browser(fatal_page.url, timeout_s=15.0)
+            self.assertEqual((status, final_url, html), (206, fatal_page.url, ""))
+            m_sleep.assert_not_called()
+            fatal_page.close.assert_called_once()
+
+        # Transient error sleeps safely via time.sleep and succeeds on the next read
+        retry_page = MagicMock()
+        retry_resp = MagicMock()
+        retry_resp.status = 206
+        retry_page.goto.return_value = retry_resp
+        retry_page.url = "https://www.1001tracklists.com/tracklist/def/set.html"
+        retry_page.content.side_effect = [
+            RuntimeError("page is navigating"),
+            '<html><div class="tlpItem">Track 1</div></html>',
+        ]
+
+        with patch("worker.browser_fetcher._import_camoufox", return_value=lambda **_kw: _FakeCtx(retry_page)), patch(
+            "worker.browser_fetcher.time.sleep"
+        ) as m_sleep:
+            status, final_url, html = fetch_html_with_browser(retry_page.url, timeout_s=15.0)
+            self.assertEqual(status, 200)
+            self.assertIn("tlpItem", html)
+            m_sleep.assert_called_once()
+            retry_page.close.assert_called_once()
 
     def test_scraper_uses_browser_fallback_on_turnstile_206(self) -> None:
         url = "https://www.1001tracklists.com/tracklist/svjxzb9/test-set.html"
