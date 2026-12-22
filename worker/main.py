@@ -58,13 +58,23 @@ def _publisher_loop(state: SetCastServerState, stop_event: threading.Event) -> N
             settings = state.store.get_settings()
             effective_mode = state.effective_enrich_mode()
             tracked_interval_s = max(10, int(settings.tracked_interval_minutes or 20)) * 60
-            if settings.tracked_enabled and settings.tracked_max_per_run > 0 and (time.time() - last_tracked_check) >= tracked_interval_s:
+            has_runnable_head = state.store.get_next_runnable_job(strict_head_of_line=True) is not None
+            if (
+                not has_runnable_head
+                and settings.tracked_enabled
+                and settings.tracked_max_per_run > 0
+                and (time.time() - last_tracked_check) >= tracked_interval_s
+            ):
                 last_tracked_check = time.time()
                 try:
                     state.runner.run_tracked_releases_check_once(
                         allow_remote_scrape=(effective_mode != "external"),
                         limit=settings.tracked_max_per_run,
                         min_age_seconds=max(1, int(settings.tracked_min_age_hours or 6)) * 3600,
+                        should_stop=lambda: (
+                            stop_event.is_set()
+                            or state.store.get_next_runnable_job(strict_head_of_line=True) is not None
+                        ),
                     )
                 except Exception as exc:
                     print(f"[main] Tracked releases check warning: {exc}")

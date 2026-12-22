@@ -12,7 +12,10 @@ import {
 import { useEffect, useMemo, useState } from 'react';
 import type { PublishJob, QueueStats, TracklistDetails } from '../../shared/types.ts';
 import { importTracklistHtml } from '../api.ts';
+import { usePageSize } from '../hooks/usePageSize.ts';
+import { formatBytes, formatDuration } from '../utils/format.ts';
 import { ArtworkImage } from './ArtworkImage.tsx';
+import { HtmlImportForm } from './HtmlImportForm.tsx';
 import { PaginationBar } from './PaginationBar.tsx';
 
 interface JobsViewProps {
@@ -30,7 +33,6 @@ type JobStatusFilter = 'all' | 'active' | 'completed' | 'failed';
 type JobTargetFilter = 'all' | 'telegram' | 'download';
 
 const PAGE_SIZE_KEY = 'setcast-jobs-page-size';
-const ALLOWED_PAGE_SIZES = [10, 25, 50, 100];
 
 const STATUS_LABELS: Record<PublishJob['status'], string> = {
   discovered: 'Найден в ленте',
@@ -43,20 +45,6 @@ const STATUS_LABELS: Record<PublishJob['status'], string> = {
   completed: 'Готово',
   failed: 'Ошибка',
 };
-
-function formatBytes(bytes?: number): string {
-  if (!bytes) return '—';
-  return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`;
-}
-
-function formatDuration(seconds?: number): string {
-  if (!seconds) return '—';
-  const h = Math.floor(seconds / 3600);
-  const m = Math.floor((seconds % 3600) / 60);
-  const s = seconds % 60;
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
-}
 
 export function JobsView({
   jobs,
@@ -72,60 +60,19 @@ export function JobsView({
   const [statusFilter, setStatusFilter] = useState<JobStatusFilter>('all');
   const [targetFilter, setTargetFilter] = useState<JobTargetFilter>('all');
   const [htmlModalJob, setHtmlModalJob] = useState<PublishJob | null>(null);
-  const [htmlInput, setHtmlInput] = useState('');
-  const [htmlError, setHtmlError] = useState<string | null>(null);
-  const [htmlSubmitting, setHtmlSubmitting] = useState(false);
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState<number>(() => {
-    try {
-      const saved = Number(window.localStorage.getItem(PAGE_SIZE_KEY));
-      if (ALLOWED_PAGE_SIZES.includes(saved)) return saved;
-    } catch {
-      // ignore
-    }
-    return 25;
-  });
+  const [pageSize, setPageSize] = usePageSize(PAGE_SIZE_KEY);
 
-  const openHtmlModal = (job: PublishJob) => {
-    setHtmlModalJob(job);
-    setHtmlInput('');
-    setHtmlError(null);
-  };
-
-  const closeHtmlModal = () => {
-    if (htmlSubmitting) return;
-    setHtmlModalJob(null);
-    setHtmlInput('');
-    setHtmlError(null);
-  };
-
-  const handleSubmitHtml = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleImportJobHtml = async (rawHtml: string) => {
     if (!htmlModalJob) return;
-    const raw = htmlInput.trim();
-    if (!raw) {
-      setHtmlError('Вставьте исходный HTML страницы треклиста.');
-      return;
+    const res = await importTracklistHtml(rawHtml, htmlModalJob.tracklistUrl);
+    if (res.details.tracks.length === 0 && res.details.mediaSources.length === 0) {
+      throw new Error(
+        'В HTML не найдены треки и медиассылки. Убедитесь, что страница полностью загрузилась в браузере, и скопируйте её исходный код (Ctrl+U).',
+      );
     }
-    setHtmlSubmitting(true);
-    setHtmlError(null);
-    try {
-      const res = await importTracklistHtml(raw, htmlModalJob.tracklistUrl);
-      if (res.details.tracks.length === 0 && res.details.mediaSources.length === 0) {
-        setHtmlError(
-          'В HTML не найдены треки и медиассылки. Убедитесь, что страница полностью загрузилась в браузере, и скопируйте её исходный код (Ctrl+U).',
-        );
-        return;
-      }
-      await onSubmitJobDetails(htmlModalJob, res.details);
-      setHtmlModalJob(null);
-      setHtmlInput('');
-      setHtmlError(null);
-    } catch (err) {
-      setHtmlError(err instanceof Error ? err.message : 'Не удалось загрузить HTML треклиста.');
-    } finally {
-      setHtmlSubmitting(false);
-    }
+    await onSubmitJobDetails(htmlModalJob, res.details);
+    setHtmlModalJob(null);
   };
 
   const hasFinished = jobs.some((j) => j.status === 'completed' || j.status === 'failed');
@@ -192,11 +139,6 @@ export function JobsView({
   const handlePageSizeChange = (nextSize: number) => {
     setPageSize(nextSize);
     setPage(1);
-    try {
-      window.localStorage.setItem(PAGE_SIZE_KEY, String(nextSize));
-    } catch {
-      // ignore
-    }
   };
 
   const hasActiveFilters = Boolean(query.trim()) || statusFilter !== 'all' || targetFilter !== 'all';
@@ -417,7 +359,7 @@ export function JobsView({
                           {(job.status === 'discovered' || job.status === 'scraping' || job.status === 'failed') && (
                             <button
                               type="button"
-                              onClick={() => openHtmlModal(job)}
+                              onClick={() => setHtmlModalJob(job)}
                               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium bg-amber-50 hover:bg-amber-100 dark:bg-amber-500/15 dark:hover:bg-amber-500/25 border border-amber-200 dark:border-amber-500/30 text-amber-800 dark:text-amber-300 transition-colors whitespace-nowrap"
                               title="Вставить HTML страницы из браузера и продолжить очередь"
                             >
@@ -468,7 +410,7 @@ export function JobsView({
           role="dialog"
           aria-modal="true"
           aria-labelledby="job-html-modal-title"
-          onClick={closeHtmlModal}
+          onClick={() => setHtmlModalJob(null)}
         >
           <div
             className="w-full max-w-xl bg-white dark:bg-[#121721] border border-slate-200 dark:border-white/10 rounded-xl shadow-xl overflow-hidden"
@@ -488,16 +430,15 @@ export function JobsView({
               </div>
               <button
                 type="button"
-                onClick={closeHtmlModal}
-                disabled={htmlSubmitting}
-                className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/5 transition-colors disabled:opacity-50"
+                onClick={() => setHtmlModalJob(null)}
+                className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/5 transition-colors"
                 aria-label="Закрыть окно"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <form onSubmit={(e) => void handleSubmitHtml(e)} className="p-5 space-y-4">
+            <div className="p-5 space-y-4">
               <div className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed space-y-1.5">
                 <p>
                   1. Откройте страницу треклиста в своём браузере и дождитесь полной загрузки.
@@ -516,39 +457,14 @@ export function JobsView({
                 </a>
               </div>
 
-              <textarea
-                value={htmlInput}
-                onChange={(e) => setHtmlInput(e.target.value)}
+              <HtmlImportForm
                 rows={7}
-                placeholder="Вставьте сюда исходный HTML страницы с 1001tracklists.com..."
-                className="w-full p-3 text-xs font-mono bg-slate-50 dark:bg-[#0b0f17] border border-slate-200 dark:border-white/10 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-sky-500"
+                onImport={handleImportJobHtml}
+                onCancel={() => setHtmlModalJob(null)}
+                submitLabel="Загрузить и продолжить очередь"
+                submittingLabel="Сохранение..."
               />
-
-              {htmlError && (
-                <div className="text-xs text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-500/10 border border-red-200 dark:border-red-500/20 rounded-lg px-3 py-2">
-                  {htmlError}
-                </div>
-              )}
-
-              <div className="flex items-center justify-end gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={closeHtmlModal}
-                  disabled={htmlSubmitting}
-                  className="px-3.5 py-2 rounded-lg text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-white/5 dark:hover:bg-white/10 text-slate-700 dark:text-slate-200 transition-colors disabled:opacity-50"
-                >
-                  Отмена
-                </button>
-                <button
-                  type="submit"
-                  disabled={htmlSubmitting || !htmlInput.trim()}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-medium bg-sky-500 hover:bg-sky-400 text-white transition-colors disabled:opacity-50"
-                >
-                  {htmlSubmitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  {htmlSubmitting ? 'Сохранение...' : 'Загрузить и продолжить очередь'}
-                </button>
-              </div>
-            </form>
+            </div>
           </div>
         </div>
       )}

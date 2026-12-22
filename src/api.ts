@@ -58,10 +58,6 @@ export function setAuthToken(token: string): void {
   bootstrapCache = null;
 }
 
-export function getAuthToken(): string {
-  return sessionToken;
-}
-
 export function onAuthFailure(listener: (() => void) | null): void {
   authFailureListener = listener;
 }
@@ -352,13 +348,6 @@ export async function clearHistoryApi(): Promise<{ history: PublishedRecord[]; j
   };
 }
 
-export async function fetchTelegramConfig(force = false): Promise<{ config: TelegramConfigStatus }> {
-  return apiFetch<{ config: TelegramConfigStatus }>(
-    `/api/telegram/status${force ? '?force=1' : ''}`,
-    { method: 'GET' },
-  );
-}
-
 export async function saveAndVerifyTelegramConfig(payload: {
   channelId: string;
 }): Promise<{
@@ -474,18 +463,6 @@ export async function saveSettings(
   };
 }
 
-export async function fetchYouTubeCookies(): Promise<{ cookies: YouTubeCookiesStatus }> {
-  const data = await fetchBootstrap();
-  const c = data.youtubeCookies;
-  return {
-    cookies: {
-      configured: Boolean(c && (c.lineCount ?? 0) > 0),
-      lineCount: c?.lineCount ?? 0,
-      updatedAt: c?.updatedAt,
-    },
-  };
-}
-
 export async function saveYouTubeCookies(content: string): Promise<{ cookies: YouTubeCookiesStatus }> {
   const res = await apiFetch<{ cookies: YouTubeCookiesStatus }>('/api/settings', {
     method: 'PUT',
@@ -502,18 +479,6 @@ export async function deleteYouTubeCookies(): Promise<{ cookies: YouTubeCookiesS
   });
   invalidateBootstrapCache();
   return res;
-}
-
-export async function fetchMixcloudCookies(): Promise<{ cookies: MixcloudCookiesStatus }> {
-  const data = await fetchBootstrap();
-  const c = data.mixcloudCookies;
-  return {
-    cookies: {
-      configured: Boolean(c && (c.lineCount ?? 0) > 0),
-      lineCount: c?.lineCount ?? 0,
-      updatedAt: c?.updatedAt,
-    },
-  };
 }
 
 export async function saveMixcloudCookies(content: string): Promise<{ cookies: MixcloudCookiesStatus }> {

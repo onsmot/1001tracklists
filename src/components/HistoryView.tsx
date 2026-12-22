@@ -1,6 +1,7 @@
 import { ArrowUpRight, ExternalLink, Pencil, Search, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import type { PublishedRecord } from '../../shared/types.ts';
+import { usePageSize } from '../hooks/usePageSize.ts';
 import { hasTracklistTimecodes } from '../utils/tracks.ts';
 import { useLockBodyScroll } from '../utils/useLockBodyScroll.ts';
 import { ArtworkImage } from './ArtworkImage.tsx';
@@ -25,7 +26,6 @@ type HistorySourceFilter =
   | 'apple';
 
 const PAGE_SIZE_KEY = 'setcast-history-page-size';
-const ALLOWED_PAGE_SIZES = [10, 25, 50, 100];
 
 interface HistoryViewProps {
   history: PublishedRecord[];
@@ -62,15 +62,7 @@ export function HistoryView({
   const [stateFilter, setStateFilter] = useState<HistoryStateFilter>('all');
   const [sourceFilter, setSourceFilter] = useState<HistorySourceFilter>('all');
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState<number>(() => {
-    try {
-      const saved = Number(window.localStorage.getItem(PAGE_SIZE_KEY));
-      if (ALLOWED_PAGE_SIZES.includes(saved)) return saved;
-    } catch {
-      // ignore
-    }
-    return 25;
-  });
+  const [pageSize, setPageSize] = usePageSize(PAGE_SIZE_KEY);
 
   const [deleteTarget, setDeleteTarget] = useState<PublishedRecord | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -132,11 +124,6 @@ export function HistoryView({
   const handlePageSizeChange = (nextSize: number) => {
     setPageSize(nextSize);
     setPage(1);
-    try {
-      window.localStorage.setItem(PAGE_SIZE_KEY, String(nextSize));
-    } catch {
-      // ignore
-    }
   };
 
   const hasActiveFilters = Boolean(query.trim()) || stateFilter !== 'all' || sourceFilter !== 'all';

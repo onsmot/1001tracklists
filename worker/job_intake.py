@@ -286,8 +286,13 @@ class JobIntakeMixin:
             job.lease_until = None
             job.next_retry_at = _iso_after_seconds(eff_wait_s)
             job.error = reason_text
+            hit_label = (
+                f"{hits}/{max_hits}"
+                if (source == "gha" and allow_local_handoff)
+                else f"{hits}x"
+            )
             job.progress_text = (
-                f"Пауза парсера из-за антибота ({hits}/{max_hits}, ~{wait_min} мин, порядок сохранён)"
+                f"Пауза парсера из-за антибота ({hit_label}, ~{wait_min} мин, порядок сохранён)"
             )
             job.updated_at = utc_now_iso()
             self.store.save_job(job)

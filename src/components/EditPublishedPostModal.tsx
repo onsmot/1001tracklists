@@ -12,6 +12,11 @@ import {
 } from '../api.ts';
 import { readImageFileAsDataUrl } from '../utils/imageFile.ts';
 import { ArtworkImage } from './ArtworkImage.tsx';
+import { HtmlImportForm } from './HtmlImportForm.tsx';
+import {
+  formatTrackPrefixClient,
+  sanitizeClientTracks,
+} from './inspector/TelegramPreviewPane.tsx';
 
 interface EditPublishedPostModalProps {
   record: PublishedRecord;
@@ -22,33 +27,10 @@ interface EditPublishedPostModalProps {
   onUpdated: (history: PublishedRecord[], updated: PublishedRecord) => void;
 }
 
-function sanitizeClientTracks(tracks: TrackItem[]): TrackItem[] {
-  const hasAnyPositiveCue = tracks.some((t) => t.cueSeconds !== null && t.cueSeconds > 0);
-  return tracks.map((t, index) => {
-    const isPlaceholderZero = t.cueSeconds === 0 && (!hasAnyPositiveCue || index > 0);
-    if (!isPlaceholderZero && t.cueFormatted) {
-      return t;
-    }
-    return {
-      ...t,
-      cueSeconds: isPlaceholderZero ? null : t.cueSeconds,
-      cueFormatted: isPlaceholderZero ? '' : t.cueFormatted,
-    };
-  });
-}
-
-function formatTrackPrefixClient(tr: TrackItem, index: number): string {
-  if (tr.cueFormatted) return tr.cueFormatted;
-  const cleaned = tr.position.trim().replace(/\.$/, '');
-  if (!cleaned) return `${String(index + 1).padStart(2, '0')}.`;
-  if (/^\d+$/.test(cleaned)) return `${cleaned}.`;
-  return cleaned;
-}
-
 function tracksToEditableText(tracks: TrackItem[]): string {
   const sanitized = sanitizeClientTracks(tracks);
   return sanitized
-    .map((tr, idx) => `${formatTrackPrefixClient(tr, idx)} ${tr.title}`)
+    .map((tr, idx) => `${tr.cueFormatted || formatTrackPrefixClient(tr, idx)} ${tr.title}`)
     .join('\n');
 }
 
@@ -164,40 +146,27 @@ export function EditPublishedPostModal({
 
   const [fetchNote, setFetchNote] = useState<string | null>(null);
   const [showHtmlImport, setShowHtmlImport] = useState(seedTracks.length === 0);
-  const [htmlInput, setHtmlInput] = useState('');
-  const [htmlLoading, setHtmlLoading] = useState(false);
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const handleImportHtml = async () => {
-    if (!htmlInput.trim()) return;
-    setHtmlLoading(true);
+  const handleImportHtml = async (rawHtml: string) => {
     setError(null);
     setFetchNote(null);
-    try {
-      const res = await importTracklistHtml(htmlInput, record.tracklistUrl);
-      setTracksText(tracksToEditableText(res.details.tracks));
-      if (res.details.genres) setGenres(res.details.genres);
-      if (res.details.date) setDate(res.details.date);
-      const cueCount = sanitizeClientTracks(res.details.tracks).filter((t) => Boolean(t.cueFormatted)).length;
-      if (cueCount > 0) {
-        setTargetPlacement('audio_caption');
-        setFetchNote(
-          `Импортированы таймкоды (${cueCount} шт.)! Переключено в «В аннотации к аудио» (таймкоды станут кликабельными в плеере).`,
-        );
-      } else {
-        setFetchNote(
-          `Импортировано из HTML: ${res.details.tracks.length} треков (без таймкодов)`,
-        );
-      }
-      setHtmlInput('');
-      setShowHtmlImport(false);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Ошибка разбора HTML');
-    } finally {
-      setHtmlLoading(false);
+    const res = await importTracklistHtml(rawHtml, record.tracklistUrl);
+    setTracksText(tracksToEditableText(res.details.tracks));
+    if (res.details.genres) setGenres(res.details.genres);
+    if (res.details.date) setDate(res.details.date);
+    const cueCount = sanitizeClientTracks(res.details.tracks).filter((t) => Boolean(t.cueFormatted)).length;
+    if (cueCount > 0) {
+      setTargetPlacement('audio_caption');
+      setFetchNote(
+        `Импортированы таймкоды (${cueCount} шт.)! Переключено в «В аннотации к аудио» (таймкоды станут кликабельными в плеере).`,
+      );
+    } else {
+      setFetchNote(`Импортировано из HTML: ${res.details.tracks.length} треков (без таймкодов)`);
     }
+    setShowHtmlImport(false);
   };
 
   const handleCoverFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -340,21 +309,12 @@ export function EditPublishedPostModal({
                   </a>
                   , нажмите <span className="font-mono">Ctrl+U → Ctrl+A → Ctrl+C</span> и вставьте код ниже:
                 </p>
-                <textarea
+                <HtmlImportForm
                   rows={3}
-                  value={htmlInput}
-                  onChange={(e) => setHtmlInput(e.target.value)}
                   placeholder="Вставьте исходный HTML страницы..."
-                  className="w-full p-2 text-xs font-mono bg-white dark:bg-[#121721] border border-slate-200 dark:border-white/10 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-sky-500"
+                  onImport={handleImportHtml}
+                  submitLabel="Загрузить треклист из HTML"
                 />
-                <button
-                  type="button"
-                  disabled={!htmlInput.trim() || htmlLoading}
-                  onClick={() => void handleImportHtml()}
-                  className="px-3 py-1.5 rounded-lg text-xs font-medium bg-sky-500 hover:bg-sky-400 disabled:opacity-40 text-white transition-colors"
-                >
-                  {htmlLoading ? 'Разбор HTML...' : 'Загрузить треклист из HTML'}
-                </button>
               </div>
             )}
           </div>

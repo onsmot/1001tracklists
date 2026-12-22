@@ -1,10 +1,8 @@
 import {
-  GENRE_OPTIONS,
   type AudioPlatform,
   type MediaSource,
   type TrackItem,
   type TracklistDetails,
-  type TracklistSummary,
 } from '../../shared/types.ts';
 import { formatCueSeconds, parseCueTextToSeconds } from './tracks.ts';
 
@@ -79,32 +77,6 @@ export function sanitizeTracklistCues(tracks: TrackItem[]): TrackItem[] {
       cueFormatted: formatCueSeconds(cueSeconds),
     };
   });
-}
-
-export function matchesGenreFilter(item: TracklistSummary, genreSlug: string): boolean {
-  if (!genreSlug) return true;
-  const opt = GENRE_OPTIONS.find((g) => g.slug === genreSlug);
-  const tokens = (opt?.label || genreSlug)
-    .toLowerCase()
-    .split(/[/,&]+|\s+/)
-    .map((t) => t.trim())
-    .filter((t) => t.length >= 3);
-  if (tokens.length === 0) return true;
-  const hay = `${item.genres} ${item.title}`.toLowerCase();
-  if (genreSlug === 'melodic-house-techno') {
-    return hay.includes('melodic house') || hay.includes('melodic techno');
-  }
-  if (genreSlug === 'house') {
-    return (
-      /\bhouse\b/i.test(hay) &&
-      !hay.includes('tech house') &&
-      !hay.includes('deep house') &&
-      !hay.includes('afro house') &&
-      !hay.includes('bass house') &&
-      !hay.includes('progressive house')
-    );
-  }
-  return tokens.every((tok) => hay.includes(tok));
 }
 
 function cleanText(text: string | null | undefined): string {

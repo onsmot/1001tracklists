@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from .job_helpers import compute_cue_status
@@ -258,9 +259,12 @@ class TrackedReleasesMixin:
         allow_remote_scrape: bool = True,
         limit: int = 3,
         min_age_seconds: int = 6 * 3600,
+        should_stop: Callable[[], bool] | None = None,
     ) -> None:
         token, channel_id = self.store.get_telegram_credentials()
         if not token or not channel_id or int(limit) <= 0:
+            return
+        if should_stop is not None and should_stop():
             return
         due = self.get_due_tracked_releases(
             limit=max(1, min(10, int(limit))),
@@ -268,8 +272,12 @@ class TrackedReleasesMixin:
             touch_updated_at=False,
         )
         for idx, rel in enumerate(due):
+            if should_stop is not None and should_stop():
+                break
             outcome = self.process_tracked_release(rel, allow_remote_scrape=allow_remote_scrape)
             if outcome == "rate_limited":
                 break
             if idx + 1 < len(due):
+                if should_stop is not None and should_stop():
+                    break
                 time.sleep(15.0)

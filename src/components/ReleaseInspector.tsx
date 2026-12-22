@@ -1,12 +1,10 @@
 import {
   Check,
-  Clock,
   ExternalLink,
   ImagePlus,
   Music2,
   Pencil,
   RotateCcw,
-  Search,
   Send,
   Upload,
   X,
@@ -15,41 +13,19 @@ import { useEffect, useRef, useState } from 'react';
 import type {
   AppSettings,
   AudioFormat,
-  AudioSearchCandidate,
   PublishedRecord,
   PublishMode,
-  TrackItem,
   TracklistDetails,
 } from '../../shared/types.ts';
-import { searchAudioCandidates } from '../api.ts';
 import { readImageFileAsDataUrl } from '../utils/imageFile.ts';
-import { hasTracklistTimecodes } from '../utils/tracks.ts';
-import { ArtworkImage, resolveArtworkSrc } from './ArtworkImage.tsx';
-
-function sanitizeClientTracks(tracks: TrackItem[]): TrackItem[] {
-  const hasAnyPositiveCue = tracks.some(
-    (t) => (t.cueSeconds !== null && t.cueSeconds > 0) || Boolean(t.cueFormatted && t.cueFormatted !== '00:00' && t.cueFormatted !== '0:00'),
-  );
-  return tracks.map((t, index) => {
-    const isZero = t.cueSeconds === 0 || t.cueFormatted === '00:00' || t.cueFormatted === '0:00';
-    const isPlaceholderZero = isZero && (!hasAnyPositiveCue || index > 0);
-    if (!isPlaceholderZero && t.cueFormatted) {
-      return t;
-    }
-    return {
-      ...t,
-      cueSeconds: isPlaceholderZero ? null : t.cueSeconds,
-      cueFormatted: isPlaceholderZero ? '' : t.cueFormatted,
-    };
-  });
-}
-
-function formatTrackPrefixClient(tr: TrackItem, index: number): string {
-  const cleaned = tr.position.trim().replace(/\.$/, '');
-  if (!cleaned) return `${String(index + 1).padStart(2, '0')}.`;
-  if (/^\d+$/.test(cleaned)) return `${cleaned}.`;
-  return cleaned;
-}
+import { ArtworkImage } from './ArtworkImage.tsx';
+import { HtmlImportForm } from './HtmlImportForm.tsx';
+import { AudioSourceControls } from './inspector/AudioSourceControls.tsx';
+import {
+  formatTrackPrefixClient,
+  sanitizeClientTracks,
+  TelegramPreviewPane,
+} from './inspector/TelegramPreviewPane.tsx';
 
 interface ReleaseInspectorProps {
   details: TracklistDetails | null;
@@ -103,14 +79,8 @@ export function ReleaseInspector({
   const [artworkError, setArtworkError] = useState<string | null>(null);
   const coverFileRef = useRef<HTMLInputElement | null>(null);
   const [showHtmlImport, setShowHtmlImport] = useState(false);
-  const [htmlInput, setHtmlInput] = useState('');
-  const [htmlImporting, setHtmlImporting] = useState(false);
-  const [htmlError, setHtmlError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState<'telegram' | 'download' | null>(null);
   const [previewTab, setPreviewTab] = useState<'tracklist' | 'telegram'>('tracklist');
-  const [searchLoading, setSearchLoading] = useState(false);
-  const [searchError, setSearchError] = useState<string | null>(null);
-  const [searchResults, setSearchResults] = useState<AudioSearchCandidate[]>([]);
 
   useEffect(() => {
     setCustomAudioUrl('');
@@ -119,33 +89,7 @@ export function ReleaseInspector({
     setShowArtworkEditor(false);
     setArtworkError(null);
     setShowHtmlImport(false);
-    setHtmlInput('');
-    setHtmlError(null);
-    setSearchResults([]);
-    setSearchError(null);
   }, [details?.id]);
-
-  const handleSearchExternalAudio = async () => {
-    if (!details) return;
-    setSearchLoading(true);
-    setSearchError(null);
-    try {
-      const res = await searchAudioCandidates({
-        title: details.setTitle || details.title,
-        performer: details.performer,
-        date: details.date,
-        duration: details.duration,
-      });
-      setSearchResults(res.candidates);
-      if (res.candidates.length === 0) {
-        setSearchError('Совпадения на внешних площадках не найдены.');
-      }
-    } catch (err) {
-      setSearchError(err instanceof Error ? err.message : 'Ошибка поиска аудио');
-    } finally {
-      setSearchLoading(false);
-    }
-  };
 
   const handleCoverFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -161,19 +105,9 @@ export function ReleaseInspector({
     }
   };
 
-  const submitHtmlImport = async (urlHint?: string) => {
-    if (!htmlInput.trim()) return;
-    setHtmlImporting(true);
-    setHtmlError(null);
-    try {
-      await onImportHtml(htmlInput, urlHint);
-      setHtmlInput('');
-      setShowHtmlImport(false);
-    } catch (err) {
-      setHtmlError(err instanceof Error ? err.message : 'Ошибка разбора HTML');
-    } finally {
-      setHtmlImporting(false);
-    }
+  const handleHtmlImport = async (html: string, urlHint?: string) => {
+    await onImportHtml(html, urlHint);
+    setShowHtmlImport(false);
   };
 
   if (loading) {
@@ -228,29 +162,16 @@ export function ReleaseInspector({
 
         <div className="pt-3 border-t border-slate-200 dark:border-white/10 space-y-2.5">
           <div className="text-xs text-slate-700 dark:text-slate-300 font-medium">
-            Быстрый обход через ваш браузер:
+            Импорт HTML из вашего браузера:
           </div>
           <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
             Откройте страницу релиза в новой вкладке, нажмите <span className="font-mono text-slate-900 dark:text-slate-200">Ctrl+U</span> (исходный код) → <span className="font-mono text-slate-900 dark:text-slate-200">Ctrl+A</span> → <span className="font-mono text-slate-900 dark:text-slate-200">Ctrl+C</span> и вставьте код ниже:
           </p>
-          <textarea
+          <HtmlImportForm
             rows={4}
-            value={htmlInput}
-            onChange={(e) => setHtmlInput(e.target.value)}
-            placeholder="Вставьте сюда исходный HTML страницы с 1001tracklists.com..."
-            className="w-full p-2.5 text-xs bg-slate-50 dark:bg-[#0B0E14] border border-slate-200 dark:border-white/10 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 font-mono focus:outline-none focus:border-sky-500"
+            onImport={(html) => handleHtmlImport(html, requestedUrl)}
+            submitLabel="Загрузить треклист из HTML"
           />
-          {htmlError && <p className="text-xs text-red-600 dark:text-red-400">{htmlError}</p>}
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={!htmlInput.trim() || htmlImporting}
-              onClick={() => void submitHtmlImport(requestedUrl)}
-              className="px-3.5 py-2 rounded-lg text-xs font-medium bg-sky-500 hover:bg-sky-400 disabled:opacity-40 text-white transition-colors"
-            >
-              {htmlImporting ? 'Разбор HTML...' : 'Загрузить треклист из HTML'}
-            </button>
-          </div>
         </div>
       </div>
     );
@@ -289,22 +210,12 @@ export function ReleaseInspector({
             <p className="text-xs text-slate-600 dark:text-slate-400">
               На странице релиза в браузере нажмите <span className="font-mono text-slate-900 dark:text-slate-200">Ctrl+U → Ctrl+A → Ctrl+C</span> и вставьте сюда:
             </p>
-            <textarea
+            <HtmlImportForm
               rows={4}
-              value={htmlInput}
-              onChange={(e) => setHtmlInput(e.target.value)}
               placeholder="<!DOCTYPE html>..."
-              className="w-full p-2.5 text-xs bg-slate-50 dark:bg-[#0B0E14] border border-slate-200 dark:border-white/10 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 font-mono focus:outline-none focus:border-sky-500"
+              onImport={(html) => handleHtmlImport(html, requestedUrl)}
+              submitLabel="Загрузить из HTML"
             />
-            {htmlError && <p className="text-xs text-red-600 dark:text-red-400">{htmlError}</p>}
-            <button
-              type="button"
-              disabled={!htmlInput.trim() || htmlImporting}
-              onClick={() => void submitHtmlImport(requestedUrl)}
-              className="px-3.5 py-2 rounded-lg text-xs font-medium bg-sky-500 hover:bg-sky-400 disabled:opacity-40 text-white transition-colors"
-            >
-              {htmlImporting ? 'Разбор HTML...' : 'Загрузить из HTML'}
-            </button>
           </div>
         )}
       </div>
@@ -312,7 +223,6 @@ export function ReleaseInspector({
   }
 
   const displayTracks = sanitizeClientTracks(details.tracks);
-  const hasTimecodes = hasTracklistTimecodes(displayTracks);
   const downloadableSources = details.mediaSources.filter((s) => s.downloadable);
   const hasAnySource = details.mediaSources.length > 0;
   const trimmedCustomUrl = customAudioUrl.trim();
@@ -336,19 +246,8 @@ export function ReleaseInspector({
     }
   };
 
-  const genreTags = settings.includeGenresHashtags && details.genres
-    ? details.genres
-        .split(/[,/]/)
-        .map((g) => g.trim().replace(/[^a-zA-Z0-9а-яА-ЯёЁ]/g, ''))
-        .filter(Boolean)
-        .slice(0, 4)
-        .map((g) => `#${g}`)
-        .join(' ')
-    : '';
-
   return (
     <div className="bg-white dark:bg-[#121721] border border-slate-200 dark:border-white/10 rounded-xl overflow-hidden flex flex-col max-h-[90vh]">
-      {/* Fixed modal title bar */}
       <div className="shrink-0 px-5 py-3.5 border-b border-slate-200 dark:border-white/10 flex items-center justify-between gap-3">
         <h2 className="text-sm sm:text-base font-semibold text-slate-900 dark:text-slate-100 leading-snug truncate">
           {details.title}
@@ -376,9 +275,7 @@ export function ReleaseInspector({
         </div>
       </div>
 
-      {/* Single unified scrollable modal body */}
       <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain">
-        {/* Header block */}
         <div className="p-5 border-b border-slate-200 dark:border-white/10">
           <div className="flex items-start gap-4">
             <div className="shrink-0 flex flex-col items-center gap-1.5">
@@ -430,455 +327,246 @@ export function ReleaseInspector({
             </div>
           </div>
 
-        {/* Format and publish mode controls */}
-        <div className="mt-4 pt-4 border-t border-slate-200 dark:border-white/10 grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div>
-            <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1.5">Формат аудио</label>
-            <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-[#0B0E14] rounded-lg border border-slate-200 dark:border-white/10">
-              {(['mp3', 'm4a'] as AudioFormat[]).map((fmt) => (
-                <button
-                  key={fmt}
-                  type="button"
-                  onClick={() => setFormat(fmt)}
-                  className={`flex-1 py-1.5 px-2.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                    format === fmt
-                      ? 'bg-sky-500 text-white'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                  }`}
-                >
-                  {fmt.toUpperCase()}
-                </button>
-              ))}
+          <div className="mt-4 pt-4 border-t border-slate-200 dark:border-white/10 grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1.5">Формат аудио</label>
+              <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-[#0B0E14] rounded-lg border border-slate-200 dark:border-white/10">
+                {(['mp3', 'm4a'] as AudioFormat[]).map((fmt) => (
+                  <button
+                    key={fmt}
+                    type="button"
+                    onClick={() => setFormat(fmt)}
+                    className={`flex-1 py-1.5 px-2.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                      format === fmt
+                        ? 'bg-sky-500 text-white'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    {fmt.toUpperCase()}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1.5">Вид поста в Telegram</label>
+              <select
+                value={publishMode}
+                onChange={(e) => setPublishMode(e.target.value as PublishMode)}
+                className="w-full h-[36px] px-2.5 text-xs bg-slate-50 dark:bg-[#0B0E14] border border-slate-200 dark:border-white/10 rounded-lg text-slate-900 dark:text-slate-200 focus:outline-none focus:border-sky-500"
+              >
+                {(Object.keys(PUBLISH_MODE_LABELS) as PublishMode[]).map((mode) => (
+                  <option key={mode} value={mode}>
+                    {PUBLISH_MODE_LABELS[mode]}
+                  </option>
+                ))}
+              </select>
             </div>
           </div>
 
-          <div>
-            <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1.5">Вид поста в Telegram</label>
-            <select
-              value={publishMode}
-              onChange={(e) => setPublishMode(e.target.value as PublishMode)}
-              className="w-full h-[36px] px-2.5 text-xs bg-slate-50 dark:bg-[#0B0E14] border border-slate-200 dark:border-white/10 rounded-lg text-slate-900 dark:text-slate-200 focus:outline-none focus:border-sky-500"
-            >
-              {(Object.keys(PUBLISH_MODE_LABELS) as PublishMode[]).map((mode) => (
-                <option key={mode} value={mode}>
-                  {PUBLISH_MODE_LABELS[mode]}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
-
-        {details.partialReason && (
-          <div className="mt-3 p-3.5 rounded-lg bg-sky-50/70 dark:bg-sky-500/10 border border-sky-200 dark:border-sky-500/25 text-xs text-slate-700 dark:text-slate-200 space-y-2.5 leading-relaxed">
-            <div>{details.partialReason}</div>
-            <div className="flex flex-wrap items-center gap-3">
-              <a
-                href={details.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-sky-600 dark:text-sky-400 hover:underline font-medium"
-              >
-                Открыть страницу на 1001Tracklists →
-              </a>
-              <button
-                type="button"
-                onClick={() => setShowHtmlImport((v) => !v)}
-                className="text-sky-700 dark:text-sky-300 underline decoration-sky-500/50 hover:text-sky-900 dark:hover:text-white"
-              >
-                {showHtmlImport ? 'Скрыть импорт HTML' : 'Предпросмотр через HTML из браузера'}
-              </button>
-            </div>
-            {showHtmlImport && (
-              <div className="pt-2 border-t border-sky-200 dark:border-sky-500/20 space-y-2">
-                <p className="text-[11px] text-slate-600 dark:text-slate-300">
-                  Откройте ссылку выше, нажмите <span className="font-mono">Ctrl+U → Ctrl+A → Ctrl+C</span> (исходный код страницы) и вставьте сюда — подтянутся все треки, таймкоды и ссылки на аудио:
-                </p>
-                <textarea
-                  rows={4}
-                  value={htmlInput}
-                  onChange={(e) => setHtmlInput(e.target.value)}
-                  placeholder="Вставьте сюда исходный HTML страницы..."
-                  className="w-full p-2.5 text-xs bg-white dark:bg-[#0B0E14] border border-sky-200 dark:border-white/15 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 font-mono focus:outline-none focus:border-sky-500"
-                />
-                {htmlError && <p className="text-xs text-red-600 dark:text-red-400">{htmlError}</p>}
+          {details.partialReason && (
+            <div className="mt-3 p-3.5 rounded-lg bg-sky-50/70 dark:bg-sky-500/10 border border-sky-200 dark:border-sky-500/25 text-xs text-slate-700 dark:text-slate-200 space-y-2.5 leading-relaxed">
+              <div>{details.partialReason}</div>
+              <div className="flex flex-wrap items-center gap-3">
+                <a
+                  href={details.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-sky-600 dark:text-sky-400 hover:underline font-medium"
+                >
+                  Открыть страницу на 1001Tracklists →
+                </a>
                 <button
                   type="button"
-                  disabled={!htmlInput.trim() || htmlImporting}
-                  onClick={() => void submitHtmlImport(details.url)}
-                  className="px-3.5 py-2 rounded-lg text-xs font-medium bg-sky-500 hover:bg-sky-400 disabled:opacity-40 text-white transition-colors"
+                  onClick={() => setShowHtmlImport((v) => !v)}
+                  className="text-sky-700 dark:text-sky-300 underline decoration-sky-500/50 hover:text-sky-900 dark:hover:text-white"
                 >
-                  {htmlImporting ? 'Разбор HTML...' : 'Загрузить треклист и ссылки из HTML'}
+                  {showHtmlImport ? 'Скрыть импорт HTML' : 'Предпросмотр через HTML из браузера'}
                 </button>
               </div>
-            )}
-          </div>
-        )}
-
-        {/* Custom Artwork editor */}
-        {showArtworkEditor && (
-          <div className="mt-3 p-3 rounded-lg bg-slate-50 dark:bg-[#0B0E14] border border-slate-200 dark:border-white/10 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <label className="text-xs font-medium text-slate-700 dark:text-slate-200">
-                Своя обложка (для поста и MP3/M4A тега)
-              </label>
-              {trimmedCustomArtwork && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCustomArtworkUrl('');
-                    setArtworkError(null);
-                  }}
-                  className="inline-flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 transition-colors"
-                >
-                  <RotateCcw className="w-3 h-3" />
-                  Вернуть исходную
-                </button>
+              {showHtmlImport && (
+                <div className="pt-2 border-t border-sky-200 dark:border-sky-500/20 space-y-2">
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                    Откройте ссылку выше, нажмите <span className="font-mono">Ctrl+U → Ctrl+A → Ctrl+C</span> (исходный код страницы) и вставьте сюда — подтянутся все треки, таймкоды и ссылки на аудио:
+                  </p>
+                  <HtmlImportForm
+                    rows={4}
+                    placeholder="Вставьте сюда исходный HTML страницы..."
+                    onImport={(html) => handleHtmlImport(html, details.url)}
+                    submitLabel="Загрузить треклист и ссылки из HTML"
+                  />
+                </div>
               )}
             </div>
-            <div className="flex flex-col sm:flex-row gap-2">
-              <input
-                type="url"
-                value={isCustomArtworkDataUrl ? '' : customArtworkUrl}
-                onChange={(e) => {
-                  setArtworkError(null);
-                  setCustomArtworkUrl(e.target.value);
-                }}
-                placeholder={
-                  isCustomArtworkDataUrl
-                    ? 'Загружен файл с компьютера (введите URL чтобы заменить)'
-                    : 'https://.../cover.jpg'
-                }
-                className="flex-1 h-9 px-3 text-xs bg-white dark:bg-[#121721] border border-slate-200 dark:border-white/10 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-sky-500"
-              />
-              <input
-                ref={coverFileRef}
-                type="file"
-                accept="image/*"
-                onChange={(e) => void handleCoverFileChange(e)}
-                className="hidden"
-              />
+          )}
+
+          {showArtworkEditor && (
+            <div className="mt-3 p-3 rounded-lg bg-slate-50 dark:bg-[#0B0E14] border border-slate-200 dark:border-white/10 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-medium text-slate-700 dark:text-slate-200">
+                  Своя обложка (для поста и MP3/M4A тега)
+                </label>
+                {trimmedCustomArtwork && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCustomArtworkUrl('');
+                      setArtworkError(null);
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 transition-colors"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    Вернуть исходную
+                  </button>
+                )}
+              </div>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="url"
+                  value={isCustomArtworkDataUrl ? '' : customArtworkUrl}
+                  onChange={(e) => {
+                    setArtworkError(null);
+                    setCustomArtworkUrl(e.target.value);
+                  }}
+                  placeholder={
+                    isCustomArtworkDataUrl
+                      ? 'Загружен файл с компьютера (введите URL чтобы заменить)'
+                      : 'https://.../cover.jpg'
+                  }
+                  className="flex-1 h-9 px-3 text-xs bg-white dark:bg-[#121721] border border-slate-200 dark:border-white/10 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-sky-500"
+                />
+                <input
+                  ref={coverFileRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={(e) => void handleCoverFileChange(e)}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => coverFileRef.current?.click()}
+                  className="h-9 px-3 rounded-lg text-xs font-medium bg-white dark:bg-[#121721] hover:bg-slate-100 dark:hover:bg-white/5 border border-slate-200 dark:border-white/10 text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  Загрузить файл
+                </button>
+              </div>
+              {artworkError && <p className="text-xs text-red-600 dark:text-red-400">{artworkError}</p>}
+            </div>
+          )}
+
+          <AudioSourceControls
+            key={details.id}
+            details={details}
+            hasAnySource={hasAnySource}
+            customAudioUrl={customAudioUrl}
+            showCustomUrl={showCustomUrl}
+            onCustomAudioUrlChange={setCustomAudioUrl}
+            onShowCustomUrl={() => setShowCustomUrl(true)}
+          />
+
+          <div className="mt-4 flex flex-col sm:flex-row gap-2.5">
+            <button
+              type="button"
+              disabled={!canStart || submitting !== null}
+              onClick={() => handleAction(true)}
+              className="flex-1 inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg text-sm font-medium bg-sky-500 hover:bg-sky-400 disabled:opacity-40 disabled:cursor-not-allowed text-white transition-colors whitespace-nowrap"
+            >
+              <Send className="w-4 h-4 shrink-0" />
+              {submitting === 'telegram' ? 'Постановка в очередь...' : 'Опубликовать в Telegram'}
+            </button>
+
+            {!telegramConfigured && (
               <button
                 type="button"
-                onClick={() => coverFileRef.current?.click()}
-                className="h-9 px-3 rounded-lg text-xs font-medium bg-white dark:bg-[#121721] hover:bg-slate-100 dark:hover:bg-white/5 border border-slate-200 dark:border-white/10 text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                onClick={onOpenSettings}
+                className="inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg text-sm font-medium bg-amber-50 dark:bg-amber-500/15 hover:bg-amber-100 dark:hover:bg-amber-500/25 border border-amber-300 dark:border-amber-500/30 text-amber-800 dark:text-amber-300 transition-colors whitespace-nowrap"
               >
-                <Upload className="w-3.5 h-3.5" />
-                Загрузить файл
+                Настройки Telegram
               </button>
-            </div>
-            {artworkError && <p className="text-xs text-red-600 dark:text-red-400">{artworkError}</p>}
-          </div>
-        )}
-
-        {/* Custom Audio URL fallback / override + Expanded external search */}
-        {(!hasAnySource || showCustomUrl) ? (
-          <div className="mt-3 space-y-2">
-            <label className="block text-xs text-slate-500 dark:text-slate-400">
-              {hasAnySource
-                ? 'Своя ссылка на аудио (заменит источник с сайта)'
-                : 'На 1001Tracklists нет ссылки — запустите поиск по площадкам или вставьте URL вручную'}
-            </label>
-            <input
-              type="url"
-              value={customAudioUrl}
-              onChange={(e) => setCustomAudioUrl(e.target.value)}
-              placeholder="https://soundcloud.com/... или https://hearthis.at/..."
-              className="w-full h-9 px-3 text-xs bg-slate-50 dark:bg-[#0B0E14] border border-slate-200 dark:border-white/10 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-sky-500"
-            />
-          </div>
-        ) : (
-          <div className="mt-2.5 flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              onClick={() => setShowCustomUrl(true)}
-              className="text-[11px] text-slate-500 dark:text-slate-400 hover:text-sky-600 dark:hover:text-sky-400 transition-colors"
-            >
-              Указать свою ссылку на аудио вручную
-            </button>
-          </div>
-        )}
-
-        <div className="mt-2.5 space-y-2">
-          <button
-            type="button"
-            disabled={searchLoading}
-            onClick={() => void handleSearchExternalAudio()}
-            className="inline-flex items-center gap-1.5 text-[11px] font-medium text-sky-600 dark:text-sky-400 hover:underline disabled:opacity-50"
-          >
-            <Search className="w-3.5 h-3.5" />
-            {searchLoading
-              ? 'Поиск на HearThis, SoundCloud, Mixcloud, Apple, YouTube...'
-              : 'Найти аудио на других сервисах'}
-          </button>
-          {searchError && (
-            <p className="text-[11px] text-amber-600 dark:text-amber-400">{searchError}</p>
-          )}
-          {searchResults.length > 0 && (
-            <div className="border border-slate-200 dark:border-white/10 rounded-lg divide-y divide-slate-100 dark:divide-white/5 bg-slate-50/70 dark:bg-[#0B0E14]">
-              {searchResults.slice(0, 6).map((cand) => (
-                <button
-                  key={cand.url}
-                  type="button"
-                  onClick={() => {
-                    setCustomAudioUrl(cand.url);
-                    setShowCustomUrl(true);
-                  }}
-                  className={`w-full px-3 py-2 text-left flex items-center justify-between gap-2 text-[11px] hover:bg-sky-50 dark:hover:bg-sky-500/10 transition-colors ${
-                    customAudioUrl === cand.url ? 'bg-sky-50 dark:bg-sky-500/15' : ''
-                  }`}
-                >
-                  <div className="min-w-0">
-                    <div className="font-medium text-slate-800 dark:text-slate-200 truncate">
-                      {cand.title || cand.url}
-                    </div>
-                    <div className="text-slate-500 dark:text-slate-400 truncate">
-                      {cand.label}{cand.uploader ? ` · ${cand.uploader}` : ''}
-                    </div>
-                  </div>
-                  <span className="font-mono tabular-nums text-sky-600 dark:text-sky-400 shrink-0">
-                    {Math.round(cand.score)} pts
-                  </span>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* Primary actions */}
-        <div className="mt-4 flex flex-col sm:flex-row gap-2.5">
-          <button
-            type="button"
-            disabled={!canStart || submitting !== null}
-            onClick={() => handleAction(true)}
-            className="flex-1 inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg text-sm font-medium bg-sky-500 hover:bg-sky-400 disabled:opacity-40 disabled:cursor-not-allowed text-white transition-colors whitespace-nowrap"
-          >
-            <Send className="w-4 h-4 shrink-0" />
-            {submitting === 'telegram' ? 'Постановка в очередь...' : 'Опубликовать в Telegram'}
-          </button>
-
-          {!telegramConfigured && (
-            <button
-              type="button"
-              onClick={onOpenSettings}
-              className="inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg text-sm font-medium bg-amber-50 dark:bg-amber-500/15 hover:bg-amber-100 dark:hover:bg-amber-500/25 border border-amber-300 dark:border-amber-500/30 text-amber-800 dark:text-amber-300 transition-colors whitespace-nowrap"
-            >
-              Настройки Telegram
-            </button>
-          )}
-        </div>
-
-        {publishedRecord && onOpenEditPublished && telegramConfigured && (
-          <button
-            type="button"
-            onClick={() => onOpenEditPublished(publishedRecord, details)}
-            className="mt-2.5 w-full inline-flex items-center justify-center gap-2 py-2 px-4 rounded-lg text-xs font-medium bg-sky-50 dark:bg-sky-500/10 hover:bg-sky-100 dark:hover:bg-sky-500/20 border border-sky-200 dark:border-sky-500/25 text-sky-700 dark:text-sky-300 transition-colors"
-          >
-            <Pencil className="w-3.5 h-3.5 shrink-0" />
-            Обновить уже опубликованный пост в Telegram (таймкоды / текст)
-          </button>
-        )}
-      </div>
-
-      {/* Sub-navigation: Tracklist vs Telegram preview */}
-      <div className="px-5 pt-3 border-b border-slate-200 dark:border-white/10 flex items-center gap-6 text-xs font-medium">
-        <button
-          type="button"
-          onClick={() => setPreviewTab('tracklist')}
-          className={`pb-2.5 border-b-2 transition-colors whitespace-nowrap ${
-            previewTab === 'tracklist'
-              ? 'border-sky-500 text-slate-900 dark:text-slate-100'
-              : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-          }`}
-        >
-          Треклист и таймкоды ({displayTracks.length})
-        </button>
-        <button
-          type="button"
-          onClick={() => setPreviewTab('telegram')}
-          className={`pb-2.5 border-b-2 transition-colors whitespace-nowrap ${
-            previewTab === 'telegram'
-              ? 'border-sky-500 text-slate-900 dark:text-slate-100'
-              : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-          }`}
-        >
-          Предпросмотр поста в Telegram
-        </button>
-      </div>
-
-      {/* Tab Body (part of the single modal scroll container) */}
-      <div>
-        {previewTab === 'tracklist' ? (
-          displayTracks.length === 0 ? (
-            <div className="p-6 text-sm text-slate-500 dark:text-slate-400 text-center">
-              В этом релизе пока нет опубликованных треков.
-            </div>
-          ) : (
-            <div className="divide-y divide-slate-100 dark:divide-white/5">
-              {displayTracks.map((tr, idx) => (
-                <div
-                  key={`${tr.position}-${idx}`}
-                  className="px-5 py-2.5 flex items-baseline gap-3 text-xs hover:bg-slate-50 dark:hover:bg-white/[0.02]"
-                >
-                  <span className="font-mono tabular-nums text-sky-600 dark:text-sky-400 w-14 shrink-0 flex items-center gap-1">
-                    {tr.cueFormatted ? (
-                      tr.cueFormatted
-                    ) : (
-                      <span className="text-slate-400 dark:text-slate-500">
-                        {formatTrackPrefixClient(tr, idx)}
-                      </span>
-                    )}
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="text-slate-800 dark:text-slate-200 leading-snug">{tr.title}</div>
-                    {tr.label && (
-                      <div className="text-[11px] text-slate-500 mt-0.5">{tr.label}</div>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
-          )
-        ) : (
-          <div className="p-5 bg-slate-100 dark:bg-[#0B0E14] space-y-3">
-            {/* 1. Cover Photo Message (in photo_then_audio mode) */}
-            {publishMode === 'photo_then_audio' && (
-              <div className="max-w-md mx-auto bg-white dark:bg-[#17212B] border border-slate-200 dark:border-white/10 rounded-xl overflow-hidden text-[13px] text-slate-900 dark:text-slate-100 shadow-xs dark:shadow-none">
-                {effectiveArtworkUrl && (
-                  <img
-                    src={resolveArtworkSrc(effectiveArtworkUrl)}
-                    alt={details.title}
-                    referrerPolicy="no-referrer"
-                    onError={(e) => {
-                      const img = e.currentTarget;
-                      if (img.dataset.fallbackTried !== '1' && img.src !== effectiveArtworkUrl) {
-                        img.dataset.fallbackTried = '1';
-                        img.src = effectiveArtworkUrl;
-                      } else {
-                        img.style.display = 'none';
-                      }
-                    }}
-                    className="w-full h-44 object-cover"
-                  />
-                )}
-                {(genreTags || details.date || settings.includeSourceLink || settings.customFooter.trim()) && (
-                  <div className="p-3.5 space-y-1">
-                    {genreTags && <div className="text-xs text-sky-600 dark:text-sky-400">{genreTags}</div>}
-                    {(details.date || settings.includeSourceLink || settings.customFooter.trim()) && (
-                      <div className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                        {details.date && <span>{details.date}</span>}
-                        {details.date && (settings.includeSourceLink || settings.customFooter.trim()) && ' · '}
-                        {settings.includeSourceLink && (
-                          <span className="text-sky-600 dark:text-sky-400">1001Tracklists</span>
-                        )}
-                        {settings.includeSourceLink && settings.customFooter.trim() && ' · '}
-                        {settings.customFooter.trim() && <span>{settings.customFooter.trim()}</span>}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
             )}
+          </div>
 
-            {/* 2. Audio Message + Comments Tracklist */}
-            <div className="max-w-md mx-auto bg-white dark:bg-[#17212B] border border-slate-200 dark:border-white/10 rounded-xl overflow-hidden text-[13px] text-slate-900 dark:text-slate-100 shadow-xs dark:shadow-none">
-              <div className="p-3.5 space-y-2.5">
-                <div className="flex items-center gap-3 p-2.5 rounded-lg bg-slate-100 dark:bg-[#232E3C]">
-                  <ArtworkImage src={effectiveArtworkUrl} alt={details.title} className="w-10 h-10" />
-                  <div className="min-w-0 flex-1">
-                    <div className="font-medium text-xs truncate">{details.setTitle}</div>
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                      {details.performer} · {format.toUpperCase()}
-                    </div>
-                  </div>
-                  <Clock className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
-                </div>
+          {publishedRecord && onOpenEditPublished && telegramConfigured && (
+            <button
+              type="button"
+              onClick={() => onOpenEditPublished(publishedRecord, details)}
+              className="mt-2.5 w-full inline-flex items-center justify-center gap-2 py-2 px-4 rounded-lg text-xs font-medium bg-sky-50 dark:bg-sky-500/10 hover:bg-sky-100 dark:hover:bg-sky-500/20 border border-sky-200 dark:border-sky-500/25 text-sky-700 dark:text-sky-300 transition-colors"
+            >
+              <Pencil className="w-3.5 h-3.5 shrink-0" />
+              Обновить уже опубликованный пост в Telegram (таймкоды / текст)
+            </button>
+          )}
+        </div>
 
-                {publishMode !== 'photo_then_audio' &&
-                  (genreTags || details.date || settings.includeSourceLink || settings.customFooter.trim()) && (
-                    <div className="space-y-1">
-                      {genreTags && <div className="text-xs text-sky-600 dark:text-sky-400">{genreTags}</div>}
-                      {(details.date || settings.includeSourceLink || settings.customFooter.trim()) && (
-                        <div className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                          {details.date && <span>{details.date}</span>}
-                          {details.date && (settings.includeSourceLink || settings.customFooter.trim()) && ' · '}
-                          {settings.includeSourceLink && (
-                            <span className="text-sky-600 dark:text-sky-400">1001Tracklists</span>
-                          )}
-                          {settings.includeSourceLink && settings.customFooter.trim() && ' · '}
-                          {settings.customFooter.trim() && <span>{settings.customFooter.trim()}</span>}
-                        </div>
-                      )}
-                    </div>
-                  )}
+        <div className="px-5 pt-3 border-b border-slate-200 dark:border-white/10 flex items-center gap-6 text-xs font-medium">
+          <button
+            type="button"
+            onClick={() => setPreviewTab('tracklist')}
+            className={`pb-2.5 border-b-2 transition-colors whitespace-nowrap ${
+              previewTab === 'tracklist'
+                ? 'border-sky-500 text-slate-900 dark:text-slate-100'
+                : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+            }`}
+          >
+            Треклист и таймкоды ({displayTracks.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setPreviewTab('telegram')}
+            className={`pb-2.5 border-b-2 transition-colors whitespace-nowrap ${
+              previewTab === 'telegram'
+                ? 'border-sky-500 text-slate-900 dark:text-slate-100'
+                : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+            }`}
+          >
+            Предпросмотр поста в Telegram
+          </button>
+        </div>
 
-                {publishMode === 'photo_then_audio' && displayTracks.length > 0 && (
-                  <div className="pt-2 border-t border-slate-200 dark:border-white/10 space-y-1.5">
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="text-sky-600 dark:text-sky-400 font-medium">
-                        {hasTimecodes
-                          ? 'Комментарий к аудио · кликабельные таймкоды:'
-                          : 'В комментариях к аудио (без таймкодов треклист отправляется в комментарии):'}
-                      </span>
-                      {!hasTimecodes && (
-                        <span className="text-[10px] text-amber-600 dark:text-amber-400 font-sans">
-                          без таймкодов
+        <div>
+          {previewTab === 'tracklist' ? (
+            displayTracks.length === 0 ? (
+              <div className="p-6 text-sm text-slate-500 dark:text-slate-400 text-center">
+                В этом релизе пока нет опубликованных треков.
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-white/5">
+                {displayTracks.map((tr, idx) => (
+                  <div
+                    key={`${tr.position}-${idx}`}
+                    className="px-5 py-2.5 flex items-baseline gap-3 text-xs hover:bg-slate-50 dark:hover:bg-white/[0.02]"
+                  >
+                    <span className="font-mono tabular-nums text-sky-600 dark:text-sky-400 w-14 shrink-0 flex items-center gap-1">
+                      {tr.cueFormatted ? (
+                        tr.cueFormatted
+                      ) : (
+                        <span className="text-slate-400 dark:text-slate-500">
+                          {formatTrackPrefixClient(tr, idx)}
                         </span>
                       )}
-                    </div>
-                    <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-[#1E2A38] border border-slate-200/80 dark:border-transparent space-y-1 text-xs leading-relaxed">
-                      <div className="font-semibold text-slate-800 dark:text-slate-200">Треклист:</div>
-                      {displayTracks.slice(0, 12).map((t, i) => (
-                        <div key={i} className="text-slate-700 dark:text-slate-300">
-                          {t.cueFormatted ? (
-                            <span className="font-mono text-sky-600 dark:text-sky-400 underline decoration-sky-500/40 dark:decoration-sky-400/40 mr-1.5">
-                              {t.cueFormatted}
-                            </span>
-                          ) : (
-                            <span className="font-mono text-slate-500 dark:text-slate-400 mr-1.5">
-                              {formatTrackPrefixClient(t, i)}
-                            </span>
-                          )}
-                          {t.title}
-                        </div>
-                      ))}
-                      {displayTracks.length > 12 && (
-                        <div className="text-slate-500 dark:text-slate-400 italic">
-                          ...и ещё {displayTracks.length - 12} треков
-                        </div>
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-slate-800 dark:text-slate-200 leading-snug">{tr.title}</div>
+                      {tr.label && (
+                        <div className="text-[11px] text-slate-500 mt-0.5">{tr.label}</div>
                       )}
                     </div>
                   </div>
-                )}
-
-                {publishMode === 'audio_with_tracklist' && displayTracks.length > 0 && (
-                  <div className="pt-1 space-y-1 text-xs leading-relaxed">
-                    <div className="font-semibold text-slate-800 dark:text-slate-200">Треклист:</div>
-                    {displayTracks.slice(0, 12).map((t, i) => (
-                      <div key={i} className="text-slate-700 dark:text-slate-300">
-                        {t.cueFormatted ? (
-                          <span className="font-mono text-sky-600 dark:text-sky-400 underline decoration-sky-500/40 dark:decoration-sky-400/40 mr-1.5">
-                            {t.cueFormatted}
-                          </span>
-                        ) : (
-                          <span className="font-mono text-slate-500 dark:text-slate-400 mr-1.5">
-                            {formatTrackPrefixClient(t, i)}
-                          </span>
-                        )}
-                        {t.title}
-                      </div>
-                    ))}
-                    {displayTracks.length > 12 && (
-                      <div className="text-slate-500 dark:text-slate-400 italic">
-                        ...и ещё {displayTracks.length - 12} треков
-                      </div>
-                    )}
-                  </div>
-                )}
+                ))}
               </div>
-            </div>
-          </div>
-        )}
-      </div>
+            )
+          ) : (
+            <TelegramPreviewPane
+              details={details}
+              displayTracks={displayTracks}
+              effectiveArtworkUrl={effectiveArtworkUrl}
+              format={format}
+              publishMode={publishMode}
+              settings={settings}
+            />
+          )}
+        </div>
       </div>
     </div>
   );
