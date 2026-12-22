@@ -6,8 +6,8 @@ import re
 import urllib.parse
 from typing import Any
 
-from .media import validate_external_media_url
-from .models import MediaSource, TrackItem, TracklistSummary
+from ..media import validate_external_media_url
+from ..models import MediaSource, TrackItem, TracklistSummary
 
 
 def build_custom_media_source(raw_url: str) -> MediaSource:

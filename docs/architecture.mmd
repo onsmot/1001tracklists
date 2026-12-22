@@ -10,7 +10,7 @@ flowchart TD
         SCHED["Планировщик<br/>(ENRICH_MODE: hybrid / external / local)"]
         PUB["Worker 3 — Publisher<br/>(строгий queue_order ASC)"]
         MEDIA["worker/media/ + worker/search/<br/>yt-dlp · bgutil · ffmpeg"]
-        TG_OUT["worker/telegram/ + mtproto_client.py<br/>Bot API <= 48 МБ · Telethon <= 2 ГБ"]
+        TG_OUT["worker/telegram/ (вкл. mtproto_client.py)<br/>Bot API <= 48 МБ · Telethon <= 2 ГБ"]
     end
 
     subgraph GHA["GitHub Actions (stateless)"]

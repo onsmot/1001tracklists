@@ -6,6 +6,7 @@ import re
 import threading
 from typing import Any
 
+from ..config import parse_bool
 from ..media import validate_external_media_url
 from ..models import TracklistSummary
 from ..parsing import assert_safe_tracklist_url, matches_genre_filter
@@ -20,8 +21,8 @@ def handle_get_tracklists(
     qs: dict[str, list[str]],
 ) -> tuple[int, dict[str, Any]]:
     genre = (qs.get("genre", [""])[0] or "").strip()
-    only_audio = (qs.get("onlyAudio", ["1"])[0] or "1").lower() in ("1", "true", "yes")
-    refresh = (qs.get("refresh", ["0"])[0] or "0").lower() in ("1", "true", "yes")
+    only_audio = parse_bool(qs.get("onlyAudio", ["1"])[0], default=True)
+    refresh = parse_bool(qs.get("refresh", ["0"])[0], default=False)
     feed_cache = state.store.get_feed_cache()
     raw_items: list[TracklistSummary] = []
     if refresh or not feed_cache or not feed_cache.get("items"):

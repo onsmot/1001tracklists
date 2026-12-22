@@ -6,7 +6,7 @@ from dataclasses import replace
 from typing import Any
 
 from ..auth import parse_cookies_payload
-from ..job_runner import compute_cue_status
+from ..jobs import compute_cue_status
 from ..media import validate_external_media_url
 from ..models import AppSettings
 from ..telegram import build_telegram_post_texts, delete_telegram_messages, update_published_telegram_post

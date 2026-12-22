@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 import sys
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger("audioPipeline")
 
 YOUTUBE_AUTH_COOKIE_NAMES = {
     "LOGIN_INFO",
@@ -186,8 +189,8 @@ def inspect_youtube_cookies_file(file_path: str | Path) -> dict[str, Any]:
                 youtube_rows += 1
                 if name in YOUTUBE_AUTH_COOKIE_NAMES:
                     has_auth = True
-    except Exception:
-        pass
+    except OSError as exc:
+        logger.debug("Could not inspect YouTube cookies file %s: %s", cookies_path, exc)
     return {"total_rows": total_rows, "youtube_rows": youtube_rows, "has_auth_cookies": has_auth}
 
 

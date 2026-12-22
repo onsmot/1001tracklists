@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from ..models import PublishedRecord, TelegramTracklistTarget
 from .bot_api import delete_telegram_messages, fetch_channel_chat_info, telegram_request
 from .formatting import compact_tracks_text, split_telegram_chunks
+
+logger = logging.getLogger("telegram")
 
 
 def safe_edit_caption(token: str, chat_id: str, msg_id: int, caption: str) -> None:
@@ -132,8 +135,8 @@ def update_published_telegram_post(
                 safe_edit_text(token, reply_chat, old_ids[idx], chunk)
                 new_ids.append(old_ids[idx])
                 continue
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Could not edit comment chunk %s, sending new message: %s", old_ids[idx], exc)
         payload: dict[str, Any] = {
             "chat_id": reply_chat,
             "text": chunk,

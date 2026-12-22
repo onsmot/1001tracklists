@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import time
 import urllib.error
 import urllib.request
@@ -15,6 +16,8 @@ except ImportError:  # pragma: no cover
     httpx = None  # type: ignore
 
 from .formatting import format_network_error
+
+logger = logging.getLogger("telegram")
 
 BOT_API_SAFE_LIMIT_BYTES = 48 * 1024 * 1024
 _RETRYABLE_NET_ERRORS: tuple[type[BaseException], ...] = (
@@ -118,8 +121,8 @@ def telegram_multipart_upload(
         for fh in opened_files:
             try:
                 fh.close()
-            except Exception:
-                pass
+            except OSError as exc:
+                logger.debug("Failed to close upload file handle: %s", exc)
 
 
 def delete_telegram_messages(token: str, chat_id: str | int, message_ids: list[int]) -> int:
@@ -131,8 +134,8 @@ def delete_telegram_messages(token: str, chat_id: str | int, message_ids: list[i
         try:
             telegram_request(token, "deleteMessage", {"chat_id": str(chat_id), "message_id": int(mid)})
             deleted += 1
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("deleteMessage(%s, %s) failed: %s", chat_id, mid, exc)
     return deleted
 
 

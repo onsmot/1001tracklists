@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from pathlib import Path
 from typing import Any, Callable
 
 from ..models import AppSettings, PublishedRecord, TelegramTracklistTarget, TracklistDetails
-from ..mtproto_client import send_audio_via_mtproto
+from .mtproto_client import send_audio_via_mtproto
 from .bot_api import (
     BOT_API_SAFE_LIMIT_BYTES,
     delete_telegram_messages,
@@ -23,6 +24,68 @@ from .formatting import (
     split_telegram_chunks,
 )
 from .post_manager import safe_edit_caption
+
+logger = logging.getLogger("telegram")
+
+
+def _send_audio_parts(
+    *,
+    token: str,
+    channel_id: str,
+    audio_paths: list[str],
+    thumb_path: str | None,
+    set_title: str,
+    performer: str,
+    duration_seconds: int,
+    caption_for_part: Callable[[int, str], str],
+    mtproto: dict[str, Any] | None,
+    on_session_updated: Callable[[str], None] | None,
+    on_progress: Callable[[str], None] | None,
+) -> int:
+    """Upload one or more audio parts and return the first message ID (or 0)."""
+    first_msg_id = 0
+    total = len(audio_paths)
+    for idx, ap in enumerate(audio_paths):
+        part_title = f"{set_title} (Part {idx + 1}/{total})" if total > 1 else set_title
+        msg_id = _send_single_audio(
+            token=token,
+            channel_id=channel_id,
+            audio_path=ap,
+            thumb_path=thumb_path,
+            title=part_title,
+            performer=performer,
+            duration_seconds=duration_seconds,
+            caption=caption_for_part(idx, part_title),
+            part_index=idx,
+            total_parts=total,
+            mtproto=mtproto,
+            on_session_updated=on_session_updated,
+            on_progress=on_progress,
+        )
+        if idx == 0:
+            first_msg_id = msg_id
+    return first_msg_id
+
+
+def _try_send_comment(
+    *,
+    token: str,
+    linked_chat_id: str | int | None,
+    anchor_id: int,
+    tracklist_html: str,
+    wait_for_forward: Callable[[int], tuple[int, int] | None],
+) -> TelegramTracklistTarget | None:
+    if not linked_chat_id or not tracklist_html or not anchor_id:
+        return None
+    forwarded = wait_for_forward(anchor_id)
+    if not forwarded:
+        return None
+    d_chat, d_msg = forwarded
+    try:
+        return _send_comment_chunks(token, d_chat, d_msg, tracklist_html)
+    except Exception as exc:
+        logger.warning("Не удалось отправить комментарий (%s): %s", d_chat, exc)
+        return None
 
 
 def _send_comment_chunks(
@@ -223,34 +286,22 @@ def publish_to_telegram(
         photo_message_id = primary_message_id
 
         has_tc = has_tracklist_timecodes(details.tracks)
-        first_audio_msg_id = 0
-        for idx, ap in enumerate(audio_paths):
-            part_title = (
-                f"{details.set_title} (Part {idx + 1}/{len(audio_paths)})"
-                if len(audio_paths) > 1
-                else details.set_title
-            )
-            msg_id = _send_single_audio(
-                token=token,
-                channel_id=channel_id,
-                audio_path=ap,
-                thumb_path=thumb_path,
-                title=part_title,
-                performer=details.performer,
-                duration_seconds=duration_seconds,
-                caption="",
-                part_index=idx,
-                total_parts=len(audio_paths),
-                mtproto=mtproto,
-                on_session_updated=on_session_updated,
-                on_progress=on_progress,
-            )
-            if idx == 0:
-                first_audio_msg_id = msg_id
+        first_audio_msg_id = _send_audio_parts(
+            token=token,
+            channel_id=channel_id,
+            audio_paths=audio_paths,
+            thumb_path=thumb_path,
+            set_title=details.set_title,
+            performer=details.performer,
+            duration_seconds=duration_seconds,
+            caption_for_part=lambda _idx, _title: "",
+            mtproto=mtproto,
+            on_session_updated=on_session_updated,
+            on_progress=on_progress,
+        )
         if first_audio_msg_id:
             audio_message_id = first_audio_msg_id
 
-        # Always place tracklist + 1001Tracklists link in comments (audio if present, else cover).
         comment_anchor_id = first_audio_msg_id or photo_message_id or 0
         if tracklist_html and comment_anchor_id:
             if on_progress:
@@ -259,18 +310,14 @@ def publish_to_telegram(
                     if has_tc
                     else "Публикация треклиста в комментариях..."
                 )
-            commented = False
-            if linked_chat_id:
-                forwarded = wait_for_forward(comment_anchor_id)
-                if forwarded:
-                    d_chat, d_msg = forwarded
-                    try:
-                        tracklist_target = _send_comment_chunks(token, d_chat, d_msg, tracklist_html)
-                        commented = True
-                    except Exception as exc:
-                        print(f"[telegram] Не удалось отправить комментарий ({d_chat}): {exc}")
-
-            if not commented and first_audio_msg_id:
+            tracklist_target = _try_send_comment(
+                token=token,
+                linked_chat_id=linked_chat_id,
+                anchor_id=comment_anchor_id,
+                tracklist_html=tracklist_html,
+                wait_for_forward=wait_for_forward,
+            )
+            if tracklist_target is None and first_audio_msg_id:
                 fb_cap = (
                     tracklist_html
                     if len(tracklist_html) <= 1024
@@ -293,38 +340,26 @@ def publish_to_telegram(
                             placement="audio_caption",
                             message_ids=[first_audio_msg_id],
                         )
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.warning("Fallback editMessageCaption failed for %s: %s", first_audio_msg_id, exc)
 
     elif publish_mode == "audio_with_tracklist":
         fits_caption = len(full_caption_html) <= 1024
-        first_audio_msg_id = 0
-        for idx, ap in enumerate(audio_paths):
-            part_title = (
-                f"{details.set_title} (Part {idx + 1}/{len(audio_paths)})"
-                if len(audio_paths) > 1
-                else details.set_title
-            )
-            cap = (full_caption_html if fits_caption else header_html) if idx == 0 else part_title
-            msg_id = _send_single_audio(
-                token=token,
-                channel_id=channel_id,
-                audio_path=ap,
-                thumb_path=thumb_path,
-                title=part_title,
-                performer=details.performer,
-                duration_seconds=duration_seconds,
-                caption=cap,
-                part_index=idx,
-                total_parts=len(audio_paths),
-                mtproto=mtproto,
-                on_session_updated=on_session_updated,
-                on_progress=on_progress,
-            )
-            if idx == 0:
-                primary_message_id = msg_id
-                first_audio_msg_id = msg_id
+        first_audio_msg_id = _send_audio_parts(
+            token=token,
+            channel_id=channel_id,
+            audio_paths=audio_paths,
+            thumb_path=thumb_path,
+            set_title=details.set_title,
+            performer=details.performer,
+            duration_seconds=duration_seconds,
+            caption_for_part=lambda idx, pt: (full_caption_html if fits_caption else header_html) if idx == 0 else pt,
+            mtproto=mtproto,
+            on_session_updated=on_session_updated,
+            on_progress=on_progress,
+        )
         if first_audio_msg_id:
+            primary_message_id = first_audio_msg_id
             audio_message_id = first_audio_msg_id
             if fits_caption:
                 tracklist_target = TelegramTracklistTarget(
@@ -332,51 +367,39 @@ def publish_to_telegram(
                     placement="audio_caption",
                     message_ids=[first_audio_msg_id],
                 )
-
         if not fits_caption and tracklist_html and first_audio_msg_id:
-            commented = False
-            if linked_chat_id:
-                forwarded = wait_for_forward(first_audio_msg_id)
-                if forwarded:
-                    d_chat, d_msg = forwarded
-                    try:
-                        tracklist_target = _send_comment_chunks(token, d_chat, d_msg, tracklist_html)
-                        commented = True
-                    except Exception:
-                        commented = False
-            if not commented:
+            tracklist_target = _try_send_comment(
+                token=token,
+                linked_chat_id=linked_chat_id,
+                anchor_id=first_audio_msg_id,
+                tracklist_html=tracklist_html,
+                wait_for_forward=wait_for_forward,
+            )
+            if tracklist_target is None:
                 tracklist_target = _send_comment_chunks(token, channel_id, first_audio_msg_id, tracklist_html)
 
     else:
-        for idx, ap in enumerate(audio_paths):
-            part_title = (
-                f"{details.set_title} (Part {idx + 1}/{len(audio_paths)})"
-                if len(audio_paths) > 1
-                else details.set_title
+        first_audio_msg_id = _send_audio_parts(
+            token=token,
+            channel_id=channel_id,
+            audio_paths=audio_paths,
+            thumb_path=thumb_path,
+            set_title=details.set_title,
+            performer=details.performer,
+            duration_seconds=duration_seconds,
+            caption_for_part=lambda idx, pt: full_caption_html[:1024] if idx == 0 else pt,
+            mtproto=mtproto,
+            on_session_updated=on_session_updated,
+            on_progress=on_progress,
+        )
+        if first_audio_msg_id:
+            primary_message_id = first_audio_msg_id
+            audio_message_id = first_audio_msg_id
+            tracklist_target = TelegramTracklistTarget(
+                chat_id=numeric_channel_id,
+                placement="audio_caption",
+                message_ids=[first_audio_msg_id],
             )
-            msg_id = _send_single_audio(
-                token=token,
-                channel_id=channel_id,
-                audio_path=ap,
-                thumb_path=thumb_path,
-                title=part_title,
-                performer=details.performer,
-                duration_seconds=duration_seconds,
-                caption=full_caption_html[:1024] if idx == 0 else part_title,
-                part_index=idx,
-                total_parts=len(audio_paths),
-                mtproto=mtproto,
-                on_session_updated=on_session_updated,
-                on_progress=on_progress,
-            )
-            if idx == 0:
-                primary_message_id = msg_id
-                audio_message_id = msg_id
-                tracklist_target = TelegramTracklistTarget(
-                    chat_id=numeric_channel_id,
-                    placement="audio_caption",
-                    message_ids=[msg_id],
-                )
 
     if not primary_message_id and not audio_paths:
         if on_progress:
@@ -398,13 +421,13 @@ def publish_to_telegram(
                 primary_message_id = int(sent["message_id"])
 
         if linked_chat_id and tracklist_html and primary_message_id:
-            forwarded = wait_for_forward(primary_message_id)
-            if forwarded:
-                d_chat, d_msg = forwarded
-                try:
-                    tracklist_target = _send_comment_chunks(token, d_chat, d_msg, tracklist_html)
-                except Exception:
-                    pass
+            tracklist_target = _try_send_comment(
+                token=token,
+                linked_chat_id=linked_chat_id,
+                anchor_id=primary_message_id,
+                tracklist_html=tracklist_html,
+                wait_for_forward=wait_for_forward,
+            )
 
     if not primary_message_id:
         raise RuntimeError("Не удалось отправить ни одного сообщения в Telegram-канал.")

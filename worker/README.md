@@ -18,18 +18,19 @@
 | Путь | Назначение |
 | --- | --- |
 | `main.py` | Точка входа VPS: восстановление задач, регистрация вебхука, цикл очереди и автоопроса, `SIGINT`/`SIGTERM`. |
-| `job_runner.py` | Оркестратор очереди: прямой порядок (`queue_order ASC`), изоляция сбоев, глобальная пауза при `RateLimitError`, разовый сбор страницы с кэшем в SQLite. |
-| `scraper.py` | HTTP-клиент 1001Tracklists: `curl_cffi` → `httpx` → `urllib`, пауза `4.5с`, нарастающий бэкофф при `overuse` (`15 → 30 → 60 мин`). |
+| `config.py` | Общие хелперы чтения env-переменных и парсинга флагов (`parse_bool`, `env_str`, `env_bool`, `env_int`). |
+| `logging_setup.py` | Единая настройка структурированного логирования (`configure_logging`). |
 | `auth.py` | Безопасность: `scrypt`-хеш пароля, in-memory Bearer-сессии, HMAC-проверка Telegram WebApp `initData`, разбор Netscape cookies. |
-| `telegram_webhook.py` | Обработка `POST /webhook/telegram`: сохранение `is_automatic_forward` и команды администратора (`/status`, `/queue`, `/poll`, `/publish`). |
-| `mtproto_client.py` | Отправка аудио >48 МБ (до 2 ГБ) через Telethon MTProto с автосохранением сессии. |
 | `models.py` | Typed dataclasses (`PublishJob`, `PublishedRecord`, `TracklistDetails`, `TrackItem`, `MediaSource`, `AppSettings` и др.). |
 | `utils.py` | Общие утилиты: `utc_now_iso`, `iso_after_seconds`, `parse_iso_timestamp`, `normalize_chat_key`, `mask_secret`. |
+| **`jobs/`** | `runner.py` (оркестратор очереди `queue_order ASC`), `intake.py` (Collector/Enricher), `tracked.py` (трекинг релизов), `helpers.py`, `__init__.py`. |
+| **`scraping/`** | `scraper.py` (HTTP-клиент 1001Tracklists: `curl_cffi` → `httpx` → `urllib`, бэкофф при `overuse`), `browser_fetcher.py` (Camoufox fallback), `__init__.py`. |
+| **`gha/`** | `main.py` (CLI `--mode collect/enrich/all`), `collect.py` (Worker 1), `enrich.py` (Worker 2 + tracked), `client.py`, `trigger.py`, `__init__.py`. |
 | **`store/`** | `base.py` (`BaseRepository`), `schema.py`, `settings_repo.py`, `jobs_repo.py`, `history_repo.py`, `cache_repo.py`, `__init__.py` (`LocalStore`). |
 | **`search/`** | `base.py` (`AudioSearchProvider` ABC + скоринг + варианты запросов Mixcloud), `providers.py`, `engine.py` (DI `providers=`), `__init__.py`. |
 | **`parsing/`** | `url_utils.py`, `cues.py`, `mixcloud.py`, `listing_parser.py`, `details_parser.py`, `__init__.py` (чистый парсинг без сети). |
 | **`media/`** | `security.py`, `ffmpeg_tools.py`, `hearthis.py`, `bbc.py`, `strategies.py`, `downloader.py`, `__init__.py`. |
-| **`telegram/`** | `formatting.py`, `bot_api.py`, `publisher.py`, `post_manager.py`, `__init__.py`. |
+| **`telegram/`** | `formatting.py`, `bot_api.py`, `publisher.py`, `post_manager.py`, `webhook.py`, `mtproto_client.py`, `__init__.py`. |
 | **`http_api/`** | `state.py`, `responses.py` (`BaseApiHandler`), `post_handlers.py`, `routes.py` (`SetCastHandler`), `server.py`, `__init__.py`. |
 
 ### Тонкие фасады совместимости

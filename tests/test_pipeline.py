@@ -11,9 +11,9 @@ import urllib.request
 from pathlib import Path
 
 from worker.http_api import SetCastServerState, create_http_server
-from worker.job_runner import JobRunner, build_last_added_chronological_batch
+from worker.jobs import JobRunner, build_last_added_chronological_batch
 from worker.models import TracklistSummary
-from worker.scraper import ScraperClient
+from worker.scraping import ScraperClient
 from worker.store import LocalStore
 
 

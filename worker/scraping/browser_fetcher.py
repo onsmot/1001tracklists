@@ -6,7 +6,7 @@ Runs a real anti-detect Firefox engine inside Xvfb (``headless="virtual"``)
 routed through the same HTTP proxy so interactive and invisible challenges can
 resolve, records challenge diagnostics on failure, and captures session cookies
 (including ``cf_clearance`` and ``guid``) + User-Agent for safe reuse by
-:class:`~worker.scraper.ScraperClient`.
+:class:`~worker.scraping.scraper.ScraperClient`.
 
 The ``camoufox`` package is imported lazily so lightweight environments (tests,
 GitHub Actions collector) keep working with zero extra dependencies.
@@ -15,14 +15,17 @@ GitHub Actions collector) keep working with zero extra dependencies.
 from __future__ import annotations
 
 import importlib.util
-import os
+import logging
 import re
 import threading
 import time
 import urllib.parse
 from typing import Any
 
-from .parsing import classify_challenge_type, is_anti_bot_response
+from ..config import env_bool
+from ..parsing import classify_challenge_type, is_anti_bot_response
+
+logger = logging.getLogger("browser_fetcher")
 
 _BROWSER_LOCK = threading.Lock()
 _SESSION_LOCK = threading.Lock()
@@ -57,8 +60,7 @@ _FATAL_PAGE_ERRORS = (
 
 def is_browser_fallback_available() -> bool:
     """Return ``True`` when Camoufox/Camoucat fallback is enabled and installed."""
-    flag = (os.environ.get("ENABLE_BROWSER_FALLBACK") or "1").strip().lower()
-    if flag in ("0", "false", "no", "off"):
+    if not env_bool("ENABLE_BROWSER_FALLBACK", True):
         return False
     return (
         importlib.util.find_spec("camoufox") is not None
@@ -112,7 +114,8 @@ def _extract_cookies_dict(page) -> tuple[dict[str, str], list[dict[str, Any]]]:
             if name and value:
                 parsed[name] = value
         return parsed, raw_cookies
-    except Exception:
+    except Exception as exc:
+        logger.debug("Failed to read browser cookies: %s", exc)
         return {}, []
 
 
@@ -122,8 +125,8 @@ def _extract_user_agent(page) -> str:
             ua = page.evaluate("() => navigator.userAgent")
             if isinstance(ua, str):
                 return ua.strip()
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Failed to read browser userAgent: %s", exc)
     return ""
 
 
@@ -208,8 +211,7 @@ def _should_use_geoip(proxy_cfg: dict[str, str] | None) -> bool:
     """
     if proxy_cfg is None:
         return False
-    flag = (os.environ.get("CAMOUFOX_GEOIP") or "0").strip().lower()
-    return flag in ("1", "true", "yes", "on")
+    return env_bool("CAMOUFOX_GEOIP", False)
 
 
 def _try_click_turnstile(page, wait_ms: int = 3000) -> bool:
@@ -231,10 +233,10 @@ def _try_click_turnstile(page, wait_ms: int = 3000) -> bool:
             frame = page.frame_locator(_TURNSTILE_IFRAME_SELECTOR).first
             cb = frame.locator('input[type="checkbox"], label, .mark').first
             cb.click(timeout=min(1500, wait_ms))
-            print("[browser_fetcher] Turnstile click via iframe locator")
+            logger.info("Turnstile click via iframe locator")
             return True
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Iframe locator click unavailable: %s", exc)
 
     # 2) Fall back to clicking the left checkbox offset of the iframe or container box.
     for selector in (_TURNSTILE_IFRAME_SELECTOR, _TURNSTILE_SELECTOR):
@@ -244,8 +246,8 @@ def _try_click_turnstile(page, wait_ms: int = 3000) -> bool:
             try:
                 if callable(getattr(widget, "scroll_into_view_if_needed", None)):
                     widget.scroll_into_view_if_needed(timeout=min(1500, wait_ms))
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("scroll_into_view_if_needed skipped: %s", exc)
             box = widget.bounding_box()
             if not box or box.get("width", 0) <= 0 or box.get("height", 0) <= 0:
                 continue
@@ -254,13 +256,17 @@ def _try_click_turnstile(page, wait_ms: int = 3000) -> bool:
             click_x = box["x"] + offset_x
             click_y = box["y"] + box["height"] / 2
             page.mouse.click(click_x, click_y)
-            print(
-                f"[browser_fetcher] Turnstile click via coords "
-                f"({click_x:.1f}, {click_y:.1f}) in box {box['width']:.0f}x{box['height']:.0f} "
-                f"selector={selector!r}"
+            logger.info(
+                "Turnstile click via coords (%.1f, %.1f) in box %.0fx%.0f selector=%r",
+                click_x,
+                click_y,
+                box["width"],
+                box["height"],
+                selector,
             )
             return True
-        except Exception:
+        except Exception as exc:
+            logger.debug("Turnstile selector %r not clickable yet: %s", selector, exc)
             continue
     return False
 
@@ -285,12 +291,7 @@ def fetch_html_with_browser(
     """
     Camoufox = _import_camoufox()
 
-    disable_coop = (os.environ.get("CAMOUFOX_DISABLE_COOP") or "0").strip().lower() in (
-        "1",
-        "true",
-        "yes",
-        "on",
-    )
+    disable_coop = env_bool("CAMOUFOX_DISABLE_COOP", False)
     proxy_cfg = parse_proxy_for_playwright(proxy_url)
     kwargs: dict[str, Any] = {
         "headless": "virtual",
@@ -321,14 +322,14 @@ def fetch_html_with_browser(
                     if main_frame is not None and getattr(req, "frame", None) is not main_frame:
                         return
                     latest_status[0] = int(resp.status)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Response status listener error: %s", exc)
 
             try:
                 if callable(getattr(page, "on", None)):
                     page.on("response", _on_response)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Failed to register response listener: %s", exc)
 
             try:
                 resp = page.goto(
@@ -376,12 +377,16 @@ def fetch_html_with_browser(
                     if "limited due to overuse" in html.lower():
                         _, raw_cookies = _extract_cookies_dict(page)
                         diag = diagnose_challenge_html(status, html, cookies=raw_cookies)
-                        print(
-                            f"[browser_fetcher] Blocked on {final_url}: "
-                            f"type={diag['challenge_type']} status={diag['status']} "
-                            f"title={diag['title']!r} len={diag['html_len']} "
-                            f"cf_clearance={diag['has_cf_clearance']} "
-                            f"iframe={diag['has_turnstile_iframe']} clicks={clicks_done}"
+                        logger.warning(
+                            "Blocked on %s: type=%s status=%s title=%r len=%s cf_clearance=%s iframe=%s clicks=%s",
+                            final_url,
+                            diag["challenge_type"],
+                            diag["status"],
+                            diag["title"],
+                            diag["html_len"],
+                            diag["has_cf_clearance"],
+                            diag["has_turnstile_iframe"],
+                            clicks_done,
                         )
                         return status, final_url, html
 
@@ -389,12 +394,16 @@ def fetch_html_with_browser(
                     if now >= hard_deadline:
                         _, raw_cookies = _extract_cookies_dict(page)
                         diag = diagnose_challenge_html(status, html, cookies=raw_cookies)
-                        print(
-                            f"[browser_fetcher] Timeout on {final_url}: "
-                            f"type={diag['challenge_type']} status={diag['status']} "
-                            f"title={diag['title']!r} len={diag['html_len']} "
-                            f"cf_clearance={diag['has_cf_clearance']} "
-                            f"iframe={diag['has_turnstile_iframe']} clicks={clicks_done}"
+                        logger.warning(
+                            "Timeout on %s: type=%s status=%s title=%r len=%s cf_clearance=%s iframe=%s clicks=%s",
+                            final_url,
+                            diag["challenge_type"],
+                            diag["status"],
+                            diag["title"],
+                            diag["html_len"],
+                            diag["has_cf_clearance"],
+                            diag["has_turnstile_iframe"],
+                            clicks_done,
                         )
                         return status, final_url, html
 
@@ -416,5 +425,5 @@ def fetch_html_with_browser(
             finally:
                 try:
                     page.close()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Browser page close error: %s", exc)

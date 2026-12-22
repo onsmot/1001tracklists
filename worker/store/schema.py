@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import json
+import logging
 
 from ..utils import utc_now_iso
 from .base import DatabaseContext
+
+logger = logging.getLogger("store")
 
 SCHEMA_SQL = """
 PRAGMA journal_mode = WAL;
@@ -146,5 +149,5 @@ def cleanup_ghost_history(ctx: DatabaseContext) -> None:
                     ),
                 )
             ctx.conn.commit()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Startup history migration skipped: %s", exc)
