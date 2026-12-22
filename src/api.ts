@@ -1,4 +1,5 @@
 import {
+  DEFAULT_SETTINGS,
   GENRE_OPTIONS,
   type AppSettings,
   type AudioFormat,
@@ -46,27 +47,6 @@ interface BootstrapPayload {
   queueStats?: QueueStats;
   trackedCount?: number;
 }
-
-const DEFAULT_SETTINGS: AppSettings = {
-  audioFormat: 'mp3',
-  publishMode: 'photo_then_audio',
-  autoPollEnabled: true,
-  autoPollIntervalMinutes: 30,
-  collectorMaxEnqueue: 100,
-  enrichMode: '',
-  enrichIntervalMinutes: 30,
-  enrichMaxPerRun: 10,
-  enrichMaxAhead: 10,
-  enrichRateLimitCooldownMinutes: 15,
-  trackedEnabled: true,
-  trackedIntervalMinutes: 20,
-  trackedMinAgeHours: 6,
-  trackedMaxPerRun: 3,
-  autoPublishGenres: [],
-  includeGenresHashtags: true,
-  includeSourceLink: true,
-  customFooter: '',
-};
 
 // Keep session token strictly in memory (never in localStorage).
 let sessionToken = '';
@@ -273,6 +253,28 @@ export async function retryJob(jobId: string): Promise<{ job: PublishJob; queueS
     `/api/jobs/${encodeURIComponent(jobId)}/retry`,
     { method: 'POST' },
   );
+  invalidateBootstrapCache();
+  return res;
+}
+
+export async function submitJobDetails(
+  jobId: string,
+  details: TracklistDetails,
+): Promise<{
+  job: PublishJob;
+  queueStats?: QueueStats;
+  trackCount: number;
+  mediaSourceCount: number;
+}> {
+  const res = await apiFetch<{
+    job: PublishJob;
+    queueStats?: QueueStats;
+    trackCount: number;
+    mediaSourceCount: number;
+  }>(`/api/jobs/${encodeURIComponent(jobId)}/details`, {
+    method: 'POST',
+    body: JSON.stringify({ details }),
+  });
   invalidateBootstrapCache();
   return res;
 }

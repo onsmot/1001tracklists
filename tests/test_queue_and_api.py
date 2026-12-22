@@ -285,6 +285,65 @@ class HttpApiTests(unittest.TestCase):
                     self.assertEqual(code, 200)
                     self.assertEqual(cues["cuePoints"]["tracks"][0]["cueFormatted"], "01:30")
 
+                # Manual HTML import endpoint: rejects mismatched ID, accepts matching job and wakes queue
+                stuck_job = runner.enqueue_publish_job(
+                    tracklist_id="tl_manual",
+                    tracklist_url="https://www.1001tracklists.com/tracklist/tl_manual/test-set.html",
+                    title="Manual Set",
+                    send_to_telegram=False,
+                    queue_order=198,
+                    initial_status="discovered",
+                )
+                stuck_job.enrich_rate_limit_hits = 5
+                stuck_job.next_retry_at = "2099-01-01T00:00:00+00:00"
+                store.save_job(stuck_job)
+
+                code, _ = req(
+                    "POST",
+                    f"/api/jobs/{stuck_job.id}/details",
+                    {
+                        "details": {
+                            "id": "tl_other",
+                            "url": "https://www.1001tracklists.com/tracklist/tl_other/other.html",
+                            "title": "Other Set",
+                        }
+                    },
+                    headers={"Authorization": f"Bearer {tok}"},
+                )
+                self.assertEqual(code, 400)
+
+                code, saved_resp = req(
+                    "POST",
+                    f"/api/jobs/{stuck_job.id}/details",
+                    {
+                        "details": {
+                            "id": "tl_manual",
+                            "url": stuck_job.tracklist_url,
+                            "title": "DJ - Manual Set",
+                            "performer": "DJ",
+                            "tracks": [
+                                {"position": "01", "cueSeconds": 0, "cueFormatted": "00:00", "title": "Intro"}
+                            ],
+                            "mediaSources": [
+                                {
+                                    "platform": "soundcloud",
+                                    "url": "https://soundcloud.com/dj/manual-set",
+                                    "label": "SoundCloud",
+                                    "downloadable": True,
+                                }
+                            ],
+                        }
+                    },
+                    headers={"Authorization": f"Bearer {tok}"},
+                )
+                self.assertEqual(code, 200)
+                self.assertEqual(saved_resp["job"]["status"], "ready")
+                self.assertEqual(saved_resp["job"]["queueOrder"], 198)
+                self.assertIsNone(saved_resp["job"].get("nextRetryAt"))
+                self.assertIsNone(saved_resp["job"].get("enrichRateLimitHits"))
+                self.assertEqual(saved_resp["trackCount"], 1)
+                self.assertIsNotNone(store.get_cached_tracklist_details("tl_manual"))
+
                 self.assertEqual(req("POST", "/webhook/telegram", {"update_id": 1})[0], 401)
                 self.assertIn(req("GET", "/../../etc/passwd")[0], (403, 404))
             finally:

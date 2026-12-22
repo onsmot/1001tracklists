@@ -185,6 +185,27 @@ export interface AppSettings {
   scraperProxyUrl?: string;
 }
 
+export const DEFAULT_SETTINGS: AppSettings = {
+  audioFormat: 'mp3',
+  publishMode: 'photo_then_audio',
+  autoPollEnabled: true,
+  autoPollIntervalMinutes: 30,
+  collectorMaxEnqueue: 100,
+  enrichMode: '',
+  enrichIntervalMinutes: 30,
+  enrichMaxPerRun: 10,
+  enrichMaxAhead: 10,
+  enrichRateLimitCooldownMinutes: 15,
+  trackedEnabled: true,
+  trackedIntervalMinutes: 20,
+  trackedMinAgeHours: 6,
+  trackedMaxPerRun: 3,
+  autoPublishGenres: [],
+  includeGenresHashtags: true,
+  includeSourceLink: true,
+  customFooter: '',
+};
+
 export interface PipelineRuntimeInfo {
   effectiveEnrichMode: EnrichMode;
   envEnrichMode: EnrichMode;

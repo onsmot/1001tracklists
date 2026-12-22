@@ -1,6 +1,7 @@
 import { ArrowUpRight, ExternalLink, Pencil, Search, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import type { PublishedRecord } from '../../shared/types.ts';
+import { hasTracklistTimecodes } from '../utils/tracks.ts';
 import { useLockBodyScroll } from '../utils/useLockBodyScroll.ts';
 import { ArtworkImage } from './ArtworkImage.tsx';
 import { PaginationBar } from './PaginationBar.tsx';
@@ -84,7 +85,7 @@ export function HistoryView({
     const q = query.trim().toLowerCase();
     return history.filter((item) => {
       const hasAudio = item.fileSizeBytes > 0 || Boolean(item.telegramAudioMessageId);
-      const hasTimecodes = Boolean(item.tracks?.some((t) => Boolean(t.cueFormatted)));
+      const hasTimecodes = hasTracklistTimecodes(item.tracks);
       const placement = item.telegramTracklistTarget?.placement;
 
       if (stateFilter === 'with_audio' && !hasAudio) return false;

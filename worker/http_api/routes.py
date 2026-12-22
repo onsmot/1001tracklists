@@ -19,6 +19,7 @@ from ..telegram import telegram_request
 from ..telegram_webhook import handle_telegram_update
 from ..utils import utc_now_iso
 from .internal_handlers import (
+    _sanitize_details_payload,
     handle_internal_config,
     handle_internal_enrich_next,
     handle_internal_enrich_result,
@@ -286,6 +287,12 @@ class SetCastHandler(BaseApiHandler):
             self.send_json(200, {"job": job.to_dict(), "queueStats": self.state.store.queue_stats()})
             return
 
+        details_m = re.match(r"^/api/jobs/([^/]+)/details$", path)
+        if details_m:
+            job_id = urllib.parse.unquote(details_m.group(1))
+            self._handle_submit_job_details(job_id, body)
+            return
+
         if path == "/api/poll/now":
             self._handle_poll_now()
             return
@@ -464,6 +471,46 @@ class SetCastHandler(BaseApiHandler):
             self.send_json(200, {"job": job.to_dict(), "queueStats": self.state.store.queue_stats()})
         except Exception as exc:
             self.send_json(400, {"error": str(exc)})
+
+    def _handle_submit_job_details(self, job_id: str, body: dict[str, Any]) -> None:
+        job = self.state.store.get_job(job_id)
+        if not job:
+            self.send_json(404, {"error": "Задача не найдена"})
+            return
+        raw_details = body.get("details")
+        if not isinstance(raw_details, dict):
+            self.send_json(400, {"error": "Поле details должно быть объектом."})
+            return
+        try:
+            details = _sanitize_details_payload(raw_details, job.tracklist_id, job.tracklist_url)
+        except ValueError as exc:
+            self.send_json(400, {"error": str(exc)})
+            return
+        if details.id != job.tracklist_id:
+            self.send_json(
+                400,
+                {
+                    "error": (
+                        f"HTML относится к другому треклисту: получен {details.id}, "
+                        f"ожидался {job.tracklist_id}."
+                    )
+                },
+            )
+            return
+        updated = self.state.runner.apply_enrich_result(job_id, details=details, source="manual")
+        if not updated:
+            self.send_json(404, {"error": "Задача не найдена"})
+            return
+        self.state.wake_event.set()
+        self.send_json(
+            200,
+            {
+                "job": updated.to_dict(),
+                "queueStats": self.state.store.queue_stats(),
+                "trackCount": len(details.tracks),
+                "mediaSourceCount": len(details.media_sources),
+            },
+        )
 
     def _handle_poll_now(self) -> None:
         self.state.wake_event.set()

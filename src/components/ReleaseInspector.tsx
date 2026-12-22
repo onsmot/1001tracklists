@@ -23,6 +23,7 @@ import type {
 } from '../../shared/types.ts';
 import { searchAudioCandidates } from '../api.ts';
 import { readImageFileAsDataUrl } from '../utils/imageFile.ts';
+import { hasTracklistTimecodes } from '../utils/tracks.ts';
 import { ArtworkImage, resolveArtworkSrc } from './ArtworkImage.tsx';
 
 function sanitizeClientTracks(tracks: TrackItem[]): TrackItem[] {
@@ -311,7 +312,7 @@ export function ReleaseInspector({
   }
 
   const displayTracks = sanitizeClientTracks(details.tracks);
-  const hasTimecodes = displayTracks.some((t) => Boolean(t.cueFormatted));
+  const hasTimecodes = hasTracklistTimecodes(displayTracks);
   const downloadableSources = details.mediaSources.filter((s) => s.downloadable);
   const hasAnySource = details.mediaSources.length > 0;
   const trimmedCustomUrl = customAudioUrl.trim();
