@@ -279,6 +279,7 @@ def handle_internal_enrich_result(state: SetCastServerState, body: dict[str, Any
             source="gha",
             set_global_cooldown=set_global_cd,
             allow_local_handoff=(eff_mode == "hybrid"),
+            max_rate_limit_hits=1 if eff_mode == "hybrid" else 3,
         )
         if updated and updated.enrich_prefer_local:
             state.wake_event.set()

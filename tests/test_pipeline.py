@@ -485,7 +485,8 @@ class LastAddedPipelineTests(unittest.TestCase):
                 j1_id = leased_res["jobs"][0]["id"]
                 j2_id = leased_res["jobs"][1]["id"]
 
-                # 3) Hit rate-limit on j1 with setGlobalCooldown + releaseOnly on j2
+                # 3) Hit rate-limit on j1 in hybrid mode -> immediate handoff to local VPS proxy
+                # with setGlobalCooldown on GHA + releaseOnly on innocent j2
                 _, rl1 = handle_internal_enrich_result(
                     state,
                     {
@@ -497,7 +498,7 @@ class LastAddedPipelineTests(unittest.TestCase):
                     },
                 )
                 self.assertEqual(rl1["enrichRateLimitHits"], 1)
-                self.assertFalse(rl1["handedOffToLocal"])
+                self.assertTrue(rl1["handedOffToLocal"])
 
                 _, rel2 = handle_internal_enrich_result(state, {"jobId": j2_id, "releaseOnly": True})
                 self.assertTrue(rel2["released"])
@@ -507,7 +508,8 @@ class LastAddedPipelineTests(unittest.TestCase):
                 self.assertEqual(j1.status, "discovered")
                 self.assertEqual(j1.retry_count, 0)
                 self.assertEqual(j1.enrich_rate_limit_hits, 1)
-                self.assertIsNotNone(j1.next_retry_at)
+                self.assertTrue(j1.enrich_prefer_local)
+                self.assertIsNone(j1.next_retry_at)
                 # Innocent j2 has NO cooldown and NO error
                 self.assertEqual(j2.status, "discovered")
                 self.assertIsNone(j2.next_retry_at)
@@ -523,32 +525,9 @@ class LastAddedPipelineTests(unittest.TestCase):
                 self.assertTrue(blocked_trk["cooldownActive"])
                 self.assertEqual(blocked_trk["releases"], [])
 
-                # 5) Repeated hits on j1 in hybrid mode hand it off to local VPS enricher
+                # 5) GHA skips handed-off j1 even after cooldown clears, while local VPS prioritizes j1
                 store.clear_enrich_cooldown(source="gha")
-                runner.apply_enrich_result(
-                    j1_id,
-                    rate_limited=True,
-                    error="HTTP 403, Cloudflare Turnstile",
-                    cooldown_seconds=900,
-                    source="gha",
-                    allow_local_handoff=True,
-                )
-                _, rl3 = handle_internal_enrich_result(
-                    state,
-                    {
-                        "jobId": j1_id,
-                        "rateLimited": True,
-                        "setGlobalCooldown": True,
-                        "cooldownSeconds": 900,
-                        "error": "HTTP 403, Cloudflare Turnstile",
-                    },
-                )
-                self.assertEqual(rl3["enrichRateLimitHits"], 3)
-                self.assertTrue(rl3["handedOffToLocal"])
                 self.assertTrue(store.has_local_preferred_discovered_job())
-
-                # GHA skips j1 even after cooldown clears, while local VPS prioritizes j1
-                store.clear_enrich_cooldown(source="gha")
                 self.assertTrue(
                     store.has_eligible_discovered_job(include_local_preferred=False, max_ahead=2)
                 )
@@ -558,7 +537,8 @@ class LastAddedPipelineTests(unittest.TestCase):
                 self.assertFalse(
                     store.has_eligible_discovered_job(include_local_preferred=False, max_ahead=2)
                 )
-                # Backed-off j2 is also not considered eligible for GHA dispatch
+
+                # 6) Repeated hits without handoff (external/local) cap backoff at 30 min (~1800s)
                 runner.apply_enrich_result(
                     j2_id,
                     rate_limited=True,
@@ -566,6 +546,18 @@ class LastAddedPipelineTests(unittest.TestCase):
                     cooldown_seconds=900,
                     source="gha",
                 )
+                j2_hit1 = store.get_job(j2_id)
+                self.assertIn("~15 мин", j2_hit1.progress_text)
+                for _ in range(3):
+                    runner.apply_enrich_result(
+                        j2_id,
+                        rate_limited=True,
+                        error="HTTP 206, Cloudflare Turnstile",
+                        cooldown_seconds=900,
+                        source="gha",
+                    )
+                j2_capped = store.get_job(j2_id)
+                self.assertIn("~30 мин", j2_capped.progress_text)
                 self.assertFalse(
                     store.has_eligible_discovered_job(include_local_preferred=False, max_ahead=2)
                 )

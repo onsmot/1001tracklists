@@ -398,9 +398,9 @@ class JobRunner:
                 self.store.save_job(job)
                 return job
 
-            # Escalate per-job backoff when the exact same URL keeps getting blocked on GHA
-            # so a single URL cannot hammer 1001Tracklists every run indefinitely.
-            eff_wait_s = min(7200, wait_s * (2 ** min(max(0, hits - 1), 3)))
+            # Escalate per-job backoff gently (capped at 30 min) so one Turnstile URL
+            # never stalls the whole head-of-line queue for hours.
+            eff_wait_s = min(max(wait_s, 1800), wait_s * (2 ** min(max(0, hits - 1), 2)))
             wait_min = max(1, (eff_wait_s + 59) // 60)
             job.status = "discovered"
             job.lease_until = None
