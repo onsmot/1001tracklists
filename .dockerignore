@@ -13,4 +13,5 @@ __pycache__
 bin
 cloudflare
 docs
-tests
+backend/tests
+frontend/tests

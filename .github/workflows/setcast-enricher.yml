@@ -39,4 +39,4 @@ jobs:
           TRACKLISTS_PROXY_URL: ${{ secrets.TRACKLISTS_PROXY_URL }}
           MAX_ENRICH: ${{ github.event.inputs.max_enrich }}
           MAX_TRACKED: ${{ github.event.inputs.max_tracked }}
-        run: python -m worker.gha.main --mode enrich
+        run: python -m backend.modules.catalog.gha.main --mode enrich

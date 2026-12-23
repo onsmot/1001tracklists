@@ -1,16 +1,24 @@
 flowchart TD
     subgraph UI["Интерфейс и управление"]
-        FE["React SPA (src/)<br/>настройки · очередь · история"]
+        FE["React SPA (frontend/src/)<br/>настройки · очередь · история"]
         TG_IN["Telegram Bot Webhook<br/>(/poll · /publish · forward-связка)"]
     end
 
-    subgraph VPS["VPS (Docker Compose · worker/main.py)"]
-        API["HTTP API (worker/http_api/)<br/>/api/* · /api/internal/* · SPA dist"]
-        DB[("SQLite WAL (worker/store/)<br/>единый источник истины")]
-        SCHED["Планировщик<br/>(ENRICH_MODE: hybrid / external / local)"]
+    subgraph VPS["VPS (deploy/docker-compose.yml · backend/main.py)"]
+        API["HTTP API (backend/api/)<br/>/api/* · /api/internal/* · SPA dist"]
+        OBS["Observability (backend/observability/)<br/>/metrics · /api/internal/alerts/grafana"]
+        DB[("SQLite WAL (backend/storage/)<br/>единый источник истины · store.transaction()")]
+        SCHED["Планировщик и Intake<br/>(backend/modules/pipeline/)"]
+        SCRAPER["Catalog (backend/modules/catalog/)<br/>parsing · scraping · Camoufox"]
         PUB["Worker 3 — Publisher<br/>(строгий queue_order ASC)"]
-        MEDIA["worker/media/ + worker/search/<br/>yt-dlp · bgutil · ffmpeg"]
-        TG_OUT["worker/telegram/ (вкл. mtproto_client.py)<br/>Bot API <= 48 МБ · Telethon <= 2 ГБ"]
+        MEDIA["Audio (backend/modules/audio/)<br/>search/ · download/ (yt-dlp · ffmpeg)"]
+        TG_OUT["Delivery (backend/modules/delivery/)<br/>Bot API <= 48 МБ · Telethon <= 2 ГБ"]
+    end
+
+    subgraph MON["Наблюдаемость (deploy/monitoring/, 127.0.0.1)"]
+        PROM["Prometheus + node-exporter<br/>скрейп /metrics и VPS"]
+        LOKI["Promtail + Loki<br/>логи setcast и bgutil"]
+        GRAF["Grafana (/logs/)<br/>3 дашборда + 5 алертов"]
     end
 
     subgraph GHA["GitHub Actions (stateless)"]
@@ -28,6 +36,7 @@ flowchart TD
     FE <-->|"HTTPS Bearer session"| API
     TG_IN -->|"POST /webhook/telegram"| API
     API <--> DB
+    API --> OBS
     SCHED <--> DB
     SCHED -.->|"workflow_dispatch"| W1
     SCHED -.->|"workflow_dispatch"| W2
@@ -37,7 +46,8 @@ flowchart TD
     W1 <--> TL
     W2 <--> TL
 
-    SCHED -.->|"hybrid/local fallback"| PROXY
+    SCHED -->|"collector / enricher / tracked"| SCRAPER
+    SCRAPER <-->|"через прокси или direct"| PROXY
     PROXY <--> TL
 
     PUB <--> DB
@@ -45,3 +55,9 @@ flowchart TD
     MEDIA <--> SRC
     PUB --> TG_OUT
     TG_OUT <--> TG
+
+    PROM -->|"GET 127.0.0.1:8000/metrics"| OBS
+    LOKI -->|"Docker logs"| VPS
+    GRAF <--> PROM
+    GRAF <--> LOKI
+    GRAF -->|"POST /api/internal/alerts/grafana"| OBS
