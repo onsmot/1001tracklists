@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import logging
 import math
 import re
 import subprocess
@@ -12,6 +13,8 @@ from pathlib import Path
 from typing import Callable
 
 from .security import is_safe_http_url, resolve_safe_download_path
+
+logger = logging.getLogger("ffmpeg")
 
 
 def run_cmd(
@@ -198,8 +201,8 @@ def prepare_artwork_files(
         if raw_path.exists():
             try:
                 raw_path.unlink(missing_ok=True)
-            except OSError:
-                return cover_hq, thumb
+            except OSError as exc:
+                logger.debug("Could not remove temp artwork file %s: %s", raw_path, exc)
 
 
 def select_bitrate_kbps(duration_seconds: int, allow_large_mtproto: bool) -> int:
