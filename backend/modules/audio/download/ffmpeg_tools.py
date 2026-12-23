@@ -67,6 +67,10 @@ def run_cmd(
     finally:
         if proc.poll() is None:
             proc.kill()
+        if proc.stdout is not None:
+            proc.stdout.close()
+        if proc.stderr is not None:
+            proc.stderr.close()
 
 
 def probe_duration_seconds(file_path: Path) -> int:

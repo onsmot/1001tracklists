@@ -298,6 +298,172 @@ class TrackedReleasesTests(unittest.TestCase):
             finally:
                 store.close()
 
+    def test_tracked_skip_rate_limit_partial_timecodes_and_loop(self) -> None:
+        from backend.modules.catalog import RateLimitError
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = LocalStore(data_dir=tmp)
+            try:
+                scraper = MagicMock()
+                scraper.proxy_url = ""
+                scraper.rate_limit_remaining_seconds.return_value = 0
+                runner = JobRunner(store=store, scraper=scraper)
+
+                rel = TrackedRelease(
+                    tracklist_id="tr2",
+                    url="https://www.1001tracklists.com/tracklist/tr2/set.html",
+                    title="DJ - Mix",
+                    performer="DJ",
+                    artwork_url="",
+                    has_audio=False,
+                    has_timecodes=False,
+                    created_at="2026-12-22T00:00:00Z",
+                    updated_at="2026-12-22T00:00:00Z",
+                )
+
+                # No telegram credentials -> skipped
+                with patch.object(store, "get_telegram_credentials", return_value=("", "")):
+                    self.assertEqual(runner.process_tracked_release(rel), "skipped")
+                    runner.run_tracked_releases_check_once()
+
+                # Orphan without history -> removed & skipped
+                store.save_tracked_release(rel)
+                with patch.object(store, "get_telegram_credentials", return_value=("tok", "-1001")):
+                    self.assertEqual(runner.process_tracked_release(rel), "skipped")
+                self.assertEqual(store.get_tracked_releases(), [])
+
+                # Add history record and tracked release
+                rec = PublishedRecord(
+                    id="r2",
+                    tracklist_id="tr2",
+                    tracklist_url=rel.url,
+                    title="DJ - Mix",
+                    performer="DJ",
+                    genres="House",
+                    artwork_url="",
+                    format="mp3",
+                    bitrate_kbps=0,
+                    file_size_bytes=0,
+                    duration_seconds=0,
+                    track_count=1,
+                    source_platform="none",
+                    published_at="2026-12-22T00:00:00Z",
+                    publish_mode="photo_then_audio",
+                    telegram_channel_id="-1001",
+                    telegram_photo_message_id=10,
+                )
+                store.save_history_record(rec)
+                store.save_tracked_release(rel)
+
+                with patch.object(store, "get_telegram_credentials", return_value=("tok", "-1001")):
+                    # allow_remote_scrape=False without cache -> skipped
+                    self.assertEqual(runner.process_tracked_release(rel, allow_remote_scrape=False), "skipped")
+
+                    # rate limited without cache -> rate_limited
+                    scraper.rate_limit_remaining_seconds.return_value = 120
+                    self.assertEqual(runner.process_tracked_release(rel), "rate_limited")
+                    scraper.rate_limit_remaining_seconds.return_value = 0
+
+                    # RateLimitError / generic error from scraper -> rate_limited / skipped
+                    scraper.fetch_tracklist_details.side_effect = RateLimitError("limited")
+                    self.assertEqual(runner.process_tracked_release(rel), "rate_limited")
+                    scraper.fetch_tracklist_details.side_effect = RuntimeError("boom")
+                    self.assertEqual(runner.process_tracked_release(rel), "skipped")
+                    scraper.fetch_tracklist_details.side_effect = None
+
+                    # Timecodes-only update (photo_then_audio, no audio found) -> updated
+                    tc_details = TracklistDetails(
+                        id="tr2",
+                        url=rel.url,
+                        title="DJ - Mix",
+                        performer="DJ",
+                        set_title="Mix",
+                        tracks=[
+                            TrackItem(position="1", cue_seconds=0, cue_formatted="00:00", title="A"),
+                            TrackItem(position="2", cue_seconds=120, cue_formatted="02:00", title="B"),
+                        ],
+                        media_sources=[],
+                    )
+                    with (
+                        patch.object(tracked_mod, "search_external_media_sources", return_value=[]),
+                        patch.object(
+                            tracked_mod,
+                            "update_published_telegram_post",
+                            return_value={
+                                "channelId": "-1001",
+                                "photoMessageId": 10,
+                                "audioMessageId": None,
+                                "tracklistTarget": TelegramTracklistTarget(
+                                    chat_id="-1009", placement="messages", message_ids=[21]
+                                ),
+                            },
+                        ) as mock_upd,
+                    ):
+                        outcome = runner.process_tracked_release(rel, details_override=tc_details)
+                    self.assertEqual(outcome, "updated")
+                    mock_upd.assert_called_once()
+
+                    # Audio mode with long timecodes triggers compaction / messages fallback
+                    store.update_history_record("tr2", publishMode="audio_with_tracklist", telegramAudioMessageId=44, tracks=[])
+                    long_details = TracklistDetails(
+                        id="tr2",
+                        url=rel.url,
+                        title="DJ - Mix",
+                        performer="DJ",
+                        set_title="Mix",
+                        tracks=[
+                            TrackItem(position=str(i + 1), cue_seconds=i * 60, cue_formatted=f"{i:02d}:00", title=f"Artist {i} - Track Name Extended Mix")
+                            for i in range(45)
+                        ],
+                        media_sources=[MediaSource(platform="soundcloud", url="https://soundcloud.com/a/b", label="SC", downloadable=True)],
+                    )
+                    rel_no_tc = TrackedRelease(
+                        tracklist_id="tr2",
+                        url=rel.url,
+                        title="DJ - Mix",
+                        performer="DJ",
+                        artwork_url="",
+                        has_audio=False,
+                        has_timecodes=False,
+                        created_at="2026-12-22T00:00:00Z",
+                        updated_at="2026-12-22T00:00:00Z",
+                    )
+                    with (
+                        patch.object(tracked_mod, "download_and_prepare_audio", side_effect=RuntimeError("dl fail")),
+                        patch.object(
+                            tracked_mod,
+                            "update_published_telegram_post",
+                            return_value={"channelId": "-1001", "photoMessageId": None, "audioMessageId": 44, "tracklistTarget": None},
+                        ) as mock_upd,
+                    ):
+                        outcome = runner.process_tracked_release(rel_no_tc, details_override=long_details)
+                    self.assertEqual(outcome, "updated")
+                    self.assertIn(mock_upd.call_args.kwargs["target_placement"], ("audio_caption", "messages"))
+
+                    # run_tracked_releases_check_once honors should_stop and rate_limited and sleeps between items
+                    rel_b = TrackedRelease(
+                        tracklist_id="tr3",
+                        url="https://www.1001tracklists.com/tracklist/tr3/set.html",
+                        title="DJ - B",
+                        performer="DJ",
+                        artwork_url="",
+                        has_audio=False,
+                        has_timecodes=False,
+                        created_at="2026-12-22T00:00:00Z",
+                        updated_at="2026-12-22T00:00:00Z",
+                    )
+                    runner.run_tracked_releases_check_once(should_stop=lambda: True)
+                    with (
+                        patch.object(runner, "get_due_tracked_releases", return_value=[rel, rel_b]),
+                        patch.object(runner, "process_tracked_release", side_effect=["updated", "rate_limited"]) as mock_proc,
+                        patch.object(tracked_mod.time, "sleep") as mock_sleep,
+                    ):
+                        runner.run_tracked_releases_check_once(limit=2, min_age_seconds=3600)
+                    self.assertEqual(mock_proc.call_count, 2)
+                    mock_sleep.assert_called_once_with(15.0)
+            finally:
+                store.close()
+
 
 if __name__ == "__main__":
     unittest.main()

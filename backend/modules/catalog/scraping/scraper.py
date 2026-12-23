@@ -109,10 +109,10 @@ class ScraperClient:
         lowered = (body or "").lower()
         if "limited due to overuse" in lowered or challenge == "overuse":
             outcome = "overuse"
+        elif status_code == 429 or challenge == "rate_limit":
+            outcome = "rate_limit"
         elif challenge:
             outcome = "turnstile"
-        elif status_code == 429:
-            outcome = "rate_limit"
         elif 200 <= status_code < 300:
             outcome = "ok"
         else:
