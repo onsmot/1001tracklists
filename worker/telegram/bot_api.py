@@ -155,9 +155,9 @@ def notify_telegram_chat(token: str, chat_id: str, html_text: str) -> None:
             },
         )
     except Exception as exc:
-        print(
-            f"[telegram] notify_telegram_chat failed: "
-            f"{format_network_error(exc, 'https://api.telegram.org/bot<token>/sendMessage')}"
+        logger.warning(
+            "notify_telegram_chat failed: %s",
+            format_network_error(exc, "https://api.telegram.org/bot<token>/sendMessage"),
         )
 
 

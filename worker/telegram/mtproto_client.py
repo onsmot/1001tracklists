@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from pathlib import Path
 from typing import Any, Callable
+
+logger = logging.getLogger("mtproto")
 
 try:
     from telethon import TelegramClient  # type: ignore
@@ -26,7 +29,7 @@ def _build_session(session_string: str) -> Any:
         return StringSession(raw)
     except Exception:
         # Existing secret may be a legacy Node GramJS session string; authenticate cleanly with bot_token
-        print("[mtproto] Ignoring incompatible legacy session string; creating fresh Telethon StringSession.")
+        logger.warning("Ignoring incompatible legacy session string; creating fresh Telethon StringSession.")
         return StringSession()
 
 

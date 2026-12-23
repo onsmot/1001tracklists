@@ -229,27 +229,40 @@ class ScraperClient:
             except urllib.error.HTTPError as http_err:
                 return http_err.code, target_url, http_err.read().decode("utf-8", errors="replace")
 
+        via = self.route_label()
         runner = _do_cffi if cffi_requests is not None else (_do_httpx if httpx is not None else None)
         if runner is None:
-            return _do_urllib()
+            code, final_u, body = _do_urllib()
+            logger.info("%s %s -> HTTP %s (%d bytes, via=direct)", method, target_url, code, len(body))
+            return code, final_u, body
 
         try:
-            return runner(bool(self._proxy_url))
+            code, final_u, body = runner(bool(self._proxy_url))
+            logger.info("%s %s -> HTTP %s (%d bytes, via=%s)", method, target_url, code, len(body), via)
+            return code, final_u, body
         except Exception as exc:
             allow_direct = env_bool("ALLOW_DIRECT_PROXY_FALLBACK", False)
             if self._proxy_url and allow_direct:
                 logger.warning(
                     "Proxy %s failed for %s (%s), retrying direct...",
-                    mask_proxy_url(self._proxy_url),
+                    via,
                     target_url,
                     exc,
                 )
-                return runner(False)
+                code, final_u, body = runner(False)
+                logger.info(
+                    "%s %s -> HTTP %s (%d bytes, via=direct-fallback)",
+                    method,
+                    target_url,
+                    code,
+                    len(body),
+                )
+                return code, final_u, body
             if self._proxy_url:
                 logger.warning(
                     "Proxy %s failed for %s (%s); direct VPS IP fallback disabled "
                     "(set ALLOW_DIRECT_PROXY_FALLBACK=1 to override).",
-                    mask_proxy_url(self._proxy_url),
+                    via,
                     target_url,
                     exc,
                 )

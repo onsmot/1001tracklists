@@ -45,11 +45,38 @@
   },
   "panels": [
     {
+      "id": 11,
+      "type": "stat",
+      "title": "HTTP 200 (прокси)",
+      "datasource": { "type": "loki", "uid": "loki-setcast" },
+      "gridPos": { "x": 0, "y": 0, "w": 4, "h": 4 },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "instant",
+          "expr": "sum(count_over_time({container=\"setcast\", component=\"scraper\"} |= \"-> HTTP 200\" != \"via=direct\" [$__range]))"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "0",
+          "color": { "mode": "fixed", "fixedColor": "green" }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "auto"
+      }
+    },
+    {
       "id": 1,
       "type": "stat",
       "title": "Turnstile / Challenge",
       "datasource": { "type": "loki", "uid": "loki-setcast" },
-      "gridPos": { "x": 0, "y": 0, "w": 5, "h": 4 },
+      "gridPos": { "x": 4, "y": 0, "w": 4, "h": 4 },
       "targets": [
         {
           "refId": "A",
@@ -84,7 +111,7 @@
       "type": "stat",
       "title": "Camoufox Resolved",
       "datasource": { "type": "loki", "uid": "loki-setcast" },
-      "gridPos": { "x": 5, "y": 0, "w": 5, "h": 4 },
+      "gridPos": { "x": 8, "y": 0, "w": 4, "h": 4 },
       "targets": [
         {
           "refId": "A",
@@ -111,7 +138,7 @@
       "type": "stat",
       "title": "Сбои прокси",
       "datasource": { "type": "loki", "uid": "loki-setcast" },
-      "gridPos": { "x": 10, "y": 0, "w": 5, "h": 4 },
+      "gridPos": { "x": 12, "y": 0, "w": 4, "h": 4 },
       "targets": [
         {
           "refId": "A",
@@ -146,7 +173,7 @@
       "type": "stat",
       "title": "Завершено задач",
       "datasource": { "type": "loki", "uid": "loki-setcast" },
-      "gridPos": { "x": 15, "y": 0, "w": 5, "h": 4 },
+      "gridPos": { "x": 16, "y": 0, "w": 4, "h": 4 },
       "targets": [
         {
           "refId": "A",
@@ -205,10 +232,15 @@
     {
       "id": 6,
       "type": "timeseries",
-      "title": "События антибота, прокси и ошибок во времени",
+      "title": "События прокси, антибота и ошибок во времени",
       "datasource": { "type": "loki", "uid": "loki-setcast" },
       "gridPos": { "x": 0, "y": 4, "w": 24, "h": 7 },
       "targets": [
+        {
+          "refId": "E",
+          "expr": "sum(count_over_time({container=\"setcast\", component=\"scraper\"} |= \"-> HTTP 200\" != \"via=direct\" [$__interval]))",
+          "legendFormat": "HTTP 200 (прокси)"
+        },
         {
           "refId": "A",
           "expr": "sum(count_over_time({container=\"setcast\"} |= \"Challenge (\" [$__interval]))",
@@ -242,6 +274,10 @@
           "min": 0
         },
         "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "HTTP 200 (прокси)" },
+            "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "green" } }]
+          },
           {
             "matcher": { "id": "byName", "options": "Turnstile / Challenge" },
             "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "orange" } }]
@@ -291,13 +327,13 @@
     {
       "id": 8,
       "type": "logs",
-      "title": "Очередь и публикации (jobRunner / enricher / main)",
+      "title": "Очередь, аудио и публикации",
       "datasource": { "type": "loki", "uid": "loki-setcast" },
       "gridPos": { "x": 12, "y": 11, "w": 12, "h": 10 },
       "targets": [
         {
           "refId": "A",
-          "expr": "{container=\"setcast\", component=~\"jobRunner|enricher|main|tracked|ghaTrigger|ghaCollector|ghaEnricher\"} |= \"$search\""
+          "expr": "{container=\"setcast\", component=~\"jobRunner|enricher|main|tracked|telegram|mtproto|audioPipeline|ytdlp|hearthis|bbc|ghaTrigger|ghaCollector|ghaEnricher\"} |= \"$search\""
         }
       ],
       "options": {

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import subprocess
 import urllib.parse
 from typing import Any
@@ -14,6 +15,8 @@ from .base import (
     fetch_json,
     parse_duration_text_to_seconds,
 )
+
+logger = logging.getLogger("audio_search")
 
 
 def _find_yt_dlp() -> list[str]:
@@ -85,7 +88,7 @@ class MixcloudProvider(AudioSearchProvider):
             try:
                 data = fetch_json(url, timeout_s=self.timeout_s, proxy_url=ctx.proxy_url)
             except Exception as exc:
-                print(f"[audio_search] mixcloud search error for {q!r}: {exc}")
+                logger.warning("mixcloud search error for %r: %s", q, exc)
                 continue
             rows = data.get("data") if isinstance(data, dict) else None
             if not isinstance(rows, list):

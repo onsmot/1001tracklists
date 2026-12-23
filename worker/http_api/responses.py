@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import mimetypes
 import re
 import urllib.parse
@@ -12,6 +13,8 @@ from typing import Any
 
 from ..auth import verify_telegram_init_data
 from .state import SetCastServerState
+
+logger = logging.getLogger("api")
 
 MAX_JSON_BODY_BYTES = 2 * 1024 * 1024
 SAFE_TRACKLIST_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{3,80}$")
@@ -33,7 +36,7 @@ class BaseApiHandler(BaseHTTPRequestHandler):
         path = (self.path or "").split("?")[0]
         if path in ("/api/health", "/api/jobs", "/metrics"):
             return
-        print(f"[api] {self.command} {path}")
+        logger.info("%s %s", self.command, path)
 
     def allowed_cors_origin(self) -> str | None:
         """Return the echoed ``Origin`` header only if it matches policy or ``Host``."""

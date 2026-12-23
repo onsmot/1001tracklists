@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import threading
 from typing import Any
@@ -14,6 +15,8 @@ from ..search import search_audio_candidates
 from ..utils import utc_now_iso
 from .internal_handlers import _sanitize_details_payload
 from .state import SetCastServerState
+
+logger = logging.getLogger("api")
 
 
 def handle_get_tracklists(
@@ -164,10 +167,10 @@ def handle_poll_now(state: SetCastServerState) -> tuple[int, dict[str, Any]]:
                 effective_mode=eff_mode,
                 fallback_max_per_run=state.max_per_run,
             )
-            print(f"[api] manual poll finished: {res}")
+            logger.info("manual poll finished: %s", res)
             state.wake_event.set()
         except Exception as exc:
-            print(f"[api] manual poll error: {exc}")
+            logger.warning("manual poll error: %s", exc)
 
     threading.Thread(target=_run_poll_bg, daemon=True).start()
     return 200, {

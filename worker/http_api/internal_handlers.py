@@ -7,6 +7,7 @@ source of truth on the VPS).
 
 from __future__ import annotations
 
+import logging
 import re
 import threading
 from typing import Any
@@ -15,6 +16,8 @@ from ..media import validate_external_media_url
 from ..models import MediaSource, TracklistDetails, TracklistSummary
 from ..parsing import assert_safe_tracklist_url, sanitize_tracklist_cues
 from .state import SetCastServerState, parse_tracks_from_payload
+
+logger = logging.getLogger("internal")
 
 _MAX_INGEST_ITEMS = 100
 _MAX_MEDIA_SOURCES = 25
@@ -382,9 +385,9 @@ def handle_internal_tracked_result(state: SetCastServerState, body: dict[str, An
             outcome = state.runner.process_tracked_release(
                 rel, details_override=details, allow_remote_scrape=False
             )
-            print(f"[internal] Processed tracked release {rel.tracklist_id}: {outcome}")
+            logger.info("Processed tracked release %s: %s", rel.tracklist_id, outcome)
         except Exception as exc:
-            print(f"[internal] Tracked release {rel.tracklist_id} error: {exc}")
+            logger.warning("Tracked release %s error: %s", rel.tracklist_id, exc)
 
     threading.Thread(target=_run_bg, daemon=True).start()
     return 200, {

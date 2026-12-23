@@ -546,7 +546,11 @@ def attach_audio_to_published_post(
                 try:
                     safe_edit_caption(token, numeric_channel_id, record.telegram_photo_message_id, updated_header)
                 except Exception as exc:
-                    print(f"[telegram] Не удалось обновить подпись обложки ({record.telegram_photo_message_id}): {exc}")
+                    logger.warning(
+                        "Не удалось обновить подпись обложки (%s): %s",
+                        record.telegram_photo_message_id,
+                        exc,
+                    )
 
         # 2) Duplicate tracklist + 1001Tracklists link into the new audio's comments WITHOUT deleting cover comment.
         if tracklist_html and linked_chat_id and forward_resolver is not None:
@@ -556,7 +560,7 @@ def attach_audio_to_published_post(
                 try:
                     next_target = _send_comment_chunks(token, d_chat, d_msg, tracklist_html)
                 except Exception as exc:
-                    print(f"[telegram] Не удалось продублировать комментарий к аудио ({d_chat}): {exc}")
+                    logger.warning("Не удалось продублировать комментарий к аудио (%s): %s", d_chat, exc)
     elif use_caption and first_audio_msg_id:
         if (
             record.telegram_tracklist_target
