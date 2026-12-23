@@ -1,3 +1,5 @@
+name: 1001tracklists
+
 services:
   bgutil:
     image: brainicism/bgutil-ytdlp-pot-provider:2.0.2
