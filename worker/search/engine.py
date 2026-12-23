@@ -71,7 +71,7 @@ def search_audio_candidates(
     Returns:
         Ranked list of validated candidate dictionaries.
     """
-    from ..media.security import validate_external_media_url
+    from ..media import validate_external_media_url
 
     query = build_search_query(performer, title, date)
     if not query:

@@ -35,7 +35,7 @@ class CacheRepository(BaseRepository):
                 (key, int(discussion_chat_id), int(discussion_message_id), now_s),
             )
             self.ctx.conn.execute("DELETE FROM telegram_forwards WHERE created_at < ?", (cutoff,))
-            self.ctx.conn.commit()
+            self.ctx.commit_if_outer()
 
     def get_telegram_forward(
         self, channel_id: str | int, channel_message_id: int

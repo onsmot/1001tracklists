@@ -9,9 +9,10 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Generic, Sequence, TypeVar
+from typing import Any, Callable, Iterator, Sequence, TypeVar
 
 T = TypeVar("T")
 
@@ -27,6 +28,7 @@ class DatabaseContext:
         db_path: Full path to ``setcast.db``.
         youtube_cookies_path: Path where Netscape YouTube cookies are materialized.
         mixcloud_cookies_path: Path where Netscape Mixcloud cookies are materialized.
+        tx_depth: Nesting depth of active ``transaction()`` blocks.
     """
 
     conn: sqlite3.Connection
@@ -35,6 +37,32 @@ class DatabaseContext:
     db_path: Path
     youtube_cookies_path: Path
     mixcloud_cookies_path: Path
+    tx_depth: int = 0
+
+    def commit_if_outer(self) -> None:
+        """Commit immediately unless inside an enclosing ``transaction()`` block."""
+        if self.tx_depth == 0:
+            self.conn.commit()
+
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        """Run multiple repository writes inside one atomic SQLite transaction."""
+        with self.lock:
+            is_outer = self.tx_depth == 0
+            if is_outer:
+                self.conn.execute("BEGIN")
+            self.tx_depth += 1
+            try:
+                yield
+            except BaseException:
+                self.tx_depth -= 1
+                if is_outer:
+                    self.conn.rollback()
+                raise
+            else:
+                self.tx_depth -= 1
+                if is_outer:
+                    self.conn.commit()
 
 
 class BaseRepository:
@@ -51,7 +79,7 @@ class BaseRepository:
         """Execute a parameterized write statement and commit atomically."""
         with self.ctx.lock:
             cur = self.ctx.conn.execute(sql, tuple(params))
-            self.ctx.conn.commit()
+            self.ctx.commit_if_outer()
             return cur
 
     def fetch_one(self, sql: str, params: Sequence[Any] = ()) -> sqlite3.Row | None:

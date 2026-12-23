@@ -448,7 +448,7 @@ class JobIntakeMixin:
 
         Returns ``{"mode": "gha" | "local" | "skipped_external", "maxEnqueue": int, ...}``.
         """
-        from ..gha.trigger import get_gha_dispatch_config, trigger_gha_collector
+        from ..gha import get_gha_dispatch_config, trigger_gha_collector
 
         settings = self.store.get_settings()
         max_enq = max(1, min(100, int(settings.collector_max_enqueue or fallback_max_per_run or 100)))

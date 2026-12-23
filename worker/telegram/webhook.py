@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import re
 import threading
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
-from ..jobs.runner import JobRunner
-from ..store import LocalStore
-from .formatting import escape_html
 from .bot_api import notify_telegram_chat
+from .formatting import escape_html
+
+if TYPE_CHECKING:
+    from ..jobs import JobRunner
+    from ..store import LocalStore
 
 _URL_IN_TEXT_RE = re.compile(r"https?://(?:www\.)?(?:1001tracklists\.com|1001\.tl)/\S+", re.I)
 

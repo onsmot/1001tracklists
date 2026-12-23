@@ -13,7 +13,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any
 
-from ..media.security import BROWSER_USER_AGENT
+from ..media import BROWSER_USER_AGENT
 
 STOP_WORDS = frozenset(
     {

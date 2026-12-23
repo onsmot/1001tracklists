@@ -75,7 +75,7 @@ class HistoryRepository(BaseRepository):
             self.ctx.conn.execute("DELETE FROM history WHERE tracklist_id = ?", (tracklist_id,))
             self.ctx.conn.execute("DELETE FROM tracked_releases WHERE tracklist_id = ?", (tracklist_id,))
             self.ctx.conn.execute("DELETE FROM seen_tracklists WHERE tracklist_id = ?", (tracklist_id,))
-            self.ctx.conn.commit()
+            self.ctx.commit_if_outer()
 
     def clear_history(self) -> None:
         """Delete all history, tracked releases, and seen records."""
@@ -83,7 +83,7 @@ class HistoryRepository(BaseRepository):
             self.ctx.conn.execute("DELETE FROM history")
             self.ctx.conn.execute("DELETE FROM tracked_releases")
             self.ctx.conn.execute("DELETE FROM seen_tracklists")
-            self.ctx.conn.commit()
+            self.ctx.commit_if_outer()
 
     def is_tracklist_seen_or_handled(self, tracklist_id: str) -> bool:
         """Return ``True`` if a tracklist is already published or has a non-failed job."""
@@ -133,7 +133,7 @@ class HistoryRepository(BaseRepository):
                 """,
                 (tracklist_id, url, title, excl_val, status, attempts, last_error, first_seen_at, now),
             )
-            self.ctx.conn.commit()
+            self.ctx.commit_if_outer()
 
     def get_tracked_releases(self) -> list[TrackedRelease]:
         """Return releases awaiting missing audio or timecodes, oldest checked first."""

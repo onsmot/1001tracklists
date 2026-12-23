@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from .base import BaseRepository, DatabaseContext
 from .cache_repo import CacheRepository
@@ -131,6 +132,12 @@ class LocalStore:
         self.jobs_repo = JobsRepository(self.ctx)
         self.history_repo = HistoryRepository(self.ctx)
         self.cache_repo = CacheRepository(self.ctx)
+
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        """Execute multiple store operations in one atomic SQLite transaction."""
+        with self.ctx.transaction():
+            yield
 
     def close(self) -> None:
         """Close the underlying SQLite connection safely."""

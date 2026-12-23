@@ -7,8 +7,7 @@ import time
 from typing import Any
 
 from ..auth import hash_password
-from ..telegram import telegram_request
-from ..telegram.webhook import handle_telegram_update
+from ..telegram import handle_telegram_update, telegram_request
 from .state import SetCastServerState
 
 

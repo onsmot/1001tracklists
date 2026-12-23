@@ -20,7 +20,7 @@ logger = logging.getLogger("audio_search")
 
 
 def _find_yt_dlp() -> list[str]:
-    from ..media.strategies import find_yt_dlp_cmd
+    from ..media import find_yt_dlp_cmd
 
     return find_yt_dlp_cmd()
 

@@ -220,7 +220,7 @@ class JobsRepository(BaseRepository):
                     (job.status, lease_iso, payload, now_iso, job.id),
                 )
                 leased.append(job)
-            self.ctx.conn.commit()
+            self.ctx.commit_if_outer()
         return leased
 
     def release_enrich_lease(
@@ -352,7 +352,7 @@ class JobsRepository(BaseRepository):
                 )
                 """
             )
-            self.ctx.conn.commit()
+            self.ctx.commit_if_outer()
 
     def delete_job(self, job_id: str) -> None:
         """Delete a job record by ID."""

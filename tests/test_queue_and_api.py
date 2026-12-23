@@ -36,7 +36,7 @@ class QueueAndCacheTests(unittest.TestCase):
                 scraper = ScraperClient()
                 runner = JobRunner(store=store, scraper=scraper)
 
-                with patch("worker.gha.trigger.get_gha_dispatch_config", return_value=None), patch.object(
+                with patch("worker.gha.get_gha_dispatch_config", return_value=None), patch.object(
                     runner, "run_auto_poll_once", return_value={"scanned": 10, "enqueued": 2}
                 ) as m_local:
                     res_ext = runner.dispatch_collector_poll(effective_mode="external", fallback_max_per_run=8)
@@ -49,9 +49,9 @@ class QueueAndCacheTests(unittest.TestCase):
                     m_local.assert_called_once_with(max_enqueue=42)
 
                 with patch(
-                    "worker.gha.trigger.get_gha_dispatch_config",
+                    "worker.gha.get_gha_dispatch_config",
                     return_value={"token": "t", "repo": "o/r", "workflow_file": "w.yml", "branch": "main"},
-                ), patch("worker.gha.trigger.trigger_gha_collector", return_value=True) as m_gha:
+                ), patch("worker.gha.trigger_gha_collector", return_value=True) as m_gha:
                     res_gha = runner.dispatch_collector_poll(effective_mode="hybrid", fallback_max_per_run=8)
                     self.assertEqual(res_gha["mode"], "gha")
                     m_gha.assert_called_once_with(max_enqueue=42)

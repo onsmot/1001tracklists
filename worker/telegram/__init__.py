@@ -29,6 +29,7 @@ from .post_manager import (
     update_published_telegram_post,
 )
 from .publisher import _send_single_audio, attach_audio_to_published_post, publish_to_telegram
+from .webhook import handle_telegram_update
 
 __all__ = [
     "BOT_API_SAFE_LIMIT_BYTES",
@@ -42,6 +43,7 @@ __all__ = [
     "format_network_error",
     "format_track_prefix",
     "genre_hashtags",
+    "handle_telegram_update",
     "has_tracklist_timecodes",
     "notify_telegram_chat",
     "publish_to_telegram",
