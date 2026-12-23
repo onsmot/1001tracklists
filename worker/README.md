@@ -5,12 +5,11 @@
 
 ## Принципы архитектуры
 
-- **Компактные подпакеты (~50–400 строк на файл):** каждая предметная область разнесена на отдельные читаемые модули внутри подпакета (`store/`, `search/`, `parsing/`, `media/`, `telegram/`, `http_api/`).
+- **Модульный монолит с проверяемыми границами:** каждый предметный пакет разделён на компактные модули (`store/`, `search/`, `parsing/`, `media/`, `telegram/`, `http_api/`), а `tests/test_architecture_boundaries.py` автоматически проверяет отсутствие циклических/запрещённых связей и импортов в обход `__init__.py`.
 - **Полиморфизм и переиспользование:**
   - `worker/search/base.py`: абстрактный класс **`AudioSearchProvider` (ABC)** — единый контракт поиска для `HearThisProvider`, `MixcloudProvider`, `ApplePodcastsProvider` и параметризованного **`YtDlpSearchProvider`** (переиспользуется для SoundCloud и YouTube). Новую платформу можно добавить одним подклассом и передать в `providers=...` без правок движка.
-  - `worker/store/base.py`: базовый **`BaseRepository`** над SQLite WAL с общими методами `execute_commit`, `fetch_one`, `fetch_all`, `get_setting_json/set_setting_json`, `get_json_model`, `delete_by_key` — его наследуют все 4 репозитория (`SettingsRepository`, `JobsRepository`, `HistoryRepository`, `CacheRepository`).
+  - `worker/store/base.py`: базовый **`BaseRepository`** и контекстный менеджер **`LocalStore.transaction()`** над SQLite WAL с общими методами `execute_commit`, `fetch_one`, `fetch_all`, `get_setting_json/set_setting_json`, `get_json_model`, `delete_by_key` — его наследуют все 4 репозитория (`SettingsRepository`, `JobsRepository`, `HistoryRepository`, `CacheRepository`).
   - `worker/http_api/responses.py`: базовый **`BaseApiHandler`** с переиспользуемыми CORS, security-заголовками, чтением/валидацией JSON, проверкой авторизации и безопасной раздачей `dist/`.
-- **Прямые импорты без лишних фасадов:** модули импортируются напрямую из пакетов (`worker.media`, `worker.search`, `worker.store`, `worker.parsing`, `worker.telegram`, `worker.http_api`).
 - **KISS & YAGNI:** без PostgreSQL, Redis, Celery и лишних веб-фреймворков — стандартный `ThreadingHTTPServer` + SQLite WAL достаточно для последовательной обработки аудио на одном VPS.
 
 ## Структура подпакетов
@@ -24,18 +23,14 @@
 | `models.py` | Typed dataclasses (`PublishJob`, `PublishedRecord`, `TracklistDetails`, `TrackItem`, `MediaSource`, `AppSettings` и др.). |
 | `utils.py` | Общие утилиты: `utc_now_iso`, `iso_after_seconds`, `parse_iso_timestamp`, `normalize_chat_key`, `mask_secret`. |
 | **`jobs/`** | `runner.py` (оркестратор очереди `queue_order ASC`), `intake.py` (Collector/Enricher), `tracked.py` (трекинг релизов), `helpers.py`, `__init__.py`. |
-| **`scraping/`** | `scraper.py` (HTTP-клиент 1001Tracklists: `curl_cffi` → `httpx` → `urllib`, бэкофф при `overuse`), `browser_fetcher.py` (Camoufox fallback), `__init__.py`. |
+| **`scraping/`** | `scraper.py` (HTTP-клиент 1001Tracklists по ролям + бэкофф при `overuse`), `browser_fetcher.py` (Camoufox fallback), `__init__.py`. |
 | **`gha/`** | `main.py` (CLI `--mode collect/enrich/all`), `collect.py` (Worker 1), `enrich.py` (Worker 2 + tracked), `client.py`, `trigger.py`, `__init__.py`. |
-| **`store/`** | `base.py` (`BaseRepository`), `schema.py`, `settings_repo.py`, `jobs_repo.py`, `history_repo.py`, `cache_repo.py`, `__init__.py` (`LocalStore`). |
+| **`store/`** | `base.py` (`BaseRepository`, `DatabaseContext.transaction()`), `schema.py`, `settings_repo.py`, `jobs_repo.py`, `history_repo.py`, `cache_repo.py`, `__init__.py` (`LocalStore`). |
 | **`search/`** | `base.py` (`AudioSearchProvider` ABC + скоринг + варианты запросов Mixcloud), `providers.py`, `engine.py` (DI `providers=`), `__init__.py`. |
 | **`parsing/`** | `url_utils.py`, `cues.py`, `mixcloud.py`, `listing_parser.py`, `details_parser.py`, `__init__.py` (чистый парсинг без сети). |
 | **`media/`** | `security.py`, `ffmpeg_tools.py`, `hearthis.py`, `bbc.py`, `strategies.py`, `downloader.py`, `__init__.py`. |
 | **`telegram/`** | `formatting.py`, `bot_api.py`, `publisher.py`, `post_manager.py`, `webhook.py`, `mtproto_client.py`, `__init__.py`. |
-| **`http_api/`** | `state.py`, `responses.py` (`BaseApiHandler`), `post_handlers.py`, `routes.py` (`SetCastHandler`), `server.py`, `__init__.py`. |
-
-### Тонкие фасады совместимости
-
-`api_server.py`, `audio_pipeline.py`, `audio_search.py`, `local_store.py`, `telegram_client.py`, `tracklist_parser.py` — просто реэкспортируют API из соответствующих подпакетов.
+| **`http_api/`** | `state.py`, `responses.py` (`BaseApiHandler`), `admin_handlers.py`, `post_handlers.py`, `job_handlers.py`, `internal_handlers.py`, `metrics.py`, `alerts.py`, `routes.py` (`SetCastHandler`), `server.py`, `__init__.py`. |
 
 ## Документация кода (`docstrings`) и сайт документации
 

@@ -5,12 +5,19 @@ flowchart TD
     end
 
     subgraph VPS["VPS (Docker Compose · worker/main.py)"]
-        API["HTTP API (worker/http_api/)<br/>/api/* · /api/internal/* · SPA dist"]
-        DB[("SQLite WAL (worker/store/)<br/>единый источник истины")]
-        SCHED["Планировщик<br/>(ENRICH_MODE: hybrid / external / local)"]
+        API["HTTP API (worker/http_api/)<br/>/api/* · /api/internal/* · /metrics · SPA dist"]
+        DB[("SQLite WAL (worker/store/)<br/>единый источник истины · store.transaction()")]
+        SCHED["Планировщик и Intake<br/>(ENRICH_MODE: hybrid / external / local)"]
+        SCRAPER["Scraper + Camoufox<br/>(role-scoped HTTP + Xvfb browser fallback)"]
         PUB["Worker 3 — Publisher<br/>(строгий queue_order ASC)"]
         MEDIA["worker/media/ + worker/search/<br/>yt-dlp · bgutil · ffmpeg"]
         TG_OUT["worker/telegram/ (вкл. mtproto_client.py)<br/>Bot API <= 48 МБ · Telethon <= 2 ГБ"]
+    end
+
+    subgraph MON["Наблюдаемость (monitoring/, 127.0.0.1)"]
+        PROM["Prometheus + node-exporter<br/>скрейп /metrics и VPS"]
+        LOKI["Promtail + Loki<br/>логи setcast и bgutil"]
+        GRAF["Grafana (/logs/)<br/>3 дашборда + 5 алертов"]
     end
 
     subgraph GHA["GitHub Actions (stateless)"]
@@ -37,7 +44,8 @@ flowchart TD
     W1 <--> TL
     W2 <--> TL
 
-    SCHED -.->|"hybrid/local fallback"| PROXY
+    SCHED -->|"collector / enricher / tracked"| SCRAPER
+    SCRAPER <-->|"через прокси или direct"| PROXY
     PROXY <--> TL
 
     PUB <--> DB
@@ -45,3 +53,9 @@ flowchart TD
     MEDIA <--> SRC
     PUB --> TG_OUT
     TG_OUT <--> TG
+
+    PROM -->|"GET 127.0.0.1:8000/metrics"| API
+    LOKI -->|"Docker logs"| VPS
+    GRAF <--> PROM
+    GRAF <--> LOKI
+    GRAF -->|"POST /api/internal/alerts/grafana"| API
