@@ -68,14 +68,34 @@ class BaseApiHandler(BaseHTTPRequestHandler):
             self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Telegram-Init-Data")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 
+    _body_read: bool = False
+
+    def _drain_unread_body(self) -> None:
+        if self._body_read or self.command not in ("POST", "PUT", "PATCH", "DELETE"):
+            return
+        raw_len = self.headers.get("Content-Length") or "0"
+        try:
+            length = int(raw_len)
+        except ValueError:
+            length = 0
+        if 0 < length <= 65536:
+            self.rfile.read(length)
+            self._body_read = True
+        elif length > 65536:
+            self.close_connection = True
+
     def send_json(self, status: int, payload: Any) -> None:
         """Serialize *payload* as UTF-8 JSON with ``Cache-Control: no-store``."""
+        if status >= 400:
+            self._drain_unread_body()
         raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_common_headers()
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(raw)))
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(raw)
 
@@ -93,8 +113,10 @@ class BaseApiHandler(BaseHTTPRequestHandler):
         if length < 0 or length > MAX_JSON_BODY_BYTES:
             raise ValueError("Слишком большой размер запроса")
         if length == 0:
+            self._body_read = True
             return {}
         body = self.rfile.read(length)
+        self._body_read = True
         try:
             parsed = json.loads(body.decode("utf-8"))
         except Exception as exc:
