@@ -4,8 +4,8 @@
   "tags": ["setcast", "prometheus", "metrics", "vps"],
   "timezone": "browser",
   "schemaVersion": 39,
-  "version": 1,
-  "refresh": "15s",
+  "version": 2,
+  "refresh": "5s",
   "time": {
     "from": "now-6h",
     "to": "now"
@@ -166,14 +166,18 @@
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "s",
+          "unit": "clocks",
           "decimals": 0,
+          "mappings": [
+            { "type": "value", "options": { "0": { "text": "Готов", "color": "green" } } }
+          ],
           "color": { "mode": "thresholds" },
           "thresholds": {
             "mode": "absolute",
             "steps": [
               { "color": "green", "value": null },
-              { "color": "orange", "value": 1 }
+              { "color": "orange", "value": 1 },
+              { "color": "red", "value": 1800 }
             ]
           }
         },
@@ -214,34 +218,54 @@
     },
     {
       "id": 8,
-      "type": "timeseries",
-      "title": "Таймеры антибот-пауз (сек)",
+      "type": "gauge",
+      "title": "Таймеры антибот-пауз (обратный отсчёт)",
       "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
       "gridPos": { "x": 12, "y": 4, "w": 12, "h": 8 },
       "targets": [
         {
           "refId": "A",
-          "expr": "setcast_enrich_cooldown_seconds",
-          "legendFormat": "enricher ({{source}})"
+          "expr": "setcast_scraper_cooldown_seconds",
+          "legendFormat": "Скрапер VPS"
         },
         {
           "refId": "B",
-          "expr": "setcast_scraper_cooldown_seconds",
-          "legendFormat": "scraper"
+          "expr": "setcast_enrich_cooldown_seconds{source=\"gha\"}",
+          "legendFormat": "Обогащение GHA"
+        },
+        {
+          "refId": "C",
+          "expr": "setcast_enrich_cooldown_seconds{source=\"local\"}",
+          "legendFormat": "Обогащение Local"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "s",
+          "unit": "clocks",
           "decimals": 0,
           "min": 0,
-          "custom": { "drawStyle": "line", "lineWidth": 2, "fillOpacity": 20 }
+          "max": 3600,
+          "mappings": [
+            { "type": "value", "options": { "0": { "text": "Готов", "color": "green" } } }
+          ],
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "orange", "value": 1 },
+              { "color": "red", "value": 1800 }
+            ]
+          }
         },
         "overrides": []
       },
       "options": {
-        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
-        "tooltip": { "mode": "multi", "sort": "desc" }
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "orientation": "auto",
+        "showThresholdLabels": false,
+        "showThresholdMarkers": true,
+        "sizing": "auto"
       }
     },
     {
