@@ -104,7 +104,8 @@ class TrackedReleasesMixin:
             details = cached_details
         else:
             try:
-                details = self.scraper.fetch_tracklist_details(rel.url, force_refresh=not next_has_tc)
+                with self.scraper.role_scope("tracked"):
+                    details = self.scraper.fetch_tracklist_details(rel.url, force_refresh=not next_has_tc)
                 self.store.save_tracklist_details(details)
             except RateLimitError:
                 if cached_details is None:

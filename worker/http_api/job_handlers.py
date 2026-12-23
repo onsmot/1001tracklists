@@ -67,7 +67,8 @@ def handle_inspect(state: SetCastServerState, body: dict[str, Any]) -> tuple[int
         cached = None if force_refresh or not tid else state.store.get_cached_tracklist_details(tid)
         if cached is not None:
             return 200, {"details": cached.to_dict(), "cached": True}
-        details = state.scraper.fetch_tracklist_details(safe_url, force_refresh=force_refresh)
+        with state.scraper.role_scope("manual"):
+            details = state.scraper.fetch_tracklist_details(safe_url, force_refresh=force_refresh)
         state.store.save_tracklist_details(details)
         return 200, {"details": details.to_dict(), "cached": False}
     except Exception as exc:

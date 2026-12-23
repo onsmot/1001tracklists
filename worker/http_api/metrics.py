@@ -222,20 +222,26 @@ def render_prometheus_metrics(state: SetCastServerState) -> str:
     ])
     req_counts = scraper_snap.get("requests") or {}
     if not req_counts:
-        lines.append('setcast_scraper_requests_total{route="proxy",outcome="ok"} 0')
+        lines.append('setcast_scraper_requests_total{role="enricher",route="proxy",outcome="ok"} 0')
     else:
-        for (route, outcome), cnt in sorted(req_counts.items()):
+        for (role, route, outcome), cnt in sorted(req_counts.items()):
             lines.append(
-                f'setcast_scraper_requests_total{{route="{_prom_label(route)}",outcome="{_prom_label(outcome)}"}} {cnt}'
+                f'setcast_scraper_requests_total{{role="{_prom_label(role)}",route="{_prom_label(route)}",outcome="{_prom_label(outcome)}"}} {cnt}'
             )
 
     lines.extend([
-        "# HELP setcast_camoufox_total Total Camoufox browser fallback attempts by outcome.",
+        "# HELP setcast_camoufox_total Total Camoufox browser fallback attempts by role and outcome.",
         "# TYPE setcast_camoufox_total counter",
     ])
     camoufox_counts = scraper_snap.get("camoufox") or {}
-    for outcome in ("resolved", "blocked", "overuse", "error"):
-        lines.append(f'setcast_camoufox_total{{outcome="{outcome}"}} {int(camoufox_counts.get(outcome, 0))}')
+    if not camoufox_counts:
+        for outcome in ("resolved", "blocked", "overuse", "error"):
+            lines.append(f'setcast_camoufox_total{{role="enricher",outcome="{outcome}"}} 0')
+    else:
+        for (role, outcome), cnt in sorted(camoufox_counts.items()):
+            lines.append(
+                f'setcast_camoufox_total{{role="{_prom_label(role)}",outcome="{_prom_label(outcome)}"}} {cnt}'
+            )
 
     lines.append("")
     return "\n".join(lines)

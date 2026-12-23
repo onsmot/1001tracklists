@@ -553,19 +553,19 @@
     {
       "id": 19,
       "type": "timeseries",
-      "title": "Запросы скрапера и Camoufox (исходы за 15м)",
+      "title": "Запросы на 1001Tracklists по ролям (за 15м)",
       "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
       "gridPos": { "x": 12, "y": 29, "w": 12, "h": 8 },
       "targets": [
         {
           "refId": "A",
-          "expr": "increase(setcast_scraper_requests_total[15m])",
-          "legendFormat": "http {{route}}: {{outcome}}"
+          "expr": "sum by (role, outcome) (increase(setcast_scraper_requests_total[15m]))",
+          "legendFormat": "{{role}} · {{outcome}}"
         },
         {
           "refId": "B",
-          "expr": "increase(setcast_camoufox_total[15m])",
-          "legendFormat": "camoufox: {{outcome}}"
+          "expr": "sum by (role, outcome) (increase(setcast_camoufox_total[15m]))",
+          "legendFormat": "camoufox ({{role}}) · {{outcome}}"
         }
       ],
       "fieldConfig": {

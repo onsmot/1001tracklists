@@ -304,9 +304,101 @@
     {
       "id": 7,
       "type": "logs",
-      "title": "Прокси и антибот (scraper / browser_fetcher)",
+      "title": "1. Сборщик — список новых сетов (collector)",
       "datasource": { "type": "loki", "uid": "loki-setcast" },
-      "gridPos": { "x": 0, "y": 11, "w": 12, "h": 10 },
+      "gridPos": { "x": 0, "y": 11, "w": 12, "h": 9 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{container=\"setcast\"} |~ \"\\\\[scraper\\\\].*role=collector|\\\\[ghaCollector\\\\]|Last Added collector|manual poll\" |= \"$search\""
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "showLabels": false,
+        "showCommonLabels": false,
+        "wrapLogMessage": true,
+        "prettifyLogMessage": false,
+        "enableLogDetails": true,
+        "dedupStrategy": "none",
+        "sortOrder": "Descending"
+      }
+    },
+    {
+      "id": 8,
+      "type": "logs",
+      "title": "2. Обогатитель — страницы сетов (enricher)",
+      "datasource": { "type": "loki", "uid": "loki-setcast" },
+      "gridPos": { "x": 12, "y": 11, "w": 12, "h": 9 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{container=\"setcast\"} |~ \"\\\\[scraper\\\\].*role=enricher|\\\\[enricher\\\\]|\\\\[ghaEnricher\\\\]\" |= \"$search\""
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "showLabels": false,
+        "showCommonLabels": false,
+        "wrapLogMessage": true,
+        "prettifyLogMessage": false,
+        "enableLogDetails": true,
+        "dedupStrategy": "none",
+        "sortOrder": "Descending"
+      }
+    },
+    {
+      "id": 14,
+      "type": "logs",
+      "title": "3. Доотслеживание — проверка старых постов (tracked)",
+      "datasource": { "type": "loki", "uid": "loki-setcast" },
+      "gridPos": { "x": 0, "y": 20, "w": 12, "h": 9 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{container=\"setcast\"} |~ \"\\\\[scraper\\\\].*role=tracked|\\\\[tracked\\\\]\" |= \"$search\""
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "showLabels": false,
+        "showCommonLabels": false,
+        "wrapLogMessage": true,
+        "prettifyLogMessage": false,
+        "enableLogDetails": true,
+        "dedupStrategy": "none",
+        "sortOrder": "Descending"
+      }
+    },
+    {
+      "id": 15,
+      "type": "logs",
+      "title": "4. Паблишер и скачивание аудио (jobRunner / audioPipeline)",
+      "datasource": { "type": "loki", "uid": "loki-setcast" },
+      "gridPos": { "x": 12, "y": 20, "w": 12, "h": 9 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{container=\"setcast\", component=~\"jobRunner|audioPipeline|ytdlp|hearthis|bbc\"} |= \"$search\""
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "showLabels": false,
+        "showCommonLabels": false,
+        "wrapLogMessage": true,
+        "prettifyLogMessage": false,
+        "enableLogDetails": true,
+        "dedupStrategy": "none",
+        "sortOrder": "Descending"
+      }
+    },
+    {
+      "id": 16,
+      "type": "logs",
+      "title": "Прокси и Camoufox (все роли)",
+      "datasource": { "type": "loki", "uid": "loki-setcast" },
+      "gridPos": { "x": 0, "y": 29, "w": 12, "h": 9 },
       "targets": [
         {
           "refId": "A",
@@ -325,20 +417,20 @@
       }
     },
     {
-      "id": 8,
+      "id": 12,
       "type": "logs",
-      "title": "Очередь, аудио и публикации",
+      "title": "Telegram и MTProto (публикации и файлы >48 МБ)",
       "datasource": { "type": "loki", "uid": "loki-setcast" },
-      "gridPos": { "x": 12, "y": 11, "w": 12, "h": 10 },
+      "gridPos": { "x": 12, "y": 29, "w": 12, "h": 9 },
       "targets": [
         {
           "refId": "A",
-          "expr": "{container=\"setcast\", component=~\"jobRunner|enricher|main|tracked|telegram|mtproto|audioPipeline|ytdlp|hearthis|bbc|ghaTrigger|ghaCollector|ghaEnricher\"} |= \"$search\""
+          "expr": "{container=\"setcast\", component=~\"telegram|mtproto\"} |= \"$search\""
         }
       ],
       "options": {
         "showTime": true,
-        "showLabels": false,
+        "showLabels": true,
         "showCommonLabels": false,
         "wrapLogMessage": true,
         "prettifyLogMessage": false,
@@ -352,7 +444,7 @@
       "type": "logs",
       "title": "Ошибки и предупреждения (WARNING / ERROR)",
       "datasource": { "type": "loki", "uid": "loki-setcast" },
-      "gridPos": { "x": 0, "y": 21, "w": 24, "h": 8 },
+      "gridPos": { "x": 0, "y": 38, "w": 24, "h": 8 },
       "targets": [
         {
           "refId": "A",
@@ -375,7 +467,7 @@
       "type": "logs",
       "title": "Все логи (по фильтрам Контейнер и Поиск)",
       "datasource": { "type": "loki", "uid": "loki-setcast" },
-      "gridPos": { "x": 0, "y": 29, "w": 24, "h": 10 },
+      "gridPos": { "x": 0, "y": 46, "w": 24, "h": 10 },
       "targets": [
         {
           "refId": "A",
@@ -394,34 +486,11 @@
       }
     },
     {
-      "id": 12,
-      "type": "logs",
-      "title": "Telegram и MTProto (публикации и файлы >48 МБ)",
-      "datasource": { "type": "loki", "uid": "loki-setcast" },
-      "gridPos": { "x": 0, "y": 39, "w": 12, "h": 9 },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "{container=\"setcast\", component=~\"telegram|mtproto\"} |= \"$search\""
-        }
-      ],
-      "options": {
-        "showTime": true,
-        "showLabels": true,
-        "showCommonLabels": false,
-        "wrapLogMessage": true,
-        "prettifyLogMessage": false,
-        "enableLogDetails": true,
-        "dedupStrategy": "none",
-        "sortOrder": "Descending"
-      }
-    },
-    {
       "id": 13,
       "type": "logs",
       "title": "API, внутренние вызовы, GHA и алерты",
       "datasource": { "type": "loki", "uid": "loki-setcast" },
-      "gridPos": { "x": 12, "y": 39, "w": 12, "h": 9 },
+      "gridPos": { "x": 0, "y": 56, "w": 24, "h": 8 },
       "targets": [
         {
           "refId": "A",

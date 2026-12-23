@@ -149,7 +149,8 @@ class JobRunner(JobIntakeMixin, TrackedReleasesMixin):
             next_retry_at=None,
         )
         try:
-            details = self.scraper.fetch_tracklist_details(job.tracklist_url)
+            with self.scraper.role_scope("publisher"):
+                details = self.scraper.fetch_tracklist_details(job.tracklist_url)
             self.store.save_tracklist_details(details)
             return details
         except RateLimitError:

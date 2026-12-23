@@ -354,7 +354,8 @@ class JobIntakeMixin:
             self.apply_enrich_result(job.id, details=cached, source="local")
             return True
         try:
-            details = self.scraper.fetch_tracklist_details(job.tracklist_url)
+            with self.scraper.role_scope("enricher"):
+                details = self.scraper.fetch_tracklist_details(job.tracklist_url)
             self.apply_enrich_result(job.id, details=details, source="local")
             logger.info(
                 "Enriched job %s (order=%s, tl=%s): %s tracks, %s media source(s)",
