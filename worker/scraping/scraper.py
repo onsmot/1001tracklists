@@ -83,6 +83,43 @@ class ScraperClient:
         self._listings_cache: dict[str, tuple[float, list[TracklistSummary]]] = {}
         self._details_cache: dict[str, tuple[float, TracklistDetails]] = {}
         self._rss_cache: tuple[float, list[TracklistSummary]] | None = None
+        self._metrics_lock = threading.Lock()
+        self._req_counts: dict[tuple[str, str], int] = {}
+        self._camoufox_counts: dict[str, int] = {}
+
+    def _record_http_outcome(self, route: str, status_code: int, body: str) -> None:
+        challenge = classify_challenge_type(status_code, body)
+        lowered = (body or "").lower()
+        if "limited due to overuse" in lowered or challenge == "overuse":
+            outcome = "overuse"
+        elif challenge:
+            outcome = "turnstile"
+        elif status_code == 429:
+            outcome = "rate_limit"
+        elif 200 <= status_code < 300:
+            outcome = "ok"
+        else:
+            outcome = "http_error"
+        with self._metrics_lock:
+            key = (route, outcome)
+            self._req_counts[key] = self._req_counts.get(key, 0) + 1
+
+    def _record_proxy_error(self) -> None:
+        with self._metrics_lock:
+            key = ("proxy", "proxy_error")
+            self._req_counts[key] = self._req_counts.get(key, 0) + 1
+
+    def _record_camoufox_outcome(self, outcome: str) -> None:
+        with self._metrics_lock:
+            self._camoufox_counts[outcome] = self._camoufox_counts.get(outcome, 0) + 1
+
+    def metrics_snapshot(self) -> dict[str, Any]:
+        """Return a thread-safe copy of HTTP and Camoufox outcome counters."""
+        with self._metrics_lock:
+            return {
+                "requests": dict(self._req_counts),
+                "camoufox": dict(self._camoufox_counts),
+            }
 
     def route_label(self) -> str:
         """Return masked proxy label or ``'direct'`` for safe diagnostic logging."""
@@ -233,15 +270,21 @@ class ScraperClient:
         runner = _do_cffi if cffi_requests is not None else (_do_httpx if httpx is not None else None)
         if runner is None:
             code, final_u, body = _do_urllib()
+            self._record_http_outcome("direct", code, body)
             logger.info("%s %s -> HTTP %s (%d bytes, via=direct)", method, target_url, code, len(body))
             return code, final_u, body
 
+        used_proxy = bool(self._proxy_url)
+        route = "proxy" if used_proxy else "direct"
         try:
-            code, final_u, body = runner(bool(self._proxy_url))
+            code, final_u, body = runner(used_proxy)
+            self._record_http_outcome(route, code, body)
             logger.info("%s %s -> HTTP %s (%d bytes, via=%s)", method, target_url, code, len(body), via)
             return code, final_u, body
         except Exception as exc:
             allow_direct = env_bool("ALLOW_DIRECT_PROXY_FALLBACK", False)
+            if self._proxy_url:
+                self._record_proxy_error()
             if self._proxy_url and allow_direct:
                 logger.warning(
                     "Proxy %s failed for %s (%s), retrying direct...",
@@ -250,6 +293,7 @@ class ScraperClient:
                     exc,
                 )
                 code, final_u, body = runner(False)
+                self._record_http_outcome("direct", code, body)
                 logger.info(
                     "%s %s -> HTTP %s (%d bytes, via=direct-fallback)",
                     method,
@@ -539,6 +583,7 @@ class ScraperClient:
                             status, final_url, html = b_status, b_final_url, b_html
                             anti_bot_reason = ""
                             self._apply_browser_session(self._proxy_url)
+                            self._record_camoufox_outcome("resolved")
                             logger.info(
                                 "Camoufox resolved %s via=%s (len=%s, tlpItem=%s, cf_clearance=%s)",
                                 safe_url,
@@ -550,6 +595,9 @@ class ScraperClient:
                         else:
                             actual_reason = b_reason or f"HTTP {b_status}"
                             anti_bot_reason = f"HTTP: {http_reason} → Camoufox: {actual_reason}"
+                            self._record_camoufox_outcome(
+                                "overuse" if "overuse" in actual_reason.lower() else "blocked"
+                            )
                             logger.warning(
                                 "Camoufox still blocked on %s via=%s: %s",
                                 safe_url,
@@ -559,6 +607,7 @@ class ScraperClient:
                     except Exception as b_exc:
                         exc_brief = f"{type(b_exc).__name__}: {str(b_exc)[:120]}"
                         anti_bot_reason = f"HTTP: {http_reason} → Camoufox error: {exc_brief}"
+                        self._record_camoufox_outcome("error")
                         logger.warning(
                             "Camoufox fallback error on %s via=%s: %s",
                             safe_url,

@@ -27,3 +27,9 @@ scrape_configs:
       - targets: ['127.0.0.1:9090']
         labels:
           service: prometheus
+
+  - job_name: caddy
+    static_configs:
+      - targets: ['127.0.0.1:2019']
+        labels:
+          service: caddy

@@ -392,6 +392,52 @@
         "dedupStrategy": "none",
         "sortOrder": "Descending"
       }
+    },
+    {
+      "id": 12,
+      "type": "logs",
+      "title": "Telegram и MTProto (публикации и файлы >48 МБ)",
+      "datasource": { "type": "loki", "uid": "loki-setcast" },
+      "gridPos": { "x": 0, "y": 39, "w": 12, "h": 9 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{container=\"setcast\", component=~\"telegram|mtproto\"} |= \"$search\""
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "showLabels": true,
+        "showCommonLabels": false,
+        "wrapLogMessage": true,
+        "prettifyLogMessage": false,
+        "enableLogDetails": true,
+        "dedupStrategy": "none",
+        "sortOrder": "Descending"
+      }
+    },
+    {
+      "id": 13,
+      "type": "logs",
+      "title": "API, внутренние вызовы, GHA и алерты",
+      "datasource": { "type": "loki", "uid": "loki-setcast" },
+      "gridPos": { "x": 12, "y": 39, "w": 12, "h": 9 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{container=\"setcast\", component=~\"api|internal|alerts|ghaTrigger|ghaCollector|ghaEnricher\"} |= \"$search\""
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "showLabels": true,
+        "showCommonLabels": false,
+        "wrapLogMessage": true,
+        "prettifyLogMessage": false,
+        "enableLogDetails": true,
+        "dedupStrategy": "none",
+        "sortOrder": "Descending"
+      }
     }
   ]
 }

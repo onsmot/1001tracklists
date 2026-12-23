@@ -39,6 +39,7 @@ from .post_handlers import (
     handle_save_settings,
     handle_update_post,
 )
+from .alerts import handle_grafana_alert
 from .metrics import is_loopback_client, render_prometheus_metrics
 from .responses import SAFE_TRACKLIST_ID_RE, BaseApiHandler
 
@@ -260,6 +261,18 @@ class SetCastHandler(BaseApiHandler):
             code, payload = handle_auth_post(
                 self.state, path, self.headers.get("Authorization") or "", body
             )
+            self.send_json(code, payload)
+            return
+
+        if path == "/api/internal/alerts/grafana":
+            client_ip = self.client_address[0] if self.client_address else ""
+            if not is_loopback_client(client_ip, self.headers.get("X-Forwarded-For") or ""):
+                self.send_json(403, {"error": "Alerts webhook is restricted to localhost"})
+                return
+            body = self._read_json_or_respond()
+            if body is None:
+                return
+            code, payload = handle_grafana_alert(self.state, body)
             self.send_json(code, payload)
             return
 

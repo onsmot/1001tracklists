@@ -1,3 +1,7 @@
+{
+    metrics
+}
+
 setcast.duckdns.org {
     redir /logs /logs/ 308
 
@@ -6,6 +10,7 @@ setcast.duckdns.org {
     }
 
     respond /metrics 403
+    respond /api/internal/alerts* 403
 
     handle {
         reverse_proxy 127.0.0.1:8000

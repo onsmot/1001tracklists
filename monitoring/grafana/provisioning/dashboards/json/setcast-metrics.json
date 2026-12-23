@@ -393,6 +393,242 @@
         "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
         "tooltip": { "mode": "multi", "sort": "desc" }
       }
+    },
+    {
+      "id": 14,
+      "type": "stat",
+      "title": "Аптайм SetCast",
+      "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
+      "gridPos": { "x": 0, "y": 25, "w": 6, "h": 4 },
+      "targets": [
+        { "refId": "A", "expr": "time() - setcast_process_start_time_seconds" }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 0,
+          "color": { "mode": "fixed", "fixedColor": "green" }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 15,
+      "type": "stat",
+      "title": "RAM SetCast (Python)",
+      "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
+      "gridPos": { "x": 6, "y": 25, "w": 6, "h": 4 },
+      "targets": [
+        { "refId": "A", "expr": "setcast_process_resident_memory_bytes" }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "decimals": 1,
+          "color": { "mode": "fixed", "fixedColor": "blue" }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 16,
+      "type": "stat",
+      "title": "RAM Camoufox / FFmpeg / yt-dlp",
+      "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
+      "gridPos": { "x": 12, "y": 25, "w": 6, "h": 4 },
+      "targets": [
+        { "refId": "A", "expr": "setcast_process_children_resident_memory_bytes" }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "decimals": 1,
+          "color": { "mode": "fixed", "fixedColor": "purple" }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 17,
+      "type": "stat",
+      "title": "Размер БД SQLite (+WAL)",
+      "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
+      "gridPos": { "x": 18, "y": 25, "w": 6, "h": 4 },
+      "targets": [
+        { "refId": "A", "expr": "sum(setcast_storage_bytes{kind=~\"db|wal\"})" }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "decimals": 2,
+          "color": { "mode": "fixed", "fixedColor": "orange" }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 18,
+      "type": "timeseries",
+      "title": "Память SetCast и дочерних процессов + размер /app/data",
+      "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
+      "gridPos": { "x": 0, "y": 29, "w": 12, "h": 8 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "setcast_process_resident_memory_bytes",
+          "legendFormat": "Python RSS"
+        },
+        {
+          "refId": "B",
+          "expr": "setcast_process_children_resident_memory_bytes",
+          "legendFormat": "Camoufox/FFmpeg/yt-dlp RSS"
+        },
+        {
+          "refId": "C",
+          "expr": "setcast_storage_bytes{kind=\"downloads\"}",
+          "legendFormat": "Кэш загрузок (/app/data/downloads)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "min": 0,
+          "custom": { "drawStyle": "line", "lineWidth": 2, "fillOpacity": 15 }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      }
+    },
+    {
+      "id": 19,
+      "type": "timeseries",
+      "title": "Запросы скрапера и Camoufox (исходы за 15м)",
+      "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
+      "gridPos": { "x": 12, "y": 29, "w": 12, "h": 8 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "increase(setcast_scraper_requests_total[15m])",
+          "legendFormat": "http {{route}}: {{outcome}}"
+        },
+        {
+          "refId": "B",
+          "expr": "increase(setcast_camoufox_total[15m])",
+          "legendFormat": "camoufox: {{outcome}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 0,
+          "min": 0,
+          "custom": { "drawStyle": "bars", "fillOpacity": 70, "lineWidth": 1 }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      }
+    },
+    {
+      "id": 20,
+      "type": "timeseries",
+      "title": "Диск VPS (I/O) и Load Average",
+      "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
+      "gridPos": { "x": 0, "y": 37, "w": 12, "h": 8 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(node_disk_read_bytes_total[5m]))",
+          "legendFormat": "Disk Read (B/s)"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(rate(node_disk_written_bytes_total[5m]))",
+          "legendFormat": "Disk Write (B/s)"
+        },
+        {
+          "refId": "C",
+          "expr": "node_load1",
+          "legendFormat": "Load 1m"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "custom": { "drawStyle": "line", "lineWidth": 2, "fillOpacity": 10 }
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "Load 1m" },
+            "properties": [
+              { "id": "custom.axisPlacement", "value": "right" },
+              { "id": "unit", "value": "short" }
+            ]
+          },
+          {
+            "matcher": { "id": "byRegexp", "options": "^Disk " },
+            "properties": [{ "id": "unit", "value": "Bps" }]
+          }
+        ]
+      },
+      "options": {
+        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      }
+    },
+    {
+      "id": 21,
+      "type": "timeseries",
+      "title": "Caddy HTTP-запросы (RPS по кодам ответа)",
+      "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
+      "gridPos": { "x": 12, "y": 37, "w": 12, "h": 8 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (status) (rate(caddy_http_requests_total[5m]))",
+          "legendFormat": "HTTP {{status}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "min": 0,
+          "custom": { "drawStyle": "line", "lineWidth": 2, "fillOpacity": 15 }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      }
     }
   ]
 }

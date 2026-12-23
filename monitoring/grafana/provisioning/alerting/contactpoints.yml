@@ -1,0 +1,12 @@
+apiVersion: 1
+
+contactPoints:
+  - orgId: 1
+    name: "SetCast Telegram"
+    receivers:
+      - uid: "setcast_telegram_webhook"
+        type: "webhook"
+        disableResolveMessage: false
+        settings:
+          url: "http://127.0.0.1:8000/api/internal/alerts/grafana"
+          httpMethod: "POST"

@@ -264,10 +264,47 @@ class HttpApiTests(unittest.TestCase):
                     metrics_body = m_resp.read().decode("utf-8")
                     self.assertIn("setcast_queue_jobs", metrics_body)
                     self.assertIn("setcast_up 1", metrics_body)
+                    self.assertIn("setcast_process_resident_memory_bytes", metrics_body)
+                    self.assertIn("setcast_storage_bytes", metrics_body)
+                    self.assertIn("setcast_tracked_missing_audio", metrics_body)
+                    self.assertIn("setcast_tracked_missing_timecodes", metrics_body)
+                    self.assertIn("setcast_history_cue_status", metrics_body)
+                    self.assertIn("setcast_scraper_requests_total", metrics_body)
+                    self.assertIn("setcast_camoufox_total", metrics_body)
                 self.assertEqual(
                     req("GET", "/metrics", headers={"X-Forwarded-For": "203.0.113.10"})[0],
                     403,
                 )
+                self.assertEqual(
+                    req(
+                        "POST",
+                        "/api/internal/alerts/grafana",
+                        {"status": "firing", "alerts": []},
+                        headers={"X-Forwarded-For": "203.0.113.10"},
+                    )[0],
+                    403,
+                )
+                with patch("worker.http_api.alerts.notify_telegram_chat") as m_notify, patch.dict(
+                    os.environ, {"TELEGRAM_BOT_TOKEN": "bot123:ABC", "TELEGRAM_ADMIN_CHAT_ID": "111,222"}
+                ):
+                    code_alert, res_alert = req(
+                        "POST",
+                        "/api/internal/alerts/grafana",
+                        {
+                            "status": "firing",
+                            "alerts": [
+                                {
+                                    "status": "firing",
+                                    "labels": {"alertname": "DiskLow"},
+                                    "annotations": {"summary": "Disk > 85%"},
+                                }
+                            ],
+                        },
+                    )
+                    self.assertEqual(code_alert, 200)
+                    self.assertEqual(res_alert.get("delivered"), 2)
+                    self.assertEqual(m_notify.call_count, 2)
+                    self.assertIn("DiskLow", m_notify.call_args_list[0].args[2])
                 self.assertEqual(req("GET", "/api/bootstrap")[0], 401)
                 code, setup = req("POST", "/api/auth/setup", {"password": "strongpassword123"})
                 self.assertEqual(code, 200)
