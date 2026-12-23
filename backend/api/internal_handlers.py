@@ -207,11 +207,13 @@ def handle_internal_enrich_next(state: SetCastServerState, limit: int = 8) -> tu
         }
     settings = state.store.get_settings()
     try:
-        lease_s = max(120, min(1800, int(limit) * 120))
+        safe_limit = int(limit)
+        lease_s = max(120, min(1800, safe_limit * 120))
     except Exception:
+        safe_limit = 8
         lease_s = 900
     leased = state.store.lease_jobs_for_enrich(
-        limit=limit,
+        limit=safe_limit,
         lease_seconds=max(600, lease_s),
         include_local_preferred=False,
         max_ahead=settings.enrich_max_ahead,
