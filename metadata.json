@@ -1,6 +1,0 @@
-{
-  "name": "SetCast — 1001Tracklists to Telegram Publisher",
-  "description": "Автоматический мониторинг новых сетов на 1001tracklists.com, загрузка MP3/M4A с обложкой и ID3-тегами и публикация в Telegram-канал с таймкодами и треклистом.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
-}

@@ -34,4 +34,4 @@ jobs:
           INGEST_SECRET: ${{ secrets.INGEST_SECRET }}
           TRACKLISTS_PROXY_URL: ${{ secrets.TRACKLISTS_PROXY_URL }}
           MAX_ENQUEUE: ${{ github.event.inputs.max_enqueue }}
-        run: python -m worker.gha.main --mode collect
+        run: python -m backend.modules.catalog.gha.main --mode collect

@@ -1,0 +1,54 @@
+import type { TrackItem } from '../../../../contracts/types.ts';
+
+export const PLATFORM_SHORT_LABEL: Record<string, string> = {
+  soundcloud: 'SoundCloud',
+  apple: 'Apple Podcasts',
+  youtube: 'YouTube',
+  hearthis: 'HearThis',
+  mixcloud: 'Mixcloud',
+  bbc: 'BBC Sounds',
+  spotify: 'Spotify',
+  direct: 'Audio',
+};
+
+export function formatCueSeconds(seconds: number | null): string {
+  if (seconds === null || Number.isNaN(seconds) || seconds < 0) return '';
+  const total = Math.floor(seconds);
+  const hrs = Math.floor(total / 3600);
+  const mins = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
+}
+
+export function parseCueTextToSeconds(raw: string | null | undefined): number | null {
+  if (!raw) return null;
+  const cleaned = raw.replace(/[\[\]()]/g, '').trim();
+  if (!cleaned) return null;
+  if (/^\d+$/.test(cleaned)) {
+    const n = Number(cleaned);
+    return Number.isFinite(n) && n >= 0 ? n : null;
+  }
+  const match = cleaned.match(/^(\d{1,3}):(\d{2})(?::(\d{2}))?$/);
+  if (!match) return null;
+  if (match[3] !== undefined) {
+    const hrs = Number(match[1]);
+    const mins = Number(match[2]);
+    const secs = Number(match[3]);
+    if (mins >= 60 || secs >= 60) return null;
+    return hrs * 3600 + mins * 60 + secs;
+  }
+  const mins = Number(match[1]);
+  const secs = Number(match[2]);
+  if (secs >= 60) return null;
+  return mins * 60 + secs;
+}
+
+export function hasTracklistTimecodes(tracks: TrackItem[] | null | undefined): boolean {
+  return Boolean(tracks?.some((t) => Boolean(t.cueFormatted)));
+}
+
+export function countTracklistTimecodes(tracks: TrackItem[] | null | undefined): number {
+  if (!tracks) return 0;
+  return tracks.filter((t) => Boolean(t.cueFormatted)).length;
+}
