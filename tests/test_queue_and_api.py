@@ -258,6 +258,16 @@ class HttpApiTests(unittest.TestCase):
 
             try:
                 self.assertEqual(req("GET", "/api/health")[0], 200)
+                metrics_req = urllib.request.Request(f"{base}/metrics", method="GET")
+                with urllib.request.urlopen(metrics_req, timeout=5) as m_resp:
+                    self.assertEqual(m_resp.status, 200)
+                    metrics_body = m_resp.read().decode("utf-8")
+                    self.assertIn("setcast_queue_jobs", metrics_body)
+                    self.assertIn("setcast_up 1", metrics_body)
+                self.assertEqual(
+                    req("GET", "/metrics", headers={"X-Forwarded-For": "203.0.113.10"})[0],
+                    403,
+                )
                 self.assertEqual(req("GET", "/api/bootstrap")[0], 401)
                 code, setup = req("POST", "/api/auth/setup", {"password": "strongpassword123"})
                 self.assertEqual(code, 200)

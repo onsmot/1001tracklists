@@ -1,0 +1,12 @@
+apiVersion: 1
+
+datasources:
+  - name: Loki
+    type: loki
+    uid: loki-setcast
+    access: proxy
+    url: http://127.0.0.1:3100
+    isDefault: true
+    editable: false
+    jsonData:
+      maxLines: 1000

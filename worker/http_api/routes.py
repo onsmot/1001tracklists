@@ -39,6 +39,7 @@ from .post_handlers import (
     handle_save_settings,
     handle_update_post,
 )
+from .metrics import is_loopback_client, render_prometheus_metrics
 from .responses import SAFE_TRACKLIST_ID_RE, BaseApiHandler
 
 _INTERNAL_POST_ROUTES: dict[str, Callable[..., tuple[int, dict[str, Any]]]] = {
@@ -181,6 +182,20 @@ class SetCastHandler(BaseApiHandler):
         path = parsed.path
         qs = urllib.parse.parse_qs(parsed.query)
 
+        if path == "/metrics":
+            client_ip = self.client_address[0] if self.client_address else ""
+            if not is_loopback_client(client_ip, self.headers.get("X-Forwarded-For") or ""):
+                self.send_json(403, {"error": "Metrics endpoint is restricted to localhost"})
+                return
+            payload = render_prometheus_metrics(self.state).encode("utf-8")
+            self.send_response(200)
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
         if path == "/api/health":
             qstats = self.state.store.queue_stats()
             self.send_json(

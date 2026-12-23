@@ -31,7 +31,7 @@ class BaseApiHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         """Log concise request lines while skipping noisy polling paths and query strings."""
         path = (self.path or "").split("?")[0]
-        if path in ("/api/health", "/api/jobs"):
+        if path in ("/api/health", "/api/jobs", "/metrics"):
             return
         print(f"[api] {self.command} {path}")
 

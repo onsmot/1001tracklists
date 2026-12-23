@@ -1,0 +1,361 @@
+{
+  "uid": "setcast-logs",
+  "title": "SetCast — Логи (прокси, антибот, очередь)",
+  "tags": ["setcast", "loki", "logs"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "15s",
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "container",
+        "label": "Контейнер",
+        "type": "custom",
+        "query": "setcast,setcast-bgutil",
+        "current": {
+          "text": "setcast",
+          "value": "setcast",
+          "selected": true
+        },
+        "includeAll": true,
+        "allValue": "setcast|setcast-bgutil",
+        "multi": false,
+        "options": [
+          { "text": "All", "value": "$__all", "selected": false },
+          { "text": "setcast", "value": "setcast", "selected": true },
+          { "text": "setcast-bgutil", "value": "setcast-bgutil", "selected": false }
+        ]
+      },
+      {
+        "name": "search",
+        "label": "Поиск",
+        "type": "textbox",
+        "query": "",
+        "current": {
+          "text": "",
+          "value": ""
+        }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Turnstile / Challenge",
+      "datasource": { "type": "loki", "uid": "loki-setcast" },
+      "gridPos": { "x": 0, "y": 0, "w": 5, "h": 4 },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "instant",
+          "expr": "sum(count_over_time({container=\"setcast\"} |= \"Challenge (\" [$__range]))"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "0",
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "orange", "value": 1 },
+              { "color": "red", "value": 10 }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Camoufox Resolved",
+      "datasource": { "type": "loki", "uid": "loki-setcast" },
+      "gridPos": { "x": 5, "y": 0, "w": 5, "h": 4 },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "instant",
+          "expr": "sum(count_over_time({container=\"setcast\"} |= \"Camoufox resolved\" [$__range]))"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "0",
+          "color": { "mode": "fixed", "fixedColor": "blue" }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Сбои прокси",
+      "datasource": { "type": "loki", "uid": "loki-setcast" },
+      "gridPos": { "x": 10, "y": 0, "w": 5, "h": 4 },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "instant",
+          "expr": "sum(count_over_time({container=\"setcast\"} |= \"Proxy \" |= \"failed\" [$__range]))"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "0",
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "orange", "value": 1 },
+              { "color": "red", "value": 5 }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Завершено задач",
+      "datasource": { "type": "loki", "uid": "loki-setcast" },
+      "gridPos": { "x": 15, "y": 0, "w": 5, "h": 4 },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "instant",
+          "expr": "sum(count_over_time({container=\"setcast\"} |= \"Completed job \" [$__range]))"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "0",
+          "color": { "mode": "fixed", "fixedColor": "green" }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Ошибки (ERROR)",
+      "datasource": { "type": "loki", "uid": "loki-setcast" },
+      "gridPos": { "x": 20, "y": 0, "w": 4, "h": 4 },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "instant",
+          "expr": "sum(count_over_time({container=\"setcast\", level=\"ERROR\"} [$__range]))"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "0",
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "red", "value": 1 }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "События антибота, прокси и ошибок во времени",
+      "datasource": { "type": "loki", "uid": "loki-setcast" },
+      "gridPos": { "x": 0, "y": 4, "w": 24, "h": 7 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(count_over_time({container=\"setcast\"} |= \"Challenge (\" [$__interval]))",
+          "legendFormat": "Turnstile / Challenge"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(count_over_time({container=\"setcast\"} |= \"Camoufox resolved\" [$__interval]))",
+          "legendFormat": "Camoufox Resolved"
+        },
+        {
+          "refId": "C",
+          "expr": "sum(count_over_time({container=\"setcast\"} |= \"Proxy \" |= \"failed\" [$__interval]))",
+          "legendFormat": "Сбои прокси"
+        },
+        {
+          "refId": "D",
+          "expr": "sum(count_over_time({container=\"setcast\", level=\"ERROR\"} [$__interval]))",
+          "legendFormat": "ERROR"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 70,
+            "lineWidth": 1,
+            "stacking": { "mode": "none" }
+          },
+          "decimals": 0,
+          "min": 0
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "Turnstile / Challenge" },
+            "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "orange" } }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "Camoufox Resolved" },
+            "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "blue" } }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "Сбои прокси" },
+            "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "purple" } }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "ERROR" },
+            "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "red" } }]
+          }
+        ]
+      },
+      "options": {
+        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      }
+    },
+    {
+      "id": 7,
+      "type": "logs",
+      "title": "Прокси и антибот (scraper / browser_fetcher)",
+      "datasource": { "type": "loki", "uid": "loki-setcast" },
+      "gridPos": { "x": 0, "y": 11, "w": 12, "h": 10 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{container=\"setcast\", component=~\"scraper|browser_fetcher\"} |= \"$search\""
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "showLabels": false,
+        "showCommonLabels": false,
+        "wrapLogMessage": true,
+        "prettifyLogMessage": false,
+        "enableLogDetails": true,
+        "dedupStrategy": "none",
+        "sortOrder": "Descending"
+      }
+    },
+    {
+      "id": 8,
+      "type": "logs",
+      "title": "Очередь и публикации (jobRunner / enricher / main)",
+      "datasource": { "type": "loki", "uid": "loki-setcast" },
+      "gridPos": { "x": 12, "y": 11, "w": 12, "h": 10 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{container=\"setcast\", component=~\"jobRunner|enricher|main|tracked|ghaTrigger|ghaCollector|ghaEnricher\"} |= \"$search\""
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "showLabels": false,
+        "showCommonLabels": false,
+        "wrapLogMessage": true,
+        "prettifyLogMessage": false,
+        "enableLogDetails": true,
+        "dedupStrategy": "none",
+        "sortOrder": "Descending"
+      }
+    },
+    {
+      "id": 9,
+      "type": "logs",
+      "title": "Ошибки и предупреждения (WARNING / ERROR)",
+      "datasource": { "type": "loki", "uid": "loki-setcast" },
+      "gridPos": { "x": 0, "y": 21, "w": 24, "h": 8 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{container=~\"$container\", level=~\"WARNING|ERROR|CRITICAL\"} |= \"$search\""
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "showLabels": true,
+        "showCommonLabels": false,
+        "wrapLogMessage": true,
+        "prettifyLogMessage": false,
+        "enableLogDetails": true,
+        "dedupStrategy": "none",
+        "sortOrder": "Descending"
+      }
+    },
+    {
+      "id": 10,
+      "type": "logs",
+      "title": "Все логи (по фильтрам Контейнер и Поиск)",
+      "datasource": { "type": "loki", "uid": "loki-setcast" },
+      "gridPos": { "x": 0, "y": 29, "w": 24, "h": 10 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{container=~\"$container\"} |= \"$search\""
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "showLabels": true,
+        "showCommonLabels": false,
+        "wrapLogMessage": true,
+        "prettifyLogMessage": false,
+        "enableLogDetails": true,
+        "dedupStrategy": "none",
+        "sortOrder": "Descending"
+      }
+    }
+  ]
+}
