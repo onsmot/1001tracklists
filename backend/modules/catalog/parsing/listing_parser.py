@@ -154,7 +154,7 @@ def parse_rss_description(desc: str) -> dict[str, str]:
 
 
 def parse_rss_tracklists_xml(xml_text: str) -> list[TracklistSummary]:
-    """Parse 1001Tracklists RSS XML into :class:`~worker.models.TracklistSummary` items."""
+    """Parse 1001Tracklists RSS XML into :class:`~backend.core.models.TracklistSummary` items."""
     results: list[TracklistSummary] = []
     seen_ids: set[str] = set()
     try:

@@ -193,7 +193,7 @@ def build_telegram_post_texts(
         date: Release date string.
         genres: Comma-separated genre labels.
         tracks: Track items belonging to the set.
-        settings: Active :class:`~worker.models.AppSettings` controlling footer/links.
+        settings: Active :class:`~backend.core.models.AppSettings` controlling footer/links.
         title: Optional release title shown on the cover caption.
         audio_missing: When ``True`` (and no *audio_message_url*), appends a short
             placeholder line explaining audio is not available yet.

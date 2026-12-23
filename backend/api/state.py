@@ -25,13 +25,13 @@ logger = logging.getLogger("api")
 
 
 def parse_tracks_from_payload(raw_tracks: Any) -> list[TrackItem]:
-    """Convert a JSON list of track dicts into validated :class:`~worker.models.TrackItem` objects.
+    """Convert a JSON list of track dicts into validated :class:`~backend.core.models.TrackItem` objects.
 
     Args:
         raw_tracks: Untrusted JSON field from an API request body.
 
     Returns:
-        List of non-empty :class:`~worker.models.TrackItem` instances with default positions.
+        List of non-empty :class:`~backend.core.models.TrackItem` instances with default positions.
     """
     if not isinstance(raw_tracks, list):
         return []

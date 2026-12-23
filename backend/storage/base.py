@@ -1,7 +1,7 @@
 """Shared SQLite database context and generic base repository.
 
 Provides thread-safe parameterized query helpers and JSON model persistence
-reused by every concrete repository in :mod:`worker.store` (DRY & DIP).
+reused by every concrete repository in :mod:`backend.storage` (DRY & DIP).
 """
 
 from __future__ import annotations

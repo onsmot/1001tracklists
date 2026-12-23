@@ -139,4 +139,4 @@ flowchart TD
 
 ### 7. Фронтенд (`frontend/`, `contracts/types.ts`)
 - React + Vite + Tailwind SPA, организованный по вертикальным слайсам (`app/`, `features/{feed,inspector,queue,history,settings}/`, `shared/`), с собственными `package.json`, `index.html`, `vite.config.ts`, `tsconfig.json` и `tests/`.
-- В dev-среде AI Studio фронтенд запускается через корневой `server.ts` (порт 3000, проксирует конфиг `frontend/vite.config.ts`); в продакшене на VPS `deploy/Dockerfile` собирает `frontend/dist` и раздаёт через `backend/main.py` (порт 8000).
+- В локальной разработке фронтенд запускается через Vite (`npm --prefix frontend run dev` с конфигом `frontend/vite.config.ts`); в продакшене на VPS `deploy/Dockerfile` собирает `frontend/dist` и раздаёт через `backend/main.py` (порт 8000).

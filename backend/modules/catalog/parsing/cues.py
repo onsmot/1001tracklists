@@ -68,10 +68,10 @@ def sanitize_tracklist_cues(tracks: list[TrackItem]) -> list[TrackItem]:
     otherwise zero cues are treated as missing placeholders.
 
     Args:
-        tracks: Ordered list of :class:`~worker.models.TrackItem` objects.
+        tracks: Ordered list of :class:`~backend.core.models.TrackItem` objects.
 
     Returns:
-        New list of :class:`~worker.models.TrackItem` with consistent cue fields.
+        New list of :class:`~backend.core.models.TrackItem` with consistent cue fields.
     """
     normalized: list[TrackItem] = []
     for t in tracks:

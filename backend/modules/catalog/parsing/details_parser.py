@@ -43,7 +43,7 @@ def extract_media_sources(soup: Any, raw_html: str) -> list[MediaSource]:
         raw_html: Original raw HTML string.
 
     Returns:
-        Deduplicated list of :class:`~worker.models.MediaSource` ordered by priority.
+        Deduplicated list of :class:`~backend.core.models.MediaSource` ordered by priority.
     """
     sources: list[MediaSource] = []
     seen_urls: set[str] = set()
@@ -185,7 +185,7 @@ def parse_tracklist_details_html(html: str, source_url: str) -> TracklistDetails
         source_url: Requested URL used as fallback if canonical URL is absent.
 
     Returns:
-        Populated :class:`~worker.models.TracklistDetails` instance.
+        Populated :class:`~backend.core.models.TracklistDetails` instance.
 
     Raises:
         ValueError: If the HTML is empty, malformed, or an anti-bot challenge page.

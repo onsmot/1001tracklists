@@ -68,7 +68,7 @@ def update_published_telegram_post(
     Args:
         token: Telegram bot token.
         channel_id: Channel ``@username`` or numeric ID.
-        record: Existing :class:`~worker.models.PublishedRecord`.
+        record: Existing :class:`~backend.core.models.PublishedRecord`.
         tracklist_html: Rendered HTML tracklist block.
         full_caption_html: Rendered HTML header + tracklist caption.
         target_placement: Optional override (``"audio_caption"`` or ``"messages"``).

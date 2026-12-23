@@ -51,7 +51,7 @@ class AudioSearchProvider(ABC):
     """Abstract base class implemented by every external audio search backend.
 
     Subclasses must define :attr:`platform`, :attr:`label`, and :meth:`search`.
-    New platforms can be plugged into :func:`worker.search.engine.search_audio_candidates`
+    New platforms can be plugged into :func:`backend.modules.audio.search.engine.search_audio_candidates`
     without modifying existing ranking or deduplication logic.
     """
 

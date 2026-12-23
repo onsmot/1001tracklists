@@ -21,12 +21,6 @@ flowchart TD
         GRAF["Grafana (/logs/)<br/>3 дашборда + 5 алертов"]
     end
 
-    subgraph MON["Наблюдаемость (monitoring/, 127.0.0.1)"]
-        PROM["Prometheus + node-exporter<br/>скрейп /metrics и VPS"]
-        LOKI["Promtail + Loki<br/>логи setcast и bgutil"]
-        GRAF["Grafana (/logs/)<br/>3 дашборда + 5 алертов"]
-    end
-
     subgraph GHA["GitHub Actions (stateless)"]
         W1["Worker 1 — Collector<br/>setcast-collector.yml (Last Added)"]
         W2["Worker 2 — Enricher & Tracked<br/>setcast-enricher.yml"]

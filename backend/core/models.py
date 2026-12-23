@@ -1,4 +1,4 @@
-"""Data models and JSON serialization contracts matching shared/types.ts."""
+"""Data models and JSON serialization contracts matching contracts/types.ts."""
 
 from __future__ import annotations
 

@@ -31,8 +31,6 @@ setcast/
 ├── contracts/                   # общие типы между backend и frontend (types.ts)
 ├── deploy/                      # Dockerfile, docker-compose.yml, Caddyfile, monitoring/
 ├── docs/                        # архитектура и планы
-├── package.json                 # корневая обёртка для AI Studio / npm workspaces
-├── server.ts                    # dev-сервер для превью в AI Studio (in-memory API)
 └── .env.example                 # список переменных окружения
 ```
 
@@ -61,9 +59,9 @@ python3 -m py_compile $(find backend -name '*.py')
 python3 -m unittest discover -s backend/tests -v
 
 # Фронтенд (TypeScript / Vite / node:test)
-npm run lint
-npm run build
-npm test
+npm --prefix frontend run lint
+npm --prefix frontend run build
+npm --prefix frontend test
 ```
 
 ## Документация

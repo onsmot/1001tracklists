@@ -6,7 +6,7 @@ Runs a real anti-detect Firefox engine inside Xvfb (``headless="virtual"``)
 routed through the same HTTP proxy so interactive and invisible challenges can
 resolve, records challenge diagnostics on failure, and captures session cookies
 (including ``cf_clearance`` and ``guid``) + User-Agent for safe reuse by
-:class:`~worker.scraping.scraper.ScraperClient`.
+:class:`~backend.modules.catalog.scraping.scraper.ScraperClient`.
 
 The ``camoufox`` package is imported lazily so lightweight environments (tests,
 GitHub Actions collector) keep working with zero extra dependencies.

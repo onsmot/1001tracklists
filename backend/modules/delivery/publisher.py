@@ -238,7 +238,7 @@ def publish_to_telegram(
         thumb_path: Optional path to the 320px thumbnail JPEG.
         duration_seconds: Audio duration in seconds.
         publish_mode: Configured layout mode (e.g. ``"photo_then_audio"``).
-        settings: Active :class:`~worker.models.AppSettings`.
+        settings: Active :class:`~backend.core.models.AppSettings`.
         mtproto: Optional MTProto credentials dict for files >48 MB.
         on_session_updated: Callback fired when Telethon updates its session string.
         forward_resolver: Callback waiting for the channel's auto-forward message ID.

@@ -2,9 +2,9 @@
 per-job retries, and expanded multi-platform audio search.
 
 Composed from focused modules:
-    - :mod:`worker.jobs.helpers` — pure media-source, cue-status, and Last Added batch helpers
-    - :mod:`worker.jobs.intake` — Worker 1 (Collector/Intake) & Worker 2 (Enricher) mixin
-    - :mod:`worker.jobs.tracked` — follow-up tracked releases mixin
+    - :mod:`backend.modules.pipeline.helpers` — pure media-source, cue-status, and Last Added batch helpers
+    - :mod:`backend.modules.pipeline.intake` — Worker 1 (Collector/Intake) & Worker 2 (Enricher) mixin
+    - :mod:`backend.modules.pipeline.tracked` — follow-up tracked releases mixin
 """
 
 from __future__ import annotations

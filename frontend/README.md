@@ -26,24 +26,24 @@ frontend/
 
 ## Команды
 
-Из корня репозитория (рекомендуется в рабочей области AI Studio / npm workspaces):
-
-```bash
-npm run lint     # tsc --noEmit -p frontend/tsconfig.json
-npm run build    # сборка в frontend/dist
-npm test         # юнит-тесты утилит (tsx --test frontend/tests/*.test.ts)
-```
-
 Внутри `frontend/` (а также в Stage 1 файла `deploy/Dockerfile`):
 
 ```bash
 npm run dev      # Vite dev-сервер
-npm run lint
-npm run build
-npm test
+npm run lint     # tsc --noEmit -p tsconfig.json
+npm run build    # сборка в frontend/dist
+npm test         # юнит-тесты утилит (tsx --test tests/*.test.ts)
+```
+
+Из корня репозитория можно запускать через `--prefix frontend`:
+
+```bash
+npm --prefix frontend run lint
+npm --prefix frontend run build
+npm --prefix frontend test
 ```
 
 ## Среды запуска
 
-- **Продакшен (VPS):** `deploy/Dockerfile` собирает `frontend/dist` без корневого `package.json`, после чего статику раздаёт Python-сервер `backend/main.py` (порт `8000`).
-- **AI Studio preview:** корневой `server.ts` запускает Vite в `middlewareMode` с конфигом `frontend/vite.config.ts` на порту `3000` и подменяет backend API in-memory заглушками.
+- **Продакшен (VPS):** `deploy/Dockerfile` собирает `frontend/dist`, после чего статику раздаёт Python-сервер `backend/main.py` (порт `8000`).
+- **Локальная разработка:** `npm --prefix frontend run dev` запускает Vite dev-сервер по конфигу `frontend/vite.config.ts`.

@@ -1,6 +1,6 @@
 """1001Tracklists HTTP client with pacing, caching, and escalating anti-bot cooldown.
 
-All HTML/XML/Mixcloud parsing lives in :mod:`worker.parsing` and is
+All HTML/XML/Mixcloud parsing lives in :mod:`backend.modules.catalog.parsing` and is
 re-exported here so existing imports continue to work unchanged.
 """
 
