@@ -78,8 +78,16 @@ class ArchitectureBoundariesTests(unittest.TestCase):
             if src_top not in ALLOWED_TOP_LEVEL_DEPS:
                 continue
             allowed_top = ALLOWED_TOP_LEVEL_DEPS[src_top] | {src_top}
-            src_mod = rel.parts[1].removesuffix(".py") if src_top == "modules" and len(rel.parts) > 1 else None
-            allowed_mods = (ALLOWED_MODULE_DEPS[src_mod] | {src_mod}) if src_mod in ALLOWED_MODULE_DEPS else None
+            src_mod = (
+                rel.parts[1].removesuffix(".py")
+                if src_top == "modules" and len(rel.parts) > 1
+                else None
+            )
+            allowed_mods = (
+                (ALLOWED_MODULE_DEPS[src_mod] | {src_mod})
+                if src_mod in ALLOWED_MODULE_DEPS
+                else None
+            )
 
             tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
             for node in _iter_runtime_imports(tree):
@@ -96,7 +104,9 @@ class ArchitectureBoundariesTests(unittest.TestCase):
                 for tgt_parts in target_lists:
                     tgt_top = tgt_parts[0]
                     if tgt_top not in allowed_top:
-                        violations.append(f"{rel}:{node.lineno} -> {'.'.join(tgt_parts)}")
+                        violations.append(
+                            f"{rel}:{node.lineno} -> {'.'.join(tgt_parts)}"
+                        )
                         continue
                     if (
                         src_top == "modules"
@@ -105,9 +115,15 @@ class ArchitectureBoundariesTests(unittest.TestCase):
                         and len(tgt_parts) >= 2
                         and tgt_parts[1] not in allowed_mods
                     ):
-                        violations.append(f"{rel}:{node.lineno} -> modules.{tgt_parts[1]} (disallowed module edge)")
+                        violations.append(
+                            f"{rel}:{node.lineno} -> modules.{tgt_parts[1]} (disallowed module edge)"
+                        )
 
-        self.assertEqual(violations, [], "Architecture boundary violations:\n" + "\n".join(violations))
+        self.assertEqual(
+            violations,
+            [],
+            "Architecture boundary violations:\n" + "\n".join(violations),
+        )
 
     def test_no_deep_cross_package_imports(self) -> None:
         deep_imports: list[str] = []
@@ -116,7 +132,11 @@ class ArchitectureBoundariesTests(unittest.TestCase):
             src_top = rel.parts[0].removesuffix(".py")
             if src_top == "tests":
                 continue
-            src_mod = rel.parts[1].removesuffix(".py") if src_top == "modules" and len(rel.parts) > 1 else None
+            src_mod = (
+                rel.parts[1].removesuffix(".py")
+                if src_top == "modules" and len(rel.parts) > 1
+                else None
+            )
             tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
 
             for node in _iter_runtime_imports(tree):
@@ -130,15 +150,30 @@ class ArchitectureBoundariesTests(unittest.TestCase):
                     if tgt_top == "modules":
                         # Cross-layer imports must stop at backend.modules.<name>
                         if len(tgt_parts) > 2:
-                            deep_imports.append(f"{rel}:{node.lineno} imports backend.{'.'.join(tgt_parts)}")
+                            deep_imports.append(
+                                f"{rel}:{node.lineno} imports backend.{'.'.join(tgt_parts)}"
+                            )
                     elif len(tgt_parts) > 1:
-                        deep_imports.append(f"{rel}:{node.lineno} imports backend.{'.'.join(tgt_parts)}")
-                elif src_top == "modules" and src_mod and len(tgt_parts) >= 2 and tgt_parts[1] != src_mod:
+                        deep_imports.append(
+                            f"{rel}:{node.lineno} imports backend.{'.'.join(tgt_parts)}"
+                        )
+                elif (
+                    src_top == "modules"
+                    and src_mod
+                    and len(tgt_parts) >= 2
+                    and tgt_parts[1] != src_mod
+                ):
                     # Cross-module imports inside backend/modules/ must stop at backend.modules.<name>
                     if len(tgt_parts) > 2:
-                        deep_imports.append(f"{rel}:{node.lineno} imports backend.{'.'.join(tgt_parts)}")
+                        deep_imports.append(
+                            f"{rel}:{node.lineno} imports backend.{'.'.join(tgt_parts)}"
+                        )
 
-        self.assertEqual(deep_imports, [], "Use package __init__.py public API instead:\n" + "\n".join(deep_imports))
+        self.assertEqual(
+            deep_imports,
+            [],
+            "Use package __init__.py public API instead:\n" + "\n".join(deep_imports),
+        )
 
 
 class StoreTransactionTests(unittest.TestCase):
@@ -176,7 +211,9 @@ class StoreTransactionTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     with store.transaction():
                         store.save_history_record(rec)
-                        store.mark_tracklist_seen("tl_tx_1", rec.tracklist_url, rec.title, status="published")
+                        store.mark_tracklist_seen(
+                            "tl_tx_1", rec.tracklist_url, rec.title, status="published"
+                        )
                         store.save_tracked_release(tracked)
                         raise RuntimeError("simulated crash before commit")
 
@@ -187,7 +224,9 @@ class StoreTransactionTests(unittest.TestCase):
                 with store.transaction():
                     with store.transaction():
                         store.save_history_record(rec)
-                        store.mark_tracklist_seen("tl_tx_1", rec.tracklist_url, rec.title, status="published")
+                        store.mark_tracklist_seen(
+                            "tl_tx_1", rec.tracklist_url, rec.title, status="published"
+                        )
                     store.save_tracked_release(tracked)
 
                 self.assertTrue(store.has_history_record("tl_tx_1"))

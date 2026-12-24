@@ -30,7 +30,9 @@ def _build_session(session_string: str) -> Any:
         return StringSession(raw)
     except Exception:
         # Existing secret may be a legacy Node GramJS session string; authenticate cleanly with bot_token
-        logger.warning("Ignoring incompatible legacy session string; creating fresh Telethon StringSession.")
+        logger.warning(
+            "Ignoring incompatible legacy session string; creating fresh Telethon StringSession."
+        )
         return StringSession()
 
 
@@ -52,7 +54,9 @@ async def _send_audio_async(
     on_progress: Callable[[int, int], None] | None,
 ) -> int:
     if TelegramClient is None or DocumentAttributeAudio is None:
-        raise RuntimeError("Пакет telethon не установлен (pip install telethon cryptg).")
+        raise RuntimeError(
+            "Пакет telethon не установлен (pip install telethon cryptg)."
+        )
 
     session_obj = _build_session(session_string)
     client = TelegramClient(session_obj, int(api_id), api_hash, receive_updates=False)

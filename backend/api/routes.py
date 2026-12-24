@@ -67,7 +67,9 @@ _JOB_RETRY_RE = re.compile(r"^/api/jobs/([^/]+)/retry$")
 _JOB_DETAILS_RE = re.compile(r"^/api/jobs/([^/]+)/details$")
 
 
-def _parse_int_query(qs: dict[str, list[str]], key: str, default: int | None = None) -> int | None:
+def _parse_int_query(
+    qs: dict[str, list[str]], key: str, default: int | None = None
+) -> int | None:
     raw = (qs.get(key, [""])[0] or "").strip()
     if not raw:
         return default
@@ -88,7 +90,9 @@ class SetCastHandler(BaseApiHandler):
             return None
 
     def _require_internal_auth(self) -> bool:
-        status_code, err = self.state.verify_ingest_bearer(self.headers.get("Authorization") or "")
+        status_code, err = self.state.verify_ingest_bearer(
+            self.headers.get("Authorization") or ""
+        )
         if status_code != 200:
             self.send_json(status_code, {"error": err})
             return False
@@ -104,7 +108,9 @@ class SetCastHandler(BaseApiHandler):
         cues = self.state.store.get_cue_points(tid)
         record = self.state.store.get_history_record(tid)
         if cues:
-            self.send_json(200, {"cuePoints": cues, "title": record.title if record else ""})
+            self.send_json(
+                200, {"cuePoints": cues, "title": record.title if record else ""}
+            )
             return
         if record:
             self.send_json(
@@ -113,7 +119,8 @@ class SetCastHandler(BaseApiHandler):
                     "cuePoints": {
                         "tracklistId": record.tracklist_id,
                         "tracks": [t.to_dict() for t in (record.tracks or [])],
-                        "cueStatus": record.cue_status or compute_cue_status(record.tracks or []),
+                        "cueStatus": record.cue_status
+                        or compute_cue_status(record.tracks or []),
                         "source": "history",
                         "audioUrl": None,
                         "updatedAt": record.updated_at or record.published_at,
@@ -133,7 +140,10 @@ class SetCastHandler(BaseApiHandler):
             "/api/internal/config": lambda: handle_internal_config(self.state),
             "/api/internal/enrich/next": lambda: handle_internal_enrich_next(
                 self.state,
-                limit=_parse_int_query(qs, "limit", self.state.store.get_settings().enrich_max_per_run) or 1,
+                limit=_parse_int_query(
+                    qs, "limit", self.state.store.get_settings().enrich_max_per_run
+                )
+                or 1,
             ),
             "/api/internal/tracked/next": lambda: handle_internal_tracked_next(
                 self.state,
@@ -161,10 +171,17 @@ class SetCastHandler(BaseApiHandler):
                     "queueStats": self.state.store.queue_stats(),
                 },
             ),
-            "/api/history": lambda: (200, {"history": [r.to_dict() for r in self.state.store.load_history()]}),
+            "/api/history": lambda: (
+                200,
+                {"history": [r.to_dict() for r in self.state.store.load_history()]},
+            ),
             "/api/telegram/status": lambda: (
                 200,
-                {"config": self.state.get_telegram_status(force=parse_bool(qs.get("force", ["0"])[0], False))},
+                {
+                    "config": self.state.get_telegram_status(
+                        force=parse_bool(qs.get("force", ["0"])[0], False)
+                    )
+                },
             ),
         }
         handler = admin_get_routes.get(path)
@@ -189,8 +206,12 @@ class SetCastHandler(BaseApiHandler):
 
         if path == "/metrics":
             client_ip = self.client_address[0] if self.client_address else ""
-            if not is_loopback_client(client_ip, self.headers.get("X-Forwarded-For") or ""):
-                self.send_json(403, {"error": "Metrics endpoint is restricted to localhost"})
+            if not is_loopback_client(
+                client_ip, self.headers.get("X-Forwarded-For") or ""
+            ):
+                self.send_json(
+                    403, {"error": "Metrics endpoint is restricted to localhost"}
+                )
                 return
             payload = render_prometheus_metrics(self.state).encode("utf-8")
             self.send_response(200)
@@ -270,8 +291,12 @@ class SetCastHandler(BaseApiHandler):
 
         if path == "/api/internal/alerts/grafana":
             client_ip = self.client_address[0] if self.client_address else ""
-            if not is_loopback_client(client_ip, self.headers.get("X-Forwarded-For") or ""):
-                self.send_json(403, {"error": "Alerts webhook is restricted to localhost"})
+            if not is_loopback_client(
+                client_ip, self.headers.get("X-Forwarded-For") or ""
+            ):
+                self.send_json(
+                    403, {"error": "Alerts webhook is restricted to localhost"}
+                )
                 return
             body = self._read_json_or_respond()
             if body is None:
@@ -309,7 +334,10 @@ class SetCastHandler(BaseApiHandler):
                 self.send_json(404, {"error": "Задача не найдена"})
                 return
             self.state.wake_event.set()
-            self.send_json(200, {"job": job.to_dict(), "queueStats": self.state.store.queue_stats()})
+            self.send_json(
+                200,
+                {"job": job.to_dict(), "queueStats": self.state.store.queue_stats()},
+            )
             return
 
         details_m = _JOB_DETAILS_RE.match(path)
@@ -373,12 +401,24 @@ class SetCastHandler(BaseApiHandler):
 
         if path == "/api/jobs":
             self.state.store.clear_finished_jobs()
-            self.send_json(200, {"ok": True, "jobs": [j.to_dict() for j in self.state.store.load_jobs(120)]})
+            self.send_json(
+                200,
+                {
+                    "ok": True,
+                    "jobs": [j.to_dict() for j in self.state.store.load_jobs(120)],
+                },
+            )
             return
         if path.startswith("/api/jobs/"):
             job_id = urllib.parse.unquote(path[len("/api/jobs/") :]).strip()
             self.state.store.delete_job(job_id)
-            self.send_json(200, {"ok": True, "jobs": [j.to_dict() for j in self.state.store.load_jobs(120)]})
+            self.send_json(
+                200,
+                {
+                    "ok": True,
+                    "jobs": [j.to_dict() for j in self.state.store.load_jobs(120)],
+                },
+            )
             return
         if path == "/api/history":
             self.state.store.clear_history()

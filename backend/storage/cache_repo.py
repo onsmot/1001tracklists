@@ -41,7 +41,9 @@ class CacheRepository(BaseRepository):
                 """,
                 (key, int(discussion_chat_id), int(discussion_message_id), now_s),
             )
-            self.ctx.conn.execute("DELETE FROM telegram_forwards WHERE created_at < ?", (cutoff,))
+            self.ctx.conn.execute(
+                "DELETE FROM telegram_forwards WHERE created_at < ?", (cutoff,)
+            )
             self.ctx.commit_if_outer()
 
     def get_telegram_forward(
@@ -170,12 +172,21 @@ class CacheRepository(BaseRepository):
             return
         self.execute_commit(
             "INSERT OR REPLACE INTO tracklist_cache (tracklist_id, url, data, fetched_at) VALUES (?, ?, ?, ?)",
-            (details.id, details.url, json.dumps(details.to_dict(), ensure_ascii=False), utc_now_iso()),
+            (
+                details.id,
+                details.url,
+                json.dumps(details.to_dict(), ensure_ascii=False),
+                utc_now_iso(),
+            ),
         )
 
-    def get_cached_tracklist_details(self, tracklist_id: str) -> TracklistDetails | None:
+    def get_cached_tracklist_details(
+        self, tracklist_id: str
+    ) -> TracklistDetails | None:
         """Return permanently cached :class:`TracklistDetails` for ``tracklist_id``."""
         tid = (tracklist_id or "").strip()
         if not tid:
             return None
-        return self.get_json_model("tracklist_cache", "tracklist_id", tid, TracklistDetails.from_dict)
+        return self.get_json_model(
+            "tracklist_cache", "tracklist_id", tid, TracklistDetails.from_dict
+        )

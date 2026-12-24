@@ -110,10 +110,14 @@ def update_published_telegram_post(
     if not target:
         if target_placement == "audio_caption" and audio_msg_id:
             target = TelegramTracklistTarget(
-                chat_id=numeric_channel_id, placement="audio_caption", message_ids=[audio_msg_id]
+                chat_id=numeric_channel_id,
+                placement="audio_caption",
+                message_ids=[audio_msg_id],
             )
         elif target_placement == "messages" and linked_chat_id:
-            target = TelegramTracklistTarget(chat_id=linked_chat_id, placement="messages", message_ids=[])
+            target = TelegramTracklistTarget(
+                chat_id=linked_chat_id, placement="messages", message_ids=[]
+            )
         else:
             raise RuntimeError("Не сохранён ID сообщения с треклистом для обновления.")
 
@@ -126,7 +130,11 @@ def update_published_telegram_post(
         )
         if not target_audio_id:
             raise RuntimeError("Не найден ID аудиосообщения для аннотации.")
-        cap = tracklist_html if record.publish_mode == "photo_then_audio" else full_caption_html
+        cap = (
+            tracklist_html
+            if record.publish_mode == "photo_then_audio"
+            else full_caption_html
+        )
         if len(cap) > 1024:
             cap, _ = compact_tracks_text(cap, 1010)
         if target.placement == "messages" and target.message_ids:
@@ -148,7 +156,10 @@ def update_published_telegram_post(
     reply_chat = (
         target.chat_id
         if (target.placement == "messages" and target.chat_id != numeric_channel_id)
-        else (linked_chat_id or (target.chat_id if target.chat_id != numeric_channel_id else ""))
+        else (
+            linked_chat_id
+            or (target.chat_id if target.chat_id != numeric_channel_id else "")
+        )
     )
     if not reply_chat:
         raise RuntimeError("У канала не привязана группа обсуждений для комментариев.")
@@ -181,7 +192,11 @@ def update_published_telegram_post(
                 new_ids.append(old_ids[idx])
                 continue
             except Exception as exc:
-                logger.debug("Could not edit comment chunk %s, sending new message: %s", old_ids[idx], exc)
+                logger.debug(
+                    "Could not edit comment chunk %s, sending new message: %s",
+                    old_ids[idx],
+                    exc,
+                )
         payload: dict[str, Any] = {
             "chat_id": reply_chat,
             "text": chunk,
@@ -200,8 +215,12 @@ def update_published_telegram_post(
             or record.telegram_message_id
         )
         if target_audio_id:
-            cleaned_caption = "" if record.publish_mode == "photo_then_audio" else header_html
-            safe_edit_caption(token, numeric_channel_id, int(target_audio_id), cleaned_caption)
+            cleaned_caption = (
+                "" if record.publish_mode == "photo_then_audio" else header_html
+            )
+            safe_edit_caption(
+                token, numeric_channel_id, int(target_audio_id), cleaned_caption
+            )
 
     return {
         "channelId": numeric_channel_id,

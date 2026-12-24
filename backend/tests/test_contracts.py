@@ -27,7 +27,9 @@ class ContractTests(unittest.TestCase):
             ts_source,
             re.DOTALL,
         )
-        self.assertIsNotNone(block_match, "GENRE_OPTIONS block not found in contracts/types.ts")
+        self.assertIsNotNone(
+            block_match, "GENRE_OPTIONS block not found in contracts/types.ts"
+        )
         ts_entries = [
             {"slug": m.group(1), "label": m.group(2)}
             for m in re.finditer(
@@ -43,17 +45,23 @@ class ContractTests(unittest.TestCase):
         for falsy in ("0", "false", "no", "off", "", None, False):
             self.assertFalse(parse_bool(falsy))
 
-        with patch.dict(os.environ, {"TEST_STR": "  abc  ", "TEST_EMPTY": "   "}, clear=False):
+        with patch.dict(
+            os.environ, {"TEST_STR": "  abc  ", "TEST_EMPTY": "   "}, clear=False
+        ):
             self.assertEqual(env_str("TEST_STR", "def"), "abc")
             self.assertEqual(env_str("TEST_EMPTY", "def"), "def")
             self.assertEqual(env_str("TEST_MISSING_XYZ", "def"), "def")
 
-        with patch.dict(os.environ, {"TEST_BOOL_ON": "yes", "TEST_BOOL_OFF": "0"}, clear=False):
+        with patch.dict(
+            os.environ, {"TEST_BOOL_ON": "yes", "TEST_BOOL_OFF": "0"}, clear=False
+        ):
             self.assertTrue(env_bool("TEST_BOOL_ON", False))
             self.assertFalse(env_bool("TEST_BOOL_OFF", True))
             self.assertTrue(env_bool("TEST_BOOL_MISSING_XYZ", True))
 
-        with patch.dict(os.environ, {"TEST_INT_OK": "42", "TEST_INT_BAD": "oops"}, clear=False):
+        with patch.dict(
+            os.environ, {"TEST_INT_OK": "42", "TEST_INT_BAD": "oops"}, clear=False
+        ):
             self.assertEqual(env_int("TEST_INT_OK", 10), 42)
             self.assertEqual(env_int("TEST_INT_BAD", 10), 10)
             self.assertEqual(env_int("TEST_INT_OK", 10, lo=50), 50)
@@ -91,12 +99,19 @@ class ContractTests(unittest.TestCase):
                 if not isinstance(node, ast.ExceptHandler):
                     continue
                 is_broad = node.type is None or (
-                    isinstance(node.type, ast.Name) and node.type.id in {"Exception", "BaseException"}
+                    isinstance(node.type, ast.Name)
+                    and node.type.id in {"Exception", "BaseException"}
                 )
-                if is_broad and len(node.body) == 1 and isinstance(node.body[0], ast.Pass):
+                if (
+                    is_broad
+                    and len(node.body) == 1
+                    and isinstance(node.body[0], ast.Pass)
+                ):
                     rel = path.relative_to(ROOT)
                     offenders.append(f"{rel}:{node.lineno}")
-        self.assertEqual(offenders, [], f"Silent broad except...pass found: {offenders}")
+        self.assertEqual(
+            offenders, [], f"Silent broad except...pass found: {offenders}"
+        )
 
 
 if __name__ == "__main__":

@@ -96,7 +96,9 @@ class JobsRepository(BaseRepository):
 
     def next_queue_order(self) -> int:
         """Return the next monotonic ``queue_order`` preserving chronological order."""
-        row = self.fetch_one("SELECT COALESCE(MAX(queue_order), 0) AS max_ord FROM jobs")
+        row = self.fetch_one(
+            "SELECT COALESCE(MAX(queue_order), 0) AS max_ord FROM jobs"
+        )
         return int(row["max_ord"] or 0) + 1 if row else 1
 
     def get_head_unfinished_job(self) -> PublishJob | None:
@@ -112,7 +114,9 @@ class JobsRepository(BaseRepository):
         )
         return _parse_job_row(row)
 
-    def get_next_runnable_job(self, strict_head_of_line: bool = True) -> PublishJob | None:
+    def get_next_runnable_job(
+        self, strict_head_of_line: bool = True
+    ) -> PublishJob | None:
         """Return the next job ready for the Publisher (Worker 3).
 
         When *strict_head_of_line* is ``True`` (default), later jobs never overtake
@@ -202,13 +206,20 @@ class JobsRepository(BaseRepository):
                 max_ahead=max_ahead,
             )
             if include_local_preferred and not prefer_local_only:
-                candidates.sort(key=lambda j: (0 if j.enrich_prefer_local else 1, int(j.queue_order or 0)))
+                candidates.sort(
+                    key=lambda j: (
+                        0 if j.enrich_prefer_local else 1,
+                        int(j.queue_order or 0),
+                    )
+                )
 
             for job in candidates[:cap]:
                 job.status = "scraping"
                 job.lease_until = lease_iso
                 job.next_retry_at = None
-                job.progress_text = "Парсится страница (треклист, таймкоды, медиассылки)..."
+                job.progress_text = (
+                    "Парсится страница (треклист, таймкоды, медиассылки)..."
+                )
                 job.updated_at = now_iso
                 payload = json.dumps(job.to_dict(), ensure_ascii=False)
                 self.ctx.conn.execute(
@@ -242,7 +253,9 @@ class JobsRepository(BaseRepository):
             job.error = error
         if increment_retry:
             job.retry_count = int(job.retry_count or 0) + 1
-        job.next_retry_at = iso_after_seconds(retry_after_seconds) if retry_after_seconds > 0 else None
+        job.next_retry_at = (
+            iso_after_seconds(retry_after_seconds) if retry_after_seconds > 0 else None
+        )
         job.updated_at = utc_now_iso()
         self.save_job(job)
         return job
@@ -279,7 +292,9 @@ class JobsRepository(BaseRepository):
 
     def queue_stats(self) -> dict[str, int]:
         """Return counts of pipeline stages for API and UI summaries."""
-        rows = self.fetch_all("SELECT status, COUNT(*) AS cnt FROM jobs GROUP BY status")
+        rows = self.fetch_all(
+            "SELECT status, COUNT(*) AS cnt FROM jobs GROUP BY status"
+        )
         counts = {str(r["status"]): int(r["cnt"]) for r in rows}
         discovered = counts.get("discovered", 0)
         ready = counts.get("ready", 0)

@@ -127,7 +127,11 @@ def load_artwork_bytes(artwork_input: str) -> bytes:
     trimmed = (artwork_input or "").strip()
     if not trimmed:
         raise ValueError("Пустой адрес обложки")
-    m = re.match(r"^data:image/(?:jpeg|jpg|png|webp|gif);base64,([A-Za-z0-9+/=]+)$", trimmed, re.I)
+    m = re.match(
+        r"^data:image/(?:jpeg|jpg|png|webp|gif);base64,([A-Za-z0-9+/=]+)$",
+        trimmed,
+        re.I,
+    )
     if m:
         raw = base64.b64decode(m.group(1))
         if len(raw) < 32 or len(raw) > 8 * 1024 * 1024:

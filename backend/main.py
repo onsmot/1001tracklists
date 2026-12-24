@@ -62,8 +62,12 @@ def _publisher_loop(state: SetCastServerState, stop_event: threading.Event) -> N
             # In external mode, VPS NEVER hits 1001Tracklists directly (GHA refreshes tracked pages).
             settings = state.store.get_settings()
             effective_mode = state.effective_enrich_mode()
-            tracked_interval_s = max(10, int(settings.tracked_interval_minutes or 20)) * 60
-            has_runnable_head = state.store.get_next_runnable_job(strict_head_of_line=True) is not None
+            tracked_interval_s = (
+                max(10, int(settings.tracked_interval_minutes or 20)) * 60
+            )
+            has_runnable_head = (
+                state.store.get_next_runnable_job(strict_head_of_line=True) is not None
+            )
             if (
                 not has_runnable_head
                 and settings.tracked_enabled
@@ -75,10 +79,14 @@ def _publisher_loop(state: SetCastServerState, stop_event: threading.Event) -> N
                     state.runner.run_tracked_releases_check_once(
                         allow_remote_scrape=(effective_mode != "external"),
                         limit=settings.tracked_max_per_run,
-                        min_age_seconds=max(1, int(settings.tracked_min_age_hours or 6)) * 3600,
+                        min_age_seconds=max(1, int(settings.tracked_min_age_hours or 6))
+                        * 3600,
                         should_stop=lambda: (
                             stop_event.is_set()
-                            or state.store.get_next_runnable_job(strict_head_of_line=True) is not None
+                            or state.store.get_next_runnable_job(
+                                strict_head_of_line=True
+                            )
+                            is not None
                         ),
                     )
                 except Exception as exc:
@@ -93,7 +101,9 @@ def _publisher_loop(state: SetCastServerState, stop_event: threading.Event) -> N
     logger.info("Publisher thread stopped")
 
 
-def _collector_enricher_loop(state: SetCastServerState, stop_event: threading.Event) -> None:
+def _collector_enricher_loop(
+    state: SetCastServerState, stop_event: threading.Event
+) -> None:
     """Workers 1+2: either triggers stateless GitHub Actions or runs locally on VPS.
 
     Modes (``ENRICH_MODE``):
@@ -103,7 +113,9 @@ def _collector_enricher_loop(state: SetCastServerState, stop_event: threading.Ev
     """
     last_collector_dispatch = 0.0
     last_enricher_dispatch = 0.0
-    logger.info("Collector/Enricher thread started (mode=%s)", state.effective_enrich_mode())
+    logger.info(
+        "Collector/Enricher thread started (mode=%s)", state.effective_enrich_mode()
+    )
     while not stop_event.is_set():
         try:
             settings = state.store.get_settings()
@@ -113,40 +125,55 @@ def _collector_enricher_loop(state: SetCastServerState, stop_event: threading.Ev
             last_ts = _parse_iso_ts(auto_state.last_poll_at)
             interval_s = max(5, int(settings.auto_poll_interval_minutes or 30)) * 60
             enrich_interval_s = max(5, int(settings.enrich_interval_minutes or 30)) * 60
-            max_enq = max(1, min(100, int(settings.collector_max_enqueue or state.max_per_run or 100)))
+            max_enq = max(
+                1,
+                min(
+                    100, int(settings.collector_max_enqueue or state.max_per_run or 100)
+                ),
+            )
             max_enr = max(1, min(20, int(settings.enrich_max_per_run or 10)))
             max_trk = (
                 max(0, min(10, int(settings.tracked_max_per_run)))
                 if settings.tracked_enabled
                 else 0
             )
-            poll_due = settings.auto_poll_enabled and (time.time() - last_ts) >= interval_s
+            poll_due = (
+                settings.auto_poll_enabled and (time.time() - last_ts) >= interval_s
+            )
             gha_ready = get_gha_dispatch_config() is not None
 
             if mode in ("external", "hybrid") and gha_ready:
                 now_m = time.time()
                 dispatched_any = False
-                gha_cooldown_rem = state.store.get_enrich_cooldown_remaining_seconds(source="gha")
+                gha_cooldown_rem = state.store.get_enrich_cooldown_remaining_seconds(
+                    source="gha"
+                )
                 if poll_due and (now_m - last_collector_dispatch) >= 5 * 60:
                     last_collector_dispatch = now_m
                     if trigger_gha_collector():
                         auto_state.last_poll_at = utc_now_iso()
                         state.store.save_auto_poll_state(auto_state)
-                        logger.info("Dispatched Worker 1 (GitHub Actions Collector, live max_enqueue=%s)", max_enq)
+                        logger.info(
+                            "Dispatched Worker 1 (GitHub Actions Collector, live max_enqueue=%s)",
+                            max_enq,
+                        )
                         dispatched_any = True
                 has_gha_discovered = state.store.has_eligible_discovered_job(
                     include_local_preferred=False,
                     max_ahead=settings.enrich_max_ahead,
                 )
                 enrich_for_discovered = (
-                    has_gha_discovered and (now_m - last_enricher_dispatch) >= enrich_interval_s
+                    has_gha_discovered
+                    and (now_m - last_enricher_dispatch) >= enrich_interval_s
                 )
                 enrich_for_tracked = (
                     settings.tracked_enabled
                     and max_trk > 0
                     and (now_m - last_enricher_dispatch) >= enrich_interval_s
                 )
-                if (enrich_for_discovered or enrich_for_tracked) and gha_cooldown_rem <= 0:
+                if (
+                    enrich_for_discovered or enrich_for_tracked
+                ) and gha_cooldown_rem <= 0:
                     last_enricher_dispatch = now_m
                     if trigger_gha_enricher():
                         logger.info(
@@ -155,13 +182,18 @@ def _collector_enricher_loop(state: SetCastServerState, stop_event: threading.Ev
                             max_trk,
                         )
                         dispatched_any = True
-                elif (enrich_for_discovered or enrich_for_tracked) and gha_cooldown_rem > 0:
+                elif (
+                    enrich_for_discovered or enrich_for_tracked
+                ) and gha_cooldown_rem > 0:
                     logger.info(
                         "Skipping GHA enricher dispatch: global cooldown active (%ss left)",
                         gha_cooldown_rem,
                     )
 
-                if mode == "hybrid" and state.store.has_local_preferred_discovered_job():
+                if (
+                    mode == "hybrid"
+                    and state.store.has_local_preferred_discovered_job()
+                ):
                     if state.runner.enrich_next_discovered_job(prefer_local_only=True):
                         state.wake_event.set()
                         stop_event.wait(20.0)
@@ -182,7 +214,9 @@ def _collector_enricher_loop(state: SetCastServerState, stop_event: threading.Ev
                 and state.scraper.rate_limit_remaining_seconds() <= 0
                 and int(q_stats.get("pending", 0)) < max(3, min(30, max_enq))
             ):
-                logger.info("Starting local Last Added collector (max_enqueue=%s)", max_enq)
+                logger.info(
+                    "Starting local Last Added collector (max_enqueue=%s)", max_enq
+                )
                 try:
                     res = state.runner.run_auto_poll_once(max_enqueue=max_enq)
                     auto_state.last_poll_at = utc_now_iso()
@@ -261,7 +295,9 @@ def main() -> int:
     )
 
     if not state.is_auth_configured():
-        logger.warning("ADMIN_SECRET not set — first visit to the web UI will prompt to create an admin password.")
+        logger.warning(
+            "ADMIN_SECRET not set — first visit to the web UI will prompt to create an admin password."
+        )
 
     _auto_register_webhook(state)
 
@@ -277,10 +313,16 @@ def main() -> int:
     signal.signal(signal.SIGTERM, _handle_signal)
 
     pub_thread = threading.Thread(
-        target=_publisher_loop, args=(state, stop_event), name="setcast-publisher", daemon=True
+        target=_publisher_loop,
+        args=(state, stop_event),
+        name="setcast-publisher",
+        daemon=True,
     )
     enrich_thread = threading.Thread(
-        target=_collector_enricher_loop, args=(state, stop_event), name="setcast-enricher", daemon=True
+        target=_collector_enricher_loop,
+        args=(state, stop_event),
+        name="setcast-enricher",
+        daemon=True,
     )
     pub_thread.start()
     enrich_thread.start()

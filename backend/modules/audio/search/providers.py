@@ -59,7 +59,9 @@ class HearThisProvider(AudioSearchProvider):
                     "url": raw_url,
                     "title": str(item.get("title") or "").strip(),
                     "uploader": str(user_obj.get("username") or "").strip(),
-                    "durationSeconds": parse_duration_text_to_seconds(item.get("duration")),
+                    "durationSeconds": parse_duration_text_to_seconds(
+                        item.get("duration")
+                    ),
                 }
             )
         return out
@@ -77,7 +79,11 @@ class MixcloudProvider(AudioSearchProvider):
 
     def search(self, ctx: SearchContext) -> list[dict[str, Any]]:
         """Query Mixcloud cloudcast search across up to 3 progressively shorter queries."""
-        queries = build_mixcloud_query_variants(ctx.performer, ctx.title, ctx.date) if ctx.title else [ctx.query]
+        queries = (
+            build_mixcloud_query_variants(ctx.performer, ctx.title, ctx.date)
+            if ctx.title
+            else [ctx.query]
+        )
         if ctx.query and ctx.query.lower() not in {q.lower() for q in queries}:
             queries.insert(0, ctx.query)
 
@@ -86,7 +92,9 @@ class MixcloudProvider(AudioSearchProvider):
         for q in queries[:3]:
             url = f"https://api.mixcloud.com/search/?q={urllib.parse.quote_plus(q)}&type=cloudcast&limit=10"
             try:
-                data = fetch_json(url, timeout_s=self.timeout_s, proxy_url=ctx.proxy_url)
+                data = fetch_json(
+                    url, timeout_s=self.timeout_s, proxy_url=ctx.proxy_url
+                )
             except Exception as exc:
                 logger.warning("mixcloud search error for %r: %s", q, exc)
                 continue
@@ -100,7 +108,9 @@ class MixcloudProvider(AudioSearchProvider):
                 if not raw_url or raw_url in seen_urls:
                     continue
                 seen_urls.add(raw_url)
-                user_obj = item.get("user") if isinstance(item.get("user"), dict) else {}
+                user_obj = (
+                    item.get("user") if isinstance(item.get("user"), dict) else {}
+                )
                 results.append(
                     {
                         "platform": self.platform,
@@ -108,7 +118,9 @@ class MixcloudProvider(AudioSearchProvider):
                         "url": raw_url,
                         "title": str(item.get("name") or "").strip(),
                         "uploader": str(user_obj.get("name") or "").strip(),
-                        "durationSeconds": parse_duration_text_to_seconds(item.get("audio_length")),
+                        "durationSeconds": parse_duration_text_to_seconds(
+                            item.get("audio_length")
+                        ),
                     }
                 )
             if len(results) >= 6:
@@ -140,11 +152,17 @@ class ApplePodcastsProvider(AudioSearchProvider):
         for item in rows[:6]:
             if not isinstance(item, dict):
                 continue
-            raw_url = str(item.get("episodeUrl") or item.get("trackViewUrl") or "").strip()
+            raw_url = str(
+                item.get("episodeUrl") or item.get("trackViewUrl") or ""
+            ).strip()
             if not raw_url:
                 continue
             dur_ms = item.get("trackTimeMillis")
-            dur_s = int(dur_ms / 1000) if isinstance(dur_ms, (int, float)) and dur_ms > 0 else None
+            dur_s = (
+                int(dur_ms / 1000)
+                if isinstance(dur_ms, (int, float)) and dur_ms > 0
+                else None
+            )
             is_direct = bool(item.get("episodeUrl"))
             out.append(
                 {
@@ -152,7 +170,9 @@ class ApplePodcastsProvider(AudioSearchProvider):
                     "label": "Apple Podcasts (MP3)" if is_direct else "Apple Podcasts",
                     "url": raw_url,
                     "title": str(item.get("trackName") or "").strip(),
-                    "uploader": str(item.get("collectionName") or item.get("artistName") or "").strip(),
+                    "uploader": str(
+                        item.get("collectionName") or item.get("artistName") or ""
+                    ).strip(),
                     "durationSeconds": dur_s,
                 }
             )
@@ -187,12 +207,20 @@ class YtDlpSearchProvider(AudioSearchProvider):
 
     def search(self, ctx: SearchContext) -> list[dict[str, Any]]:
         """Execute ``yt-dlp --flat-playlist`` search and normalize up to 6 entries."""
-        cmd = [*_find_yt_dlp(), "--flat-playlist", "--dump-single-json", "--no-warnings", "--quiet"]
+        cmd = [
+            *_find_yt_dlp(),
+            "--flat-playlist",
+            "--dump-single-json",
+            "--no-warnings",
+            "--quiet",
+        ]
         if self.use_proxy and ctx.proxy_url:
             cmd.extend(["--proxy", ctx.proxy_url])
         cmd.append(f"{self.search_prefix}:{ctx.query}")
         try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=self.timeout_s, check=False)
+            proc = subprocess.run(
+                cmd, capture_output=True, text=True, timeout=self.timeout_s, check=False
+            )
             if proc.returncode != 0 or not proc.stdout.strip():
                 return []
             data = json.loads(proc.stdout)
@@ -216,8 +244,12 @@ class YtDlpSearchProvider(AudioSearchProvider):
                     "label": self.label,
                     "url": raw_url,
                     "title": str(entry.get("title") or "").strip(),
-                    "uploader": str(entry.get("uploader") or entry.get("channel") or "").strip(),
-                    "durationSeconds": parse_duration_text_to_seconds(entry.get("duration")),
+                    "uploader": str(
+                        entry.get("uploader") or entry.get("channel") or ""
+                    ).strip(),
+                    "durationSeconds": parse_duration_text_to_seconds(
+                        entry.get("duration")
+                    ),
                 }
             )
         return out

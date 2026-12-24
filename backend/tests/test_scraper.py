@@ -17,7 +17,9 @@ from backend.modules.catalog.scraping import scraper as scraper_mod
 from backend.modules.catalog.scraping.scraper import ScraperClient
 
 
-def _summary(tid: str, title: str = "DJ - Set", genres: str = "House") -> TracklistSummary:
+def _summary(
+    tid: str, title: str = "DJ - Set", genres: str = "House"
+) -> TracklistSummary:
     return TracklistSummary(
         id=tid,
         url=f"https://www.1001tracklists.com/tracklist/{tid}/set.html",
@@ -34,7 +36,9 @@ def _details(tid: str, url: str | None = None) -> TracklistDetails:
         title="DJ - Set",
         performer="DJ",
         set_title="Set",
-        tracks=[TrackItem(position="1", cue_seconds=0, cue_formatted="00:00", title="A - B")],
+        tracks=[
+            TrackItem(position="1", cue_seconds=0, cue_formatted="00:00", title="A - B")
+        ],
     )
 
 
@@ -47,7 +51,9 @@ class ScraperUnitTests(unittest.TestCase):
         with sc.role_scope("collector"):
             self.assertEqual(sc.current_role(), "collector")
             sc._record_http_outcome("collector", "direct", 200, "<html>ok</html>")
-            sc._record_http_outcome("collector", "direct", 403, "limited due to overuse")
+            sc._record_http_outcome(
+                "collector", "direct", 403, "limited due to overuse"
+            )
             sc._record_http_outcome("collector", "direct", 206, "turnstile-container")
             sc._record_http_outcome("collector", "direct", 429, "slow down")
             sc._record_http_outcome("collector", "direct", 500, "boom")
@@ -99,11 +105,16 @@ class ScraperUnitTests(unittest.TestCase):
         with patch.object(
             browser_fetcher,
             "get_last_browser_session_cookies",
-            return_value={"cookies": {"cf_clearance": "c1", "": "skip", "x": ""}, "user_agent": "Mozilla Firefox/128"},
+            return_value={
+                "cookies": {"cf_clearance": "c1", "": "skip", "x": ""},
+                "user_agent": "Mozilla Firefox/128",
+            },
         ):
             sc._apply_browser_session("http://100.102.210.104:8080")
         self.assertEqual(sc._cookies.get("cf_clearance"), "c1")
-        self.assertEqual(sc._effective_request_profile(), ("firefox", "Mozilla Firefox/128"))
+        self.assertEqual(
+            sc._effective_request_profile(), ("firefox", "Mozilla Firefox/128")
+        )
 
     def test_pace_sleeps_when_called_too_soon(self) -> None:
         sc = ScraperClient()
@@ -130,10 +141,21 @@ class ScraperUnitTests(unittest.TestCase):
             cookies={"a": "1"},
         )
         fake_cffi = MagicMock()
-        fake_cffi.request.side_effect = [RuntimeError("impersonate not supported"), ok_resp]
+        fake_cffi.request.side_effect = [
+            RuntimeError("impersonate not supported"),
+            ok_resp,
+        ]
         with patch.object(scraper_mod, "cffi_requests", fake_cffi):
-            code, final_u, body = sc._http_request("POST", "https://www.1001tracklists.com/", {"User-Agent": "ua"}, {"p": "1"})
-        self.assertEqual((code, final_u, body), (200, "https://www.1001tracklists.com/", "<html>ok</html>"))
+            code, final_u, body = sc._http_request(
+                "POST",
+                "https://www.1001tracklists.com/",
+                {"User-Agent": "ua"},
+                {"p": "1"},
+            )
+        self.assertEqual(
+            (code, final_u, body),
+            (200, "https://www.1001tracklists.com/", "<html>ok</html>"),
+        )
         self.assertNotIn("cf_clearance", sc._cookies)
         self.assertEqual(sc._cookies.get("k"), "v")
         self.assertEqual(sc._cookies.get("a"), "1")
@@ -175,8 +197,13 @@ class ScraperUnitTests(unittest.TestCase):
         fake_httpx = MagicMock()
         fake_httpx.Client.return_value = fake_client
 
-        with patch.object(scraper_mod, "cffi_requests", None), patch.object(scraper_mod, "httpx", fake_httpx):
-            code, _, body = sc._http_request("GET", "https://www.1001tracklists.com/", {})
+        with (
+            patch.object(scraper_mod, "cffi_requests", None),
+            patch.object(scraper_mod, "httpx", fake_httpx),
+        ):
+            code, _, body = sc._http_request(
+                "GET", "https://www.1001tracklists.com/", {}
+            )
         self.assertEqual((code, body), (200, "ok-httpx"))
         self.assertEqual(sc._cookies.get("h1"), "v1")
 
@@ -192,21 +219,31 @@ class ScraperUnitTests(unittest.TestCase):
         with (
             patch.object(scraper_mod, "cffi_requests", None),
             patch.object(scraper_mod, "httpx", None),
-            patch.object(scraper_mod.urllib.request, "urlopen", return_value=fake_u_resp),
+            patch.object(
+                scraper_mod.urllib.request, "urlopen", return_value=fake_u_resp
+            ),
         ):
-            code, url, body = sc._http_request("POST", "https://www.1001tracklists.com/", {}, {"a": "b"})
-        self.assertEqual((code, url, body), (200, "https://www.1001tracklists.com/x", "ok-urllib"))
+            code, url, body = sc._http_request(
+                "POST", "https://www.1001tracklists.com/", {}, {"a": "b"}
+            )
+        self.assertEqual(
+            (code, url, body), (200, "https://www.1001tracklists.com/x", "ok-urllib")
+        )
         self.assertEqual(sc._cookies.get("u"), "3")
 
         err_stream = io.BytesIO(b"rate limited")
-        http_err = urllib.error.HTTPError("https://www.1001tracklists.com/", 429, "Too Many", {}, err_stream)
+        http_err = urllib.error.HTTPError(
+            "https://www.1001tracklists.com/", 429, "Too Many", {}, err_stream
+        )
         self.addCleanup(http_err.close)
         with (
             patch.object(scraper_mod, "cffi_requests", None),
             patch.object(scraper_mod, "httpx", None),
             patch.object(scraper_mod.urllib.request, "urlopen", side_effect=http_err),
         ):
-            code, _, body = sc._http_request("GET", "https://www.1001tracklists.com/", {})
+            code, _, body = sc._http_request(
+                "GET", "https://www.1001tracklists.com/", {}
+            )
         self.assertEqual((code, body), (429, "rate limited"))
 
     def test_throttled_fetch_and_post_form_include_cookies(self) -> None:
@@ -214,12 +251,21 @@ class ScraperUnitTests(unittest.TestCase):
         sc._cookies["sid"] = "xyz"
         with (
             patch.object(sc, "_pace"),
-            patch.object(sc, "_http_request", return_value=(200, "u", "body")) as mock_req,
+            patch.object(
+                sc, "_http_request", return_value=(200, "u", "body")
+            ) as mock_req,
         ):
-            self.assertEqual(sc.throttled_fetch("https://www.1001tracklists.com/"), (200, "u", "body"))
+            self.assertEqual(
+                sc.throttled_fetch("https://www.1001tracklists.com/"),
+                (200, "u", "body"),
+            )
             self.assertEqual(mock_req.call_args.args[2]["Cookie"], "sid=xyz")
             self.assertEqual(
-                sc.throttled_post_form("https://www.1001tracklists.com/ajax", {"k": "v"}, "https://www.1001tracklists.com/"),
+                sc.throttled_post_form(
+                    "https://www.1001tracklists.com/ajax",
+                    {"k": "v"},
+                    "https://www.1001tracklists.com/",
+                ),
                 (200, "body"),
             )
             self.assertEqual(mock_req.call_args.args[2]["Cookie"], "sid=xyz")
@@ -250,13 +296,21 @@ class ScraperUnitTests(unittest.TestCase):
         item = _summary("g1")
 
         # Anti-bot on home does not trigger subpage cooldown
-        with patch.object(sc, "throttled_fetch", return_value=(403, home_url, "limited due to overuse")):
+        with patch.object(
+            sc,
+            "throttled_fetch",
+            return_value=(403, home_url, "limited due to overuse"),
+        ):
             with self.assertRaises(RateLimitError):
                 sc.scrape_listing_page(home_url)
         self.assertEqual(sc.rate_limit_remaining_seconds(), 0.0)
 
         # Anti-bot on genre triggers cooldown
-        with patch.object(sc, "throttled_fetch", return_value=(403, genre_url, "limited due to overuse")):
+        with patch.object(
+            sc,
+            "throttled_fetch",
+            return_value=(403, genre_url, "limited due to overuse"),
+        ):
             with self.assertRaises(RateLimitError):
                 sc.scrape_listing_page(genre_url)
         self.assertGreater(sc.rate_limit_remaining_seconds(), 0.0)
@@ -285,7 +339,9 @@ class ScraperUnitTests(unittest.TestCase):
 
         # Success stores cache and clears hits; empty parsed returns []
         with (
-            patch.object(sc, "throttled_fetch", return_value=(200, genre_url, "<html>ok</html>")),
+            patch.object(
+                sc, "throttled_fetch", return_value=(200, genre_url, "<html>ok</html>")
+            ),
             patch.object(scraper_mod, "parse_listing_html", return_value=[item]),
         ):
             self.assertEqual(sc.scrape_listing_page(genre_url)[0], [item])
@@ -297,18 +353,32 @@ class ScraperUnitTests(unittest.TestCase):
 
         sc._listings_cache.clear()
         with (
-            patch.object(sc, "throttled_fetch", return_value=(200, genre_url, "<html>empty</html>")),
+            patch.object(
+                sc,
+                "throttled_fetch",
+                return_value=(200, genre_url, "<html>empty</html>"),
+            ),
             patch.object(scraper_mod, "parse_listing_html", return_value=[]),
         ):
-            self.assertEqual(sc.scrape_listing_page(genre_url), ([], "<html>empty</html>"))
+            self.assertEqual(
+                sc.scrape_listing_page(genre_url), ([], "<html>empty</html>")
+            )
 
         # Stale cache returned when anti-bot or empty parse occurs
         sc._listings_cache[genre_url] = (0.0, [item])
-        with patch.object(sc, "throttled_fetch", return_value=(403, genre_url, "limited due to overuse")):
+        with patch.object(
+            sc,
+            "throttled_fetch",
+            return_value=(403, genre_url, "limited due to overuse"),
+        ):
             self.assertEqual(sc.scrape_listing_page(genre_url)[0], [item])
         sc._subpage_rate_limited_until = 0.0
         with (
-            patch.object(sc, "throttled_fetch", return_value=(200, genre_url, "<html>empty</html>")),
+            patch.object(
+                sc,
+                "throttled_fetch",
+                return_value=(200, genre_url, "<html>empty</html>"),
+            ),
             patch.object(scraper_mod, "parse_listing_html", return_value=[]),
         ):
             self.assertEqual(sc.scrape_listing_page(genre_url)[0], [item])
@@ -344,8 +414,12 @@ class ScraperUnitTests(unittest.TestCase):
                 "_make_soup",
                 side_effect=[_Soup([_Node("100")]), _Soup([_Node("101")])],
             ),
-            patch.object(sc, "throttled_post_form", side_effect=[(200, page1), (200, page2)]),
-            patch.object(scraper_mod, "parse_listing_html", return_value=[_summary("s2")]),
+            patch.object(
+                sc, "throttled_post_form", side_effect=[(200, page1), (200, page2)]
+            ),
+            patch.object(
+                scraper_mod, "parse_listing_html", return_value=[_summary("s2")]
+            ),
         ):
             merged = sc._enrich_homepage_ajax("<home/>", existing, max_items=30)
         self.assertEqual([x.id for x in merged], ["s1", "s2"])
@@ -356,10 +430,16 @@ class ScraperUnitTests(unittest.TestCase):
             patch.object(sc, "throttled_post_form", return_value=(200, page1)),
             patch.object(scraper_mod, "parse_listing_html", return_value=[]),
         ):
-            self.assertEqual(sc._enrich_homepage_ajax("<home/>", existing, max_items=30), existing)
+            self.assertEqual(
+                sc._enrich_homepage_ajax("<home/>", existing, max_items=30), existing
+            )
 
-        with patch.object(scraper_mod, "_make_soup", side_effect=RuntimeError("soup fail")):
-            self.assertEqual(sc._enrich_homepage_ajax("<home/>", existing, max_items=30), existing)
+        with patch.object(
+            scraper_mod, "_make_soup", side_effect=RuntimeError("soup fail")
+        ):
+            self.assertEqual(
+                sc._enrich_homepage_ajax("<home/>", existing, max_items=30), existing
+            )
 
     def test_fetch_latest_tracklists_genre_and_home_branches(self) -> None:
         sc = ScraperClient()
@@ -369,7 +449,11 @@ class ScraperUnitTests(unittest.TestCase):
         # Genre success merges RSS
         with (
             patch.object(sc, "fetch_rss_tracklists", return_value=[h1, t1]),
-            patch.object(sc, "scrape_listing_page", return_value=([_summary("g1", genres="House")], "")),
+            patch.object(
+                sc,
+                "scrape_listing_page",
+                return_value=([_summary("g1", genres="House")], ""),
+            ),
         ):
             res = sc.fetch_latest_tracklists(genre_slug="house")
         self.assertEqual({x.id for x in res}, {"g1", "h1"})
@@ -377,14 +461,18 @@ class ScraperUnitTests(unittest.TestCase):
         # Genre scrape fails -> falls back to filtered RSS
         with (
             patch.object(sc, "fetch_rss_tracklists", return_value=[h1]),
-            patch.object(sc, "scrape_listing_page", side_effect=RateLimitError("limited")),
+            patch.object(
+                sc, "scrape_listing_page", side_effect=RateLimitError("limited")
+            ),
         ):
             self.assertEqual(sc.fetch_latest_tracklists(genre_slug="house"), [h1])
 
         # Genre scrape fails with no RSS match -> re-raises
         with (
             patch.object(sc, "fetch_rss_tracklists", return_value=[]),
-            patch.object(sc, "scrape_listing_page", side_effect=RateLimitError("limited")),
+            patch.object(
+                sc, "scrape_listing_page", side_effect=RateLimitError("limited")
+            ),
         ):
             with self.assertRaises(RateLimitError):
                 sc.fetch_latest_tracklists(genre_slug="house")
@@ -392,9 +480,13 @@ class ScraperUnitTests(unittest.TestCase):
         # Home with ajax enrichment, include_rss=False
         with (
             patch.object(sc, "scrape_listing_page", return_value=([h1], "<home/>")),
-            patch.object(sc, "_enrich_homepage_ajax", return_value=[h1, t1]) as mock_ajax,
+            patch.object(
+                sc, "_enrich_homepage_ajax", return_value=[h1, t1]
+            ) as mock_ajax,
         ):
-            res = sc.fetch_latest_tracklists(include_ajax_enrichment=True, include_rss=False, max_ajax_items=10)
+            res = sc.fetch_latest_tracklists(
+                include_ajax_enrichment=True, include_rss=False, max_ajax_items=10
+            )
         mock_ajax.assert_called_once()
         self.assertEqual([x.id for x in res], ["h1", "t1"])
 
@@ -418,7 +510,9 @@ class ScraperUnitTests(unittest.TestCase):
         ):
             self.assertEqual(sc.fetch_latest_tracklists(include_rss=True), [t1])
 
-    def test_fetch_tracklist_details_cache_retry_camoufox_error_and_http_error(self) -> None:
+    def test_fetch_tracklist_details_cache_retry_camoufox_error_and_http_error(
+        self,
+    ) -> None:
         sc = ScraperClient()
         url = "https://www.1001tracklists.com/tracklist/abc1234/set.html"
         det = _details("abc1234", url)
@@ -431,31 +525,51 @@ class ScraperUnitTests(unittest.TestCase):
 
         # Cooldown with stale cache returns cache
         sc._subpage_rate_limited_until = 1e18
-        self.assertEqual(sc.fetch_tracklist_details(url, force_refresh=True).id, "abc1234")
+        self.assertEqual(
+            sc.fetch_tracklist_details(url, force_refresh=True).id, "abc1234"
+        )
         sc._subpage_rate_limited_until = 0.0
 
         # HTTP 429 soft retry succeeds
         with (
-            patch.object(sc, "throttled_fetch", side_effect=[(429, url, "wait"), (200, url, "<html/>")]),
+            patch.object(
+                sc,
+                "throttled_fetch",
+                side_effect=[(429, url, "wait"), (200, url, "<html/>")],
+            ),
             patch.object(scraper_mod.time, "sleep") as mock_sleep,
             patch.object(scraper_mod, "parse_tracklist_details_html", return_value=det),
         ):
-            self.assertEqual(sc.fetch_tracklist_details(url, force_refresh=True).id, "abc1234")
+            self.assertEqual(
+                sc.fetch_tracklist_details(url, force_refresh=True).id, "abc1234"
+            )
             mock_sleep.assert_called_once_with(10.0)
 
         # Camoufox raises exception -> records error and returns stale cache
         with (
-            patch.object(sc, "throttled_fetch", return_value=(206, url, "turnstile-container")),
-            patch.object(browser_fetcher, "is_browser_fallback_available", return_value=True),
-            patch.object(browser_fetcher, "fetch_html_with_browser", side_effect=RuntimeError("crash")),
+            patch.object(
+                sc, "throttled_fetch", return_value=(206, url, "turnstile-container")
+            ),
+            patch.object(
+                browser_fetcher, "is_browser_fallback_available", return_value=True
+            ),
+            patch.object(
+                browser_fetcher,
+                "fetch_html_with_browser",
+                side_effect=RuntimeError("crash"),
+            ),
         ):
-            self.assertEqual(sc.fetch_tracklist_details(url, force_refresh=True).id, "abc1234")
+            self.assertEqual(
+                sc.fetch_tracklist_details(url, force_refresh=True).id, "abc1234"
+            )
         self.assertEqual(sc.metrics_snapshot()["camoufox"][("enricher", "error")], 1)
 
         # HTTP 500 with stale cache returns cache; without cache raises
         sc._subpage_rate_limited_until = 0.0
         with patch.object(sc, "throttled_fetch", return_value=(500, url, "err")):
-            self.assertEqual(sc.fetch_tracklist_details(url, force_refresh=True).id, "abc1234")
+            self.assertEqual(
+                sc.fetch_tracklist_details(url, force_refresh=True).id, "abc1234"
+            )
 
         sc._details_cache.clear()
         with patch.object(sc, "throttled_fetch", return_value=(500, url, "err")):

@@ -22,7 +22,9 @@ def is_loopback_client(client_ip: str, forwarded_for: str = "") -> bool:
 
 
 def _prom_label(value: str) -> str:
-    return (value or "unknown").replace("\\", "\\\\").replace('"', '\\"').replace("\n", "")
+    return (
+        (value or "unknown").replace("\\", "\\\\").replace('"', '\\"').replace("\n", "")
+    )
 
 
 def _parse_proc_status_rss(status_path: Path) -> tuple[int, int]:
@@ -30,7 +32,9 @@ def _parse_proc_status_rss(status_path: Path) -> tuple[int, int]:
     ppid = 0
     rss_bytes = 0
     try:
-        for line in status_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        for line in status_path.read_text(
+            encoding="utf-8", errors="ignore"
+        ).splitlines():
             if line.startswith("PPid:"):
                 ppid = int(line.split(":", 1)[1].strip() or "0")
             elif line.startswith("VmRSS:"):
@@ -102,7 +106,8 @@ def _file_size_bytes(path: Path) -> int:
 def _measure_storage_bytes(data_dir: Path) -> dict[str, int]:
     return {
         "db": _file_size_bytes(data_dir / "setcast.db"),
-        "wal": _file_size_bytes(data_dir / "setcast.db-wal") + _file_size_bytes(data_dir / "setcast.db-shm"),
+        "wal": _file_size_bytes(data_dir / "setcast.db-wal")
+        + _file_size_bytes(data_dir / "setcast.db-shm"),
         "downloads": _dir_size_bytes(data_dir / "downloads"),
         "cookies": (
             _file_size_bytes(data_dir / "youtube_cookies.txt")
@@ -126,7 +131,12 @@ def render_prometheus_metrics(state: SetCastServerState) -> str:
     scraper_snap = state.scraper.metrics_snapshot()
 
     platform_counts: dict[str, int] = {}
-    cue_counts: dict[str, int] = {"complete": 0, "partial": 0, "missing": 0, "manual": 0}
+    cue_counts: dict[str, int] = {
+        "complete": 0,
+        "partial": 0,
+        "missing": 0,
+        "manual": 0,
+    }
     history_audio_bytes = 0
     history_missing_audio = 0
 
@@ -134,7 +144,9 @@ def render_prometheus_metrics(state: SetCastServerState) -> str:
         has_audio = bool(rec.file_size_bytes > 0 or rec.telegram_audio_message_id)
         if not has_audio:
             history_missing_audio += 1
-        plat = (rec.source_platform or ("none" if not has_audio else "direct")).strip().lower() or "direct"
+        plat = (
+            rec.source_platform or ("none" if not has_audio else "direct")
+        ).strip().lower() or "direct"
         platform_counts[plat] = platform_counts.get(plat, 0) + 1
         history_audio_bytes += max(0, int(rec.file_size_bytes or 0))
         cue_st = (rec.cue_status or "missing").strip().lower()
@@ -142,7 +154,9 @@ def render_prometheus_metrics(state: SetCastServerState) -> str:
 
     tracked_missing_audio = sum(1 for r in tracked if not r.has_audio)
     tracked_missing_timecodes = sum(1 for r in tracked if not r.has_timecodes)
-    tracked_missing_both = sum(1 for r in tracked if not r.has_audio and not r.has_timecodes)
+    tracked_missing_both = sum(
+        1 for r in tracked if not r.has_audio and not r.has_timecodes
+    )
 
     lines = [
         "# HELP setcast_up Whether the SetCast HTTP API process is responding.",
@@ -190,55 +204,69 @@ def render_prometheus_metrics(state: SetCastServerState) -> str:
         "# TYPE setcast_history_by_platform gauge",
     ]
     for plat, count in sorted(platform_counts.items()):
-        lines.append(f'setcast_history_by_platform{{platform="{_prom_label(plat)}"}} {count}')
+        lines.append(
+            f'setcast_history_by_platform{{platform="{_prom_label(plat)}"}} {count}'
+        )
 
-    lines.extend([
-        "# HELP setcast_history_cue_status Published sets count grouped by timecode completeness status.",
-        "# TYPE setcast_history_cue_status gauge",
-    ])
+    lines.extend(
+        [
+            "# HELP setcast_history_cue_status Published sets count grouped by timecode completeness status.",
+            "# TYPE setcast_history_cue_status gauge",
+        ]
+    )
     for cue_st, count in sorted(cue_counts.items()):
-        lines.append(f'setcast_history_cue_status{{status="{_prom_label(cue_st)}"}} {count}')
+        lines.append(
+            f'setcast_history_cue_status{{status="{_prom_label(cue_st)}"}} {count}'
+        )
 
-    lines.extend([
-        "# HELP setcast_tracked_releases_total Releases currently tracked for follow-up audio or timecodes.",
-        "# TYPE setcast_tracked_releases_total gauge",
-        f"setcast_tracked_releases_total {len(tracked)}",
-        "# HELP setcast_tracked_missing_audio Tracked releases awaiting audio attachment.",
-        "# TYPE setcast_tracked_missing_audio gauge",
-        f"setcast_tracked_missing_audio {tracked_missing_audio}",
-        "# HELP setcast_tracked_missing_timecodes Tracked releases awaiting tracklist timecodes.",
-        "# TYPE setcast_tracked_missing_timecodes gauge",
-        f"setcast_tracked_missing_timecodes {tracked_missing_timecodes}",
-        "# HELP setcast_tracked_missing_both Tracked releases missing both audio and timecodes.",
-        "# TYPE setcast_tracked_missing_both gauge",
-        f"setcast_tracked_missing_both {tracked_missing_both}",
-        "# HELP setcast_enrich_cooldown_seconds Remaining global enricher anti-bot cooldown seconds.",
-        "# TYPE setcast_enrich_cooldown_seconds gauge",
-        f'setcast_enrich_cooldown_seconds{{source="gha"}} {int(gha_cd)}',
-        f'setcast_enrich_cooldown_seconds{{source="local"}} {int(local_cd)}',
-        "# HELP setcast_scraper_cooldown_seconds Remaining in-process scraper rate-limit cooldown seconds.",
-        "# TYPE setcast_scraper_cooldown_seconds gauge",
-        f"setcast_scraper_cooldown_seconds {int(scraper_cd)}",
-        "# HELP setcast_scraper_requests_total Total 1001Tracklists HTTP attempts by route and outcome.",
-        "# TYPE setcast_scraper_requests_total counter",
-    ])
+    lines.extend(
+        [
+            "# HELP setcast_tracked_releases_total Releases currently tracked for follow-up audio or timecodes.",
+            "# TYPE setcast_tracked_releases_total gauge",
+            f"setcast_tracked_releases_total {len(tracked)}",
+            "# HELP setcast_tracked_missing_audio Tracked releases awaiting audio attachment.",
+            "# TYPE setcast_tracked_missing_audio gauge",
+            f"setcast_tracked_missing_audio {tracked_missing_audio}",
+            "# HELP setcast_tracked_missing_timecodes Tracked releases awaiting tracklist timecodes.",
+            "# TYPE setcast_tracked_missing_timecodes gauge",
+            f"setcast_tracked_missing_timecodes {tracked_missing_timecodes}",
+            "# HELP setcast_tracked_missing_both Tracked releases missing both audio and timecodes.",
+            "# TYPE setcast_tracked_missing_both gauge",
+            f"setcast_tracked_missing_both {tracked_missing_both}",
+            "# HELP setcast_enrich_cooldown_seconds Remaining global enricher anti-bot cooldown seconds.",
+            "# TYPE setcast_enrich_cooldown_seconds gauge",
+            f'setcast_enrich_cooldown_seconds{{source="gha"}} {int(gha_cd)}',
+            f'setcast_enrich_cooldown_seconds{{source="local"}} {int(local_cd)}',
+            "# HELP setcast_scraper_cooldown_seconds Remaining in-process scraper rate-limit cooldown seconds.",
+            "# TYPE setcast_scraper_cooldown_seconds gauge",
+            f"setcast_scraper_cooldown_seconds {int(scraper_cd)}",
+            "# HELP setcast_scraper_requests_total Total 1001Tracklists HTTP attempts by route and outcome.",
+            "# TYPE setcast_scraper_requests_total counter",
+        ]
+    )
     req_counts = scraper_snap.get("requests") or {}
     if not req_counts:
-        lines.append('setcast_scraper_requests_total{role="enricher",route="proxy",outcome="ok"} 0')
+        lines.append(
+            'setcast_scraper_requests_total{role="enricher",route="proxy",outcome="ok"} 0'
+        )
     else:
         for (role, route, outcome), cnt in sorted(req_counts.items()):
             lines.append(
                 f'setcast_scraper_requests_total{{role="{_prom_label(role)}",route="{_prom_label(route)}",outcome="{_prom_label(outcome)}"}} {cnt}'
             )
 
-    lines.extend([
-        "# HELP setcast_camoufox_total Total Camoufox browser fallback attempts by role and outcome.",
-        "# TYPE setcast_camoufox_total counter",
-    ])
+    lines.extend(
+        [
+            "# HELP setcast_camoufox_total Total Camoufox browser fallback attempts by role and outcome.",
+            "# TYPE setcast_camoufox_total counter",
+        ]
+    )
     camoufox_counts = scraper_snap.get("camoufox") or {}
     if not camoufox_counts:
         for outcome in ("resolved", "blocked", "overuse", "error"):
-            lines.append(f'setcast_camoufox_total{{role="enricher",outcome="{outcome}"}} 0')
+            lines.append(
+                f'setcast_camoufox_total{{role="enricher",outcome="{outcome}"}} 0'
+            )
     else:
         for (role, outcome), cnt in sorted(camoufox_counts.items()):
             lines.append(

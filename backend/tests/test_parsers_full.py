@@ -18,17 +18,29 @@ class ListingParserPureTests(unittest.TestCase):
             '<i class="fa-soundcloud"></i><i class="fa-apple"></i>'
             '<i class="fa-youtube"></i><i class="fa-hearthis"></i>'
             '<i class="fa-mixcloud"></i><i class="fa-spotify"></i>'
-            'https://www.bbc.co.uk/sounds/play/m0012345'
+            "https://www.bbc.co.uk/sounds/play/m0012345"
         )
         self.assertEqual(
             listing_parser.detect_platforms_from_classes(html),
-            ["soundcloud", "apple", "youtube", "hearthis", "mixcloud", "spotify", "bbc"],
+            [
+                "soundcloud",
+                "apple",
+                "youtube",
+                "hearthis",
+                "mixcloud",
+                "spotify",
+                "bbc",
+            ],
         )
-        self.assertEqual(listing_parser.detect_platforms_from_classes("<div></div>"), [])
+        self.assertEqual(
+            listing_parser.detect_platforms_from_classes("<div></div>"), []
+        )
 
     def test_parse_rss_description_and_xml(self) -> None:
         self.assertEqual(
-            listing_parser.parse_rss_description("12 Tracks, full IDed, 01:02:03, House, Techno"),
+            listing_parser.parse_rss_description(
+                "12 Tracks, full IDed, 01:02:03, House, Techno"
+            ),
             {"idedRatio": "all/12", "duration": "01:02:03", "genres": "House, Techno"},
         )
         self.assertEqual(
@@ -51,23 +63,45 @@ class ListingParserPureTests(unittest.TestCase):
 
     def test_matches_genre_filter_and_audio_status(self) -> None:
         s_house = TracklistSummary(id="1", url="u", title="DJ - Mix", genres="House")
-        s_tech_house = TracklistSummary(id="2", url="u", title="DJ - Mix", genres="Tech House")
-        s_melodic = TracklistSummary(id="3", url="u", title="DJ - Mix", genres="Melodic House & Techno")
+        s_tech_house = TracklistSummary(
+            id="2", url="u", title="DJ - Mix", genres="Tech House"
+        )
+        s_melodic = TracklistSummary(
+            id="3", url="u", title="DJ - Mix", genres="Melodic House & Techno"
+        )
         self.assertTrue(listing_parser.matches_genre_filter(s_house, ""))
         self.assertTrue(listing_parser.matches_genre_filter(s_house, "x"))
         self.assertTrue(listing_parser.matches_genre_filter(s_house, "house"))
         self.assertFalse(listing_parser.matches_genre_filter(s_tech_house, "house"))
-        self.assertTrue(listing_parser.matches_genre_filter(s_melodic, "melodic-house-techno"))
+        self.assertTrue(
+            listing_parser.matches_genre_filter(s_melodic, "melodic-house-techno")
+        )
 
-        s_unk_dl = TracklistSummary(id="4", url="u", title="T", audio_status="unknown", has_downloadable_source=True)
-        s_unk_pl = TracklistSummary(id="5", url="u", title="T", audio_status="unknown", platforms=["mixcloud"])
-        s_weird = TracklistSummary(id="6", url="u", title="T", audio_status="weird", has_downloadable_source=True)
+        s_unk_dl = TracklistSummary(
+            id="4",
+            url="u",
+            title="T",
+            audio_status="unknown",
+            has_downloadable_source=True,
+        )
+        s_unk_pl = TracklistSummary(
+            id="5", url="u", title="T", audio_status="unknown", platforms=["mixcloud"]
+        )
+        s_weird = TracklistSummary(
+            id="6",
+            url="u",
+            title="T",
+            audio_status="weird",
+            has_downloadable_source=True,
+        )
         self.assertEqual(listing_parser.infer_audio_status(s_unk_dl), "available")
         self.assertEqual(listing_parser.infer_audio_status(s_unk_pl), "none")
         self.assertEqual(listing_parser.infer_audio_status(s_weird), "available")
 
 
-@unittest.skipUnless(listing_parser.BeautifulSoup is not None, "beautifulsoup4 not installed")
+@unittest.skipUnless(
+    listing_parser.BeautifulSoup is not None, "beautifulsoup4 not installed"
+)
 class ListingAndDetailsHtmlParserTests(unittest.TestCase):
     def test_make_soup_fallback_and_parse_listing_html(self) -> None:
         real_bs = listing_parser.BeautifulSoup
@@ -103,7 +137,9 @@ class ListingAndDetailsHtmlParserTests(unittest.TestCase):
         self.assertEqual(items[0].kicker, "Exclusive")
         self.assertTrue(items[0].has_downloadable_source)
         self.assertEqual(items[0].audio_status, "available")
-        self.assertTrue(items[0].url.startswith("https://www.1001tracklists.com/tracklist/ab12cd/"))
+        self.assertTrue(
+            items[0].url.startswith("https://www.1001tracklists.com/tracklist/ab12cd/")
+        )
 
     def test_extract_media_sources_all_channels(self) -> None:
         html = """
@@ -138,12 +174,17 @@ class ListingAndDetailsHtmlParserTests(unittest.TestCase):
         soup = listing_parser.make_soup(html)
         sources = details_parser.extract_media_sources(soup, html)
         platforms = {s.platform for s in sources}
-        self.assertTrue({"soundcloud", "youtube", "mixcloud", "hearthis", "apple", "bbc", "direct"} <= platforms)
+        self.assertTrue(
+            {"soundcloud", "youtube", "mixcloud", "hearthis", "apple", "bbc", "direct"}
+            <= platforms
+        )
 
     def test_parse_tracklist_details_html_full_and_anti_bot(self) -> None:
         url = "https://www.1001tracklists.com/tracklist/zz11yy/test-set.html"
         with self.assertRaises(ValueError):
-            details_parser.parse_tracklist_details_html("<html><title></title></html>", url)
+            details_parser.parse_tracklist_details_html(
+                "<html><title></title></html>", url
+            )
 
         html = """
         <html>

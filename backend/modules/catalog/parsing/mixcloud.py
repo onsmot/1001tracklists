@@ -101,7 +101,9 @@ def normalize_mixcloud_url(raw: str) -> str | None:
     if first in MIXCLOUD_RESERVED_SEGMENTS:
         return None
     user_seg, show_seg = parts[0], parts[1]
-    if not re.match(r"^[A-Za-z0-9_.\-%]+$", user_seg) or not re.match(r"^[A-Za-z0-9_.\-%]+$", show_seg):
+    if not re.match(r"^[A-Za-z0-9_.\-%]+$", user_seg) or not re.match(
+        r"^[A-Za-z0-9_.\-%]+$", show_seg
+    ):
         return None
     if show_seg.lower() in _MIXCLOUD_PROFILE_TABS:
         return None

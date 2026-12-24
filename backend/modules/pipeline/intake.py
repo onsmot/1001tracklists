@@ -84,7 +84,11 @@ class JobIntakeMixin:
         initial_status: str = "queued",
     ) -> PublishJob:
         safe_url = assert_safe_tracklist_url(tracklist_url)
-        validated_custom = validate_external_media_url(custom_audio_url.strip()) if custom_audio_url.strip() else None
+        validated_custom = (
+            validate_external_media_url(custom_audio_url.strip())
+            if custom_audio_url.strip()
+            else None
+        )
         clean_custom_art = custom_artwork_url.strip() or None
         settings = self.store.get_settings()
 
@@ -95,14 +99,25 @@ class JobIntakeMixin:
 
         if canonical_id:
             for j in self.store.load_jobs(200):
-                if j.tracklist_id == canonical_id and j.status not in ("completed", "failed"):
+                if j.tracklist_id == canonical_id and j.status not in (
+                    "completed",
+                    "failed",
+                ):
                     return j
 
         job_id = f"job_{int(time.time() * 1000)}_{os.urandom(3).hex()}"
         tl_id = canonical_id or job_id
         now = utc_now_iso()
-        order_val = queue_order if (queue_order is not None and queue_order > 0) else self.store.next_queue_order()
-        resolved_status = initial_status if initial_status in ("discovered", "ready", "queued") else "queued"
+        order_val = (
+            queue_order
+            if (queue_order is not None and queue_order > 0)
+            else self.store.next_queue_order()
+        )
+        resolved_status = (
+            initial_status
+            if initial_status in ("discovered", "ready", "queued")
+            else "queued"
+        )
         if resolved_status == "discovered":
             progress_msg = "Найден в ленте Last Added — ожидает парсинга деталей..."
         elif resolved_status == "ready":
@@ -203,7 +218,9 @@ class JobIntakeMixin:
         if deduped:
             self.store.save_feed_cache(deduped[:60], source=source)
             if update_cursor:
-                self.store.save_feed_cursor([it.id for it in deduped[:40]], source=source)
+                self.store.save_feed_cursor(
+                    [it.id for it in deduped[:40]], source=source
+                )
 
         logger.info(
             "ingest(%s): scanned=%s, cursor=%s, enqueued=%s (Last Added chronological)",
@@ -216,7 +233,9 @@ class JobIntakeMixin:
             "scanned": len(deduped),
             "enqueued": len(enqueued_ids),
             "job_ids": enqueued_ids,
-            "cursor_count": len(deduped[:40]) if update_cursor and deduped else len(cursor_ids),
+            "cursor_count": len(deduped[:40])
+            if update_cursor and deduped
+            else len(cursor_ids),
             "feed_items": deduped[:60],
         }
 
@@ -273,7 +292,9 @@ class JobIntakeMixin:
             job.enrich_rate_limit_hits = hits
             max_hits = max(1, int(max_rate_limit_hits))
             if set_global_cooldown:
-                self.store.set_enrich_cooldown(wait_s, reason=reason_text, source=source)
+                self.store.set_enrich_cooldown(
+                    wait_s, reason=reason_text, source=source
+                )
 
             if source == "gha" and allow_local_handoff and hits >= max_hits:
                 job.enrich_prefer_local = True
@@ -281,16 +302,16 @@ class JobIntakeMixin:
                 job.lease_until = None
                 job.next_retry_at = None
                 job.error = reason_text
-                job.progress_text = (
-                    f"Передано локальному VPS-парсеру ({hits}x антибот на GHA: {reason_text})"
-                )
+                job.progress_text = f"Передано локальному VPS-парсеру ({hits}x антибот на GHA: {reason_text})"
                 job.updated_at = utc_now_iso()
                 self.store.save_job(job)
                 return job
 
             # Escalate per-job backoff gently (capped at 30 min) so one challenge URL
             # never stalls the whole head-of-line queue for hours.
-            eff_wait_s = min(max(wait_s, 1800), wait_s * (2 ** min(max(0, hits - 1), 2)))
+            eff_wait_s = min(
+                max(wait_s, 1800), wait_s * (2 ** min(max(0, hits - 1), 2))
+            )
             wait_min = max(1, (eff_wait_s + 59) // 60)
             job.status = "discovered"
             job.lease_until = None
@@ -301,9 +322,7 @@ class JobIntakeMixin:
                 if (source == "gha" and allow_local_handoff)
                 else f"{hits}x"
             )
-            job.progress_text = (
-                f"Пауза парсера [{source}] из-за антибота ({hit_label}, ~{wait_min} мин, порядок сохранён)"
-            )
+            job.progress_text = f"Пауза парсера [{source}] из-за антибота ({hit_label}, ~{wait_min} мин, порядок сохранён)"
             job.updated_at = utc_now_iso()
             self.store.save_job(job)
             return job
@@ -392,7 +411,9 @@ class JobIntakeMixin:
             return False
         except Exception as exc:
             self.apply_enrich_result(job.id, error=str(exc), source="local")
-            logger.warning("Failed to enrich %s (order=%s): %s", job.id, job.queue_order, exc)
+            logger.warning(
+                "Failed to enrich %s (order=%s): %s", job.id, job.queue_order, exc
+            )
             return True
 
     def run_auto_poll_once(self, max_enqueue: int = 8) -> dict[str, Any]:
@@ -403,18 +424,26 @@ class JobIntakeMixin:
             return {"scanned": 0, "enqueued": 0, "feed_items": []}
 
         max_enqueue = max(1, min(100, max_enqueue))
-        genres_to_check = settings.auto_publish_genres if settings.auto_publish_genres else [""]
+        genres_to_check = (
+            settings.auto_publish_genres if settings.auto_publish_genres else [""]
+        )
         last_err: Exception | None = None
 
         if len(genres_to_check) == 1 and not genres_to_check[0]:
-            items = self.scraper.fetch_latest_tracklists(genre_slug="", include_rss=False)
-            return self.ingest_feed_items(items, source="vps", max_enqueue=max_enqueue, update_cursor=True)
+            items = self.scraper.fetch_latest_tracklists(
+                genre_slug="", include_rss=False
+            )
+            return self.ingest_feed_items(
+                items, source="vps", max_enqueue=max_enqueue, update_cursor=True
+            )
 
         candidates_map: dict[str, TracklistSummary] = {}
         total_scanned = 0
         for slug in genres_to_check:
             try:
-                items = self.scraper.fetch_latest_tracklists(genre_slug=slug, include_rss=False)
+                items = self.scraper.fetch_latest_tracklists(
+                    genre_slug=slug, include_rss=False
+                )
                 total_scanned += len(items)
                 for it in items:
                     if it.id not in candidates_map:
@@ -458,8 +487,16 @@ class JobIntakeMixin:
         )
 
         settings = self.store.get_settings()
-        max_enq = max(1, min(100, int(settings.collector_max_enqueue or fallback_max_per_run or 100)))
-        if effective_mode in ("external", "hybrid") and get_gha_dispatch_config() is not None:
+        max_enq = max(
+            1,
+            min(
+                100, int(settings.collector_max_enqueue or fallback_max_per_run or 100)
+            ),
+        )
+        if (
+            effective_mode in ("external", "hybrid")
+            and get_gha_dispatch_config() is not None
+        ):
             ok = trigger_gha_collector(max_enqueue=max_enq)
             if ok:
                 st = self.store.get_auto_poll_state()
@@ -467,14 +504,25 @@ class JobIntakeMixin:
                 self.store.save_auto_poll_state(st)
                 return {"mode": "gha", "maxEnqueue": max_enq, "dispatched": True}
             if effective_mode == "external":
-                return {"mode": "skipped_external", "maxEnqueue": max_enq, "dispatched": False}
+                return {
+                    "mode": "skipped_external",
+                    "maxEnqueue": max_enq,
+                    "dispatched": False,
+                }
         elif effective_mode == "external":
-            return {"mode": "skipped_external", "maxEnqueue": max_enq, "dispatched": False}
+            return {
+                "mode": "skipped_external",
+                "maxEnqueue": max_enq,
+                "dispatched": False,
+            }
 
         res = self.run_auto_poll_once(max_enqueue=max_enq)
         st = self.store.get_auto_poll_state()
         st.last_poll_at = utc_now_iso()
-        st.last_poll_result = {"scanned": int(res["scanned"]), "enqueued": int(res["enqueued"])}
+        st.last_poll_result = {
+            "scanned": int(res["scanned"]),
+            "enqueued": int(res["enqueued"]),
+        }
         self.store.save_auto_poll_state(st)
         return {
             "mode": "local",

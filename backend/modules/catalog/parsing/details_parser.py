@@ -59,16 +59,24 @@ def extract_media_sources(soup: Any, raw_html: str) -> list[MediaSource]:
         if not cleaned or cleaned in seen_urls:
             return
         seen_urls.add(cleaned)
-        sources.append(MediaSource(platform=platform, url=cleaned, label=label, downloadable=downloadable))
+        sources.append(
+            MediaSource(
+                platform=platform, url=cleaned, label=label, downloadable=downloadable
+            )
+        )
 
     # 1. iframes
     for el in soup.select("iframe"):
-        src = str(el.get("src") or el.get("data-src") or el.get("data-original") or "").strip()
+        src = str(
+            el.get("src") or el.get("data-src") or el.get("data-original") or ""
+        ).strip()
         if not src:
             continue
         if "w.soundcloud.com/player/" in src:
             try:
-                parsed = urllib.parse.urlsplit(f"https:{src}" if src.startswith("//") else src)
+                parsed = urllib.parse.urlsplit(
+                    f"https:{src}" if src.startswith("//") else src
+                )
                 sc_url = (urllib.parse.parse_qs(parsed.query).get("url") or [""])[0]
                 if sc_url:
                     add_source("soundcloud", sc_url, "SoundCloud", True)
@@ -77,13 +85,25 @@ def extract_media_sources(soup: Any, raw_html: str) -> list[MediaSource]:
         elif "youtube.com/embed/" in src or "youtube-nocookie.com/embed/" in src:
             m = re.search(r"embed/([A-Za-z0-9_-]{11})", src)
             if m:
-                add_source("youtube", f"https://www.youtube.com/watch?v={m.group(1)}", "YouTube", True)
+                add_source(
+                    "youtube",
+                    f"https://www.youtube.com/watch?v={m.group(1)}",
+                    "YouTube",
+                    True,
+                )
         elif "mixcloud.com" in src.lower():
             add_source("mixcloud", src, "Mixcloud", True)
         elif "hearthis.at" in src:
-            add_source("hearthis", f"https:{src}" if src.startswith("//") else src, "HearThis.at", True)
+            add_source(
+                "hearthis",
+                f"https:{src}" if src.startswith("//") else src,
+                "HearThis.at",
+                True,
+            )
         elif "podcasts.apple.com" in src:
-            norm = re.sub(r"^//", "https://", src).replace("embed.podcasts.apple.com", "podcasts.apple.com")
+            norm = re.sub(r"^//", "https://", src).replace(
+                "embed.podcasts.apple.com", "podcasts.apple.com"
+            )
             add_source("apple", norm, "Apple Podcasts", True)
         elif "bbc.co.uk/" in src or "bbc.com/" in src:
             m = re.search(
@@ -92,7 +112,12 @@ def extract_media_sources(soup: Any, raw_html: str) -> list[MediaSource]:
                 re.I,
             )
             if m:
-                add_source("bbc", f"https://www.bbc.co.uk/programmes/{m.group(1).lower()}", "BBC Sounds", True)
+                add_source(
+                    "bbc",
+                    f"https://www.bbc.co.uk/programmes/{m.group(1).lower()}",
+                    "BBC Sounds",
+                    True,
+                )
 
     # 1b. Lazy-loaded widget attributes
     for attr in ("data-feed", "data-href", "data-url", "data-src"):
@@ -107,11 +132,17 @@ def extract_media_sources(soup: Any, raw_html: str) -> list[MediaSource]:
     for m in re.finditer(r"https?://api\.soundcloud\.com/tracks/\d+", raw_html, re.I):
         add_source("soundcloud", m.group(0), "SoundCloud", True)
     for m in re.finditer(
-        r"https?://(?:www\.)?youtube(?:-nocookie)?\.com/embed/([A-Za-z0-9_-]{11})", raw_html, re.I
+        r"https?://(?:www\.)?youtube(?:-nocookie)?\.com/embed/([A-Za-z0-9_-]{11})",
+        raw_html,
+        re.I,
     ):
-        add_source("youtube", f"https://www.youtube.com/watch?v={m.group(1)}", "YouTube", True)
+        add_source(
+            "youtube", f"https://www.youtube.com/watch?v={m.group(1)}", "YouTube", True
+        )
     for m in re.finditer(r'id="ytWidget_([A-Za-z0-9_-]{11})"', raw_html, re.I):
-        add_source("youtube", f"https://www.youtube.com/watch?v={m.group(1)}", "YouTube", True)
+        add_source(
+            "youtube", f"https://www.youtube.com/watch?v={m.group(1)}", "YouTube", True
+        )
     for m in re.finditer(
         r"(?:https?:)?//(?:player-widget|www|app)?\.?mixcloud\.com/widget/iframe/[^\"'\s<>]+",
         unescaped_html,
@@ -124,7 +155,9 @@ def extract_media_sources(soup: Any, raw_html: str) -> list[MediaSource]:
         re.I,
     ):
         add_source("mixcloud", m.group(0), "Mixcloud", True)
-    for m in re.finditer(r"https?://(?:embed\.)?podcasts\.apple\.com/[^\"'\s<]+", raw_html, re.I):
+    for m in re.finditer(
+        r"https?://(?:embed\.)?podcasts\.apple\.com/[^\"'\s<]+", raw_html, re.I
+    ):
         add_source(
             "apple",
             m.group(0).replace("embed.podcasts.apple.com", "podcasts.apple.com"),
@@ -136,7 +169,12 @@ def extract_media_sources(soup: Any, raw_html: str) -> list[MediaSource]:
         raw_html,
         re.I,
     ):
-        add_source("bbc", f"https://www.bbc.co.uk/programmes/{m.group(1).lower()}", "BBC Sounds", True)
+        add_source(
+            "bbc",
+            f"https://www.bbc.co.uk/programmes/{m.group(1).lower()}",
+            "BBC Sounds",
+            True,
+        )
 
     # 3. #mediaTab1001 links
     for a in soup.select("#mediaTab1001 a[href]"):
@@ -194,7 +232,11 @@ def parse_tracklist_details_html(html: str, source_url: str) -> TracklistDetails
     soup = make_soup(html)
     canon_el = soup.select_one('link[rel="canonical"]')
     og_url_el = soup.select_one('meta[property="og:url"]')
-    canonical_url = str((canon_el and canon_el.get("href")) or (og_url_el and og_url_el.get("content")) or "")
+    canonical_url = str(
+        (canon_el and canon_el.get("href"))
+        or (og_url_el and og_url_el.get("content"))
+        or ""
+    )
     resolved_url = (
         assert_safe_tracklist_url(canonical_url)
         if "/tracklist/" in canonical_url
@@ -205,21 +247,23 @@ def parse_tracklist_details_html(html: str, source_url: str) -> TracklistDetails
     h1_el = soup.select_one("h1#pageTitle")
     title_el = soup.select_one("title")
     title = (
-        clean_text(str(og_title_el.get("content") or "")) if og_title_el else ""
-    ) or (
-        clean_text(h1_el.get_text(" ", strip=True)) if h1_el else ""
-    ) or (
-        clean_text(title_el.get_text(" ", strip=True)) if title_el else ""
+        (clean_text(str(og_title_el.get("content") or "")) if og_title_el else "")
+        or (clean_text(h1_el.get_text(" ", strip=True)) if h1_el else "")
+        or (clean_text(title_el.get_text(" ", strip=True)) if title_el else "")
     )
 
     if not title or is_anti_bot_response(200, html):
-        raise ValueError("Вставленный HTML не содержит страницу треклиста (или содержит страницу проверки).")
+        raise ValueError(
+            "Вставленный HTML не содержит страницу треклиста (или содержит страницу проверки)."
+        )
 
     m_id = re.search(r"/tracklist/([a-z0-9]+)/", resolved_url, re.I)
     tl_id = (
         m_id.group(1)
         if m_id
-        else base64.urlsafe_b64encode(resolved_url.encode("utf-8")).decode("ascii").rstrip("=")[:12]
+        else base64.urlsafe_b64encode(resolved_url.encode("utf-8"))
+        .decode("ascii")
+        .rstrip("=")[:12]
     )
 
     og_img_el = soup.select_one('meta[property="og:image"]')
@@ -239,7 +283,9 @@ def parse_tracklist_details_html(html: str, source_url: str) -> TracklistDetails
         d_el = soup.select_one('[title="tracklist date"]')
         date = clean_text(d_el.get_text(" ", strip=True)) if d_el else ""
 
-    g_el = soup.select_one("#tl_music_styles") or soup.select_one('[title="musicstyle(s)"]')
+    g_el = soup.select_one("#tl_music_styles") or soup.select_one(
+        '[title="musicstyle(s)"]'
+    )
     genres = clean_text(g_el.get_text(" ", strip=True)) if g_el else ""
     dur_el = soup.select_one('[title="play time"]')
     duration = clean_text(dur_el.get_text(" ", strip=True)) if dur_el else ""
@@ -258,7 +304,9 @@ def parse_tracklist_details_html(html: str, source_url: str) -> TracklistDetails
         )
 
         input_candidates = [
-            row.select_one('input[id$="_cue_seconds"], input[id*="cue_seconds"], input[name*="cue_seconds"]'),
+            row.select_one(
+                'input[id$="_cue_seconds"], input[id*="cue_seconds"], input[name*="cue_seconds"]'
+            ),
             soup.select_one(f"#{row_id}_cue_seconds") if row_id else None,
             soup.select_one(f"#tlp{pos_id}_cue_seconds") if pos_id else None,
             soup.select_one(f"#tlp{idx}_cue_seconds"),
@@ -267,7 +315,11 @@ def parse_tracklist_details_html(html: str, source_url: str) -> TracklistDetails
         for inp in input_candidates:
             if not inp:
                 continue
-            val = inp.get("value") if inp.get("value") is not None else inp.get("data-value")
+            val = (
+                inp.get("value")
+                if inp.get("value") is not None
+                else inp.get("data-value")
+            )
             if val is not None and str(val).strip() != "":
                 try:
                     n = int(float(str(val).strip()))
@@ -306,7 +358,9 @@ def parse_tracklist_details_html(html: str, source_url: str) -> TracklistDetails
             raw_cue_num = cue_from_input
 
         name_meta = row.select_one('meta[itemprop="name"]')
-        track_name = clean_text(str(name_meta.get("content") or "")) if name_meta else ""
+        track_name = (
+            clean_text(str(name_meta.get("content") or "")) if name_meta else ""
+        )
         if not track_name:
             fmt_el = row.select_one(".trackFormat, .trackValue")
             track_name = clean_text(fmt_el.get_text(" ", strip=True)) if fmt_el else ""
@@ -315,7 +369,11 @@ def parse_tracklist_details_html(html: str, source_url: str) -> TracklistDetails
 
         pub_meta = row.select_one('meta[itemprop="publisher"]')
         raw_pub = str(pub_meta.get("content") or "") if pub_meta else ""
-        label = clean_text(html_lib.unescape(re.sub(r"<[^>]+>", " ", raw_pub))) if raw_pub else None
+        label = (
+            clean_text(html_lib.unescape(re.sub(r"<[^>]+>", " ", raw_pub)))
+            if raw_pub
+            else None
+        )
 
         raw_tracks.append(
             TrackItem(

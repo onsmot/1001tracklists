@@ -87,7 +87,9 @@ class TrackedReleasesMixin:
 
         settings = self.store.get_settings()
         mt_creds = self.store.get_mtproto_credentials()
-        next_has_audio = rel.has_audio or bool(record.file_size_bytes > 0 and record.telegram_audio_message_id)
+        next_has_audio = rel.has_audio or bool(
+            record.file_size_bytes > 0 and record.telegram_audio_message_id
+        )
         next_has_tc = rel.has_timecodes or has_tracklist_timecodes(record.tracks or [])
 
         cached_details = self.store.get_cached_tracklist_details(rel.tracklist_id)
@@ -107,7 +109,9 @@ class TrackedReleasesMixin:
         else:
             try:
                 with self.scraper.role_scope("tracked"):
-                    details = self.scraper.fetch_tracklist_details(rel.url, force_refresh=not next_has_tc)
+                    details = self.scraper.fetch_tracklist_details(
+                        rel.url, force_refresh=not next_has_tc
+                    )
                 self.store.save_tracklist_details(details)
             except RateLimitError:
                 if cached_details is None:
@@ -161,8 +165,10 @@ class TrackedReleasesMixin:
                             settings=settings,
                             mtproto=mt_creds,
                             on_session_updated=self.store.update_mtproto_session,
-                            forward_resolver=lambda ch_id, msg_id: self.store.resolve_telegram_forward(
-                                ch_id, msg_id, timeout_s=45.0
+                            forward_resolver=lambda ch_id, msg_id: (
+                                self.store.resolve_telegram_forward(
+                                    ch_id, msg_id, timeout_s=45.0
+                                )
                             ),
                         )
                         with self.store.transaction():
@@ -173,11 +179,22 @@ class TrackedReleasesMixin:
                                     fileSizeBytes=prep.total_size_bytes,
                                     durationSeconds=prep.duration_seconds,
                                     sourcePlatform=prep.source_platform,
-                                    tracks=[t.to_dict() for t in (details.tracks or next_record.tracks or [])],
-                                    trackCount=len(details.tracks) if details.tracks else next_record.track_count,
-                                    cueStatus=compute_cue_status(details.tracks or next_record.tracks or []),
+                                    tracks=[
+                                        t.to_dict()
+                                        for t in (
+                                            details.tracks or next_record.tracks or []
+                                        )
+                                    ],
+                                    trackCount=len(details.tracks)
+                                    if details.tracks
+                                    else next_record.track_count,
+                                    cueStatus=compute_cue_status(
+                                        details.tracks or next_record.tracks or []
+                                    ),
                                     telegramChannelId=attached["channelId"],
-                                    telegramAudioMessageId=attached.get("audioMessageId"),
+                                    telegramAudioMessageId=attached.get(
+                                        "audioMessageId"
+                                    ),
                                     telegramTracklistTarget=(
                                         attached["tracklistTarget"].to_dict()
                                         if attached.get("tracklistTarget")
@@ -194,14 +211,24 @@ class TrackedReleasesMixin:
                             else:
                                 rel.has_audio = next_has_audio
                                 rel.has_timecodes = next_has_tc
-                                rel.telegram_audio_message_id = next_record.telegram_audio_message_id
-                                rel.telegram_tracklist_target = next_record.telegram_tracklist_target
+                                rel.telegram_audio_message_id = (
+                                    next_record.telegram_audio_message_id
+                                )
+                                rel.telegram_tracklist_target = (
+                                    next_record.telegram_tracklist_target
+                                )
                                 self.store.save_tracked_release(rel)
-                    for temp_f in (*prep.audio_paths, prep.cover_hq_path, prep.thumb_path):
+                    for temp_f in (
+                        *prep.audio_paths,
+                        prep.cover_hq_path,
+                        prep.thumb_path,
+                    ):
                         if temp_f:
                             Path(temp_f).unlink(missing_ok=True)
                 except Exception as exc:
-                    logger.warning("Tracked audio attach failed for %s: %s", rel.tracklist_id, exc)
+                    logger.warning(
+                        "Tracked audio attach failed for %s: %s", rel.tracklist_id, exc
+                    )
 
         if not next_has_tc and has_tracklist_timecodes(details.tracks):
             try:
@@ -228,7 +255,9 @@ class TrackedReleasesMixin:
                         else:
                             target_placement = "messages"
 
-                if tracklist_html and (next_record.telegram_tracklist_target or target_placement):
+                if tracklist_html and (
+                    next_record.telegram_tracklist_target or target_placement
+                ):
                     tg_upd = update_published_telegram_post(
                         token=token,
                         channel_id=next_record.telegram_channel_id or channel_id,
@@ -238,7 +267,9 @@ class TrackedReleasesMixin:
                         header_html=hdr_html,
                         target_placement=target_placement,
                         reply_to_resolver=lambda ch_id, msg_id: (
-                            int(fwd[1]) if (fwd := self.store.get_telegram_forward(ch_id, msg_id)) else None
+                            int(fwd[1])
+                            if (fwd := self.store.get_telegram_forward(ch_id, msg_id))
+                            else None
                         ),
                     )
                     with self.store.transaction():
@@ -265,11 +296,17 @@ class TrackedReleasesMixin:
                         else:
                             rel.has_audio = next_has_audio
                             rel.has_timecodes = next_has_tc
-                            rel.telegram_audio_message_id = next_record.telegram_audio_message_id
-                            rel.telegram_tracklist_target = next_record.telegram_tracklist_target
+                            rel.telegram_audio_message_id = (
+                                next_record.telegram_audio_message_id
+                            )
+                            rel.telegram_tracklist_target = (
+                                next_record.telegram_tracklist_target
+                            )
                             self.store.save_tracked_release(rel)
             except Exception as exc:
-                logger.warning("Tracked timecode update failed for %s: %s", rel.tracklist_id, exc)
+                logger.warning(
+                    "Tracked timecode update failed for %s: %s", rel.tracklist_id, exc
+                )
 
         if next_has_audio and next_has_tc:
             self.store.remove_tracked_release(rel.tracklist_id)
@@ -302,7 +339,9 @@ class TrackedReleasesMixin:
         for idx, rel in enumerate(due):
             if should_stop is not None and should_stop():
                 break
-            outcome = self.process_tracked_release(rel, allow_remote_scrape=allow_remote_scrape)
+            outcome = self.process_tracked_release(
+                rel, allow_remote_scrape=allow_remote_scrape
+            )
             if outcome == "rate_limited":
                 break
             if idx + 1 < len(due):

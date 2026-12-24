@@ -14,7 +14,9 @@ from .client import api_request
 enricher_log = logging.getLogger("ghaEnricher")
 
 
-def _release_remaining_jobs(base_url: str, token: str, jobs: list[dict[str, Any]]) -> int:
+def _release_remaining_jobs(
+    base_url: str, token: str, jobs: list[dict[str, Any]]
+) -> int:
     released_cnt = 0
     for rem in jobs:
         rem_id = str(rem.get("id") or "")
@@ -69,7 +71,9 @@ def _report_tracked_rate_limit(
             },
         )
     except Exception as post_exc:
-        enricher_log.warning("Failed to report tracked rate limit for %s: %s", tid, post_exc)
+        enricher_log.warning(
+            "Failed to report tracked rate limit for %s: %s", tid, post_exc
+        )
 
 
 def _refresh_single_tracked(
@@ -120,7 +124,9 @@ def _refresh_tracked_releases(
     *,
     delay_first: bool,
 ) -> None:
-    tracked_res = api_request(base_url, token, "GET", f"/api/internal/tracked/next?limit={max_tracked}")
+    tracked_res = api_request(
+        base_url, token, "GET", f"/api/internal/tracked/next?limit={max_tracked}"
+    )
     if tracked_res.get("cooldownActive"):
         rem = int(tracked_res.get("cooldownRemainingSeconds") or 0)
         reason = str(tracked_res.get("cooldownReason") or "anti-bot")
@@ -130,7 +136,11 @@ def _refresh_tracked_releases(
             reason,
         )
         return
-    releases = tracked_res.get("releases") if isinstance(tracked_res.get("releases"), list) else []
+    releases = (
+        tracked_res.get("releases")
+        if isinstance(tracked_res.get("releases"), list)
+        else []
+    )
     enricher_log.info("Refreshing %s tracked release(s)", len(releases))
 
     for idx, rel in enumerate(releases):
@@ -140,7 +150,9 @@ def _refresh_tracked_releases(
             continue
         if delay_first or idx > 0:
             time.sleep(random.uniform(7.0, 12.0))
-        if not _refresh_single_tracked(scraper, base_url, token, tid, url, cooldown_seconds):
+        if not _refresh_single_tracked(
+            scraper, base_url, token, tid, url, cooldown_seconds
+        ):
             break
 
 
@@ -186,7 +198,9 @@ def _enrich_single_job(
                 "error": str(exc),
             },
         )
-        hits = rl_res.get("enrichRateLimitHits") or (int(job.get("enrichRateLimitHits") or 0) + 1)
+        hits = rl_res.get("enrichRateLimitHits") or (
+            int(job.get("enrichRateLimitHits") or 0) + 1
+        )
         handed_off = bool(rl_res.get("handedOffToLocal"))
         released_cnt = _release_remaining_jobs(base_url, token, remaining_jobs)
         handoff_note = "; handed off to VPS local enricher" if handed_off else ""
@@ -203,7 +217,9 @@ def _enrich_single_job(
         return False
     except Exception as exc:
         _report_job_error(base_url, token, job_id, exc)
-        enricher_log.warning("Failed #%s %s: %s", job.get("queueOrder"), job.get("tracklistId"), exc)
+        enricher_log.warning(
+            "Failed #%s %s: %s", job.get("queueOrder"), job.get("tracklistId"), exc
+        )
         return True
 
 
@@ -215,7 +231,9 @@ def run_enricher(
     max_tracked: int,
     cooldown_seconds: int = 900,
 ) -> None:
-    leased_res = api_request(base_url, token, "GET", f"/api/internal/enrich/next?limit={max_enrich}")
+    leased_res = api_request(
+        base_url, token, "GET", f"/api/internal/enrich/next?limit={max_enrich}"
+    )
     if leased_res.get("cooldownActive"):
         rem = int(leased_res.get("cooldownRemainingSeconds") or 0)
         reason = str(leased_res.get("cooldownReason") or "anti-bot")
@@ -233,7 +251,9 @@ def run_enricher(
             continue
         if idx > 0:
             time.sleep(random.uniform(7.0, 12.0))
-        if not _enrich_single_job(scraper, base_url, token, job, jobs[idx + 1 :], cooldown_seconds):
+        if not _enrich_single_job(
+            scraper, base_url, token, job, jobs[idx + 1 :], cooldown_seconds
+        ):
             return
 
     if max_tracked <= 0:

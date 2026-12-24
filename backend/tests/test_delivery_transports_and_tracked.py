@@ -28,29 +28,47 @@ from backend.storage import LocalStore
 class BotApiTests(unittest.TestCase):
     def test_telegram_request_urllib_retry_and_errors(self) -> None:
         resp = MagicMock()
-        resp.read.return_value = json.dumps({"ok": True, "result": {"id": 1}}).encode("utf-8")
+        resp.read.return_value = json.dumps({"ok": True, "result": {"id": 1}}).encode(
+            "utf-8"
+        )
         resp.__enter__.return_value = resp
         resp.__exit__.return_value = False
 
         with (
             patch.object(bot_api, "httpx", None),
-            patch("urllib.request.urlopen", side_effect=[ConnectionError("reset"), resp]),
+            patch(
+                "urllib.request.urlopen", side_effect=[ConnectionError("reset"), resp]
+            ),
             patch("time.sleep") as mock_sleep,
         ):
             self.assertEqual(bot_api.telegram_request("tok", "getMe", {}), {"id": 1})
             mock_sleep.assert_called_once()
 
         http_err = urllib.error.HTTPError(
-            "https://api.telegram.org", 400, "Bad Request", {}, io.BytesIO(b'{"ok": false, "description": "bad chat"}')
+            "https://api.telegram.org",
+            400,
+            "Bad Request",
+            {},
+            io.BytesIO(b'{"ok": false, "description": "bad chat"}'),
         )
-        with patch.object(bot_api, "httpx", None), patch("urllib.request.urlopen", side_effect=http_err):
+        with (
+            patch.object(bot_api, "httpx", None),
+            patch("urllib.request.urlopen", side_effect=http_err),
+        ):
             with self.assertRaisesRegex(RuntimeError, "bad chat"):
                 bot_api.telegram_request("tok", "sendMessage", {})
 
         http_err_raw = urllib.error.HTTPError(
-            "https://api.telegram.org", 502, "Bad Gateway", {}, io.BytesIO(b"<html>502</html>")
+            "https://api.telegram.org",
+            502,
+            "Bad Gateway",
+            {},
+            io.BytesIO(b"<html>502</html>"),
         )
-        with patch.object(bot_api, "httpx", None), patch("urllib.request.urlopen", side_effect=http_err_raw):
+        with (
+            patch.object(bot_api, "httpx", None),
+            patch("urllib.request.urlopen", side_effect=http_err_raw),
+        ):
             with self.assertRaisesRegex(RuntimeError, "HTTP 502"):
                 bot_api.telegram_request("tok", "sendMessage", {})
 
@@ -68,18 +86,29 @@ class BotApiTests(unittest.TestCase):
         fake_httpx.TransportError = OSError
 
         with patch.object(bot_api, "httpx", fake_httpx):
-            self.assertEqual(bot_api.telegram_request("tok", "sendMessage", {"text": "hi"}), {"message_id": 55})
+            self.assertEqual(
+                bot_api.telegram_request("tok", "sendMessage", {"text": "hi"}),
+                {"message_id": 55},
+            )
 
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "a.mp3"
             p.write_bytes(b"mp3")
             with patch.object(bot_api, "httpx", None):
                 with self.assertRaisesRegex(RuntimeError, "httpx"):
-                    bot_api.telegram_multipart_upload("tok", "sendAudio", {}, {"audio": ("a.mp3", str(p), "audio/mpeg")})
+                    bot_api.telegram_multipart_upload(
+                        "tok",
+                        "sendAudio",
+                        {},
+                        {"audio": ("a.mp3", str(p), "audio/mpeg")},
+                    )
 
             with patch.object(bot_api, "httpx", fake_httpx):
                 res = bot_api.telegram_multipart_upload(
-                    "tok", "sendAudio", {"chat_id": "@c"}, {"audio": ("a.mp3", str(p), "audio/mpeg")}
+                    "tok",
+                    "sendAudio",
+                    {"chat_id": "@c"},
+                    {"audio": ("a.mp3", str(p), "audio/mpeg")},
                 )
                 self.assertEqual(res, {"message_id": 55})
 
@@ -87,12 +116,19 @@ class BotApiTests(unittest.TestCase):
             with patch.object(bot_api, "httpx", fake_httpx):
                 with self.assertRaisesRegex(RuntimeError, "too big"):
                     bot_api.telegram_multipart_upload(
-                        "tok", "sendAudio", {}, {"audio": ("a.mp3", str(p), "audio/mpeg")}
+                        "tok",
+                        "sendAudio",
+                        {},
+                        {"audio": ("a.mp3", str(p), "audio/mpeg")},
                     )
 
     def test_delete_notify_and_fetch_channel_info(self) -> None:
-        with patch.object(bot_api, "telegram_request", side_effect=[True, RuntimeError("gone")]):
-            self.assertEqual(bot_api.delete_telegram_messages("tok", "@c", [0, 1, 2]), 1)
+        with patch.object(
+            bot_api, "telegram_request", side_effect=[True, RuntimeError("gone")]
+        ):
+            self.assertEqual(
+                bot_api.delete_telegram_messages("tok", "@c", [0, 1, 2]), 1
+            )
 
         with patch.object(bot_api, "telegram_request") as mock_req:
             bot_api.notify_telegram_chat("", "@c", "hi")
@@ -100,11 +136,19 @@ class BotApiTests(unittest.TestCase):
             bot_api.notify_telegram_chat("tok", "@c", "<b>hi</b>")
             mock_req.assert_called_once()
 
-        with patch.object(bot_api, "telegram_request", side_effect=RuntimeError("boom")):
+        with patch.object(
+            bot_api, "telegram_request", side_effect=RuntimeError("boom")
+        ):
             bot_api.notify_telegram_chat("tok", "@c", "hi")  # swallowed
 
-        with patch.object(bot_api, "telegram_request", return_value={"id": -1001, "linked_chat_id": -1002}):
-            self.assertEqual(bot_api.fetch_channel_chat_info("tok", "@c"), ("-1001", "-1002"))
+        with patch.object(
+            bot_api,
+            "telegram_request",
+            return_value={"id": -1001, "linked_chat_id": -1002},
+        ):
+            self.assertEqual(
+                bot_api.fetch_channel_chat_info("tok", "@c"), ("-1001", "-1002")
+            )
         with patch.object(bot_api, "telegram_request", side_effect=RuntimeError("err")):
             self.assertEqual(bot_api.fetch_channel_chat_info("tok", "@c"), ("@c", None))
 
@@ -143,7 +187,9 @@ class MtprotoClientTests(unittest.TestCase):
                 patch.object(mtproto_client, "DocumentAttributeAudio", lambda **kw: kw),
                 patch.object(mtproto_client, "TelegramClient", _fake_ctor),
             ):
-                self.assertIsInstance(mtproto_client._build_session("legacy"), FakeSession)
+                self.assertIsInstance(
+                    mtproto_client._build_session("legacy"), FakeSession
+                )
                 msg_id = mtproto_client.send_audio_via_mtproto(
                     api_id=123,
                     api_hash="hash",
@@ -166,8 +212,12 @@ class MtprotoClientTests(unittest.TestCase):
         with patch.object(mtproto_client, "TelegramClient", None):
             with self.assertRaisesRegex(RuntimeError, "telethon"):
                 mtproto_client.send_audio_via_mtproto(
-                    api_id=1, api_hash="h", bot_token="t", session_string="",
-                    channel_id="@c", audio_path="a.mp3",
+                    api_id=1,
+                    api_hash="h",
+                    bot_token="t",
+                    session_string="",
+                    channel_id="@c",
+                    audio_path="a.mp3",
                 )
 
 
@@ -259,11 +309,26 @@ class TrackedReleasesTests(unittest.TestCase):
                     genres="House",
                     artwork_url="",
                     tracks=[
-                        TrackItem(position="01", cue_seconds=0, cue_formatted="00:00", title="Intro"),
-                        TrackItem(position="02", cue_seconds=120, cue_formatted="02:00", title="Main"),
+                        TrackItem(
+                            position="01",
+                            cue_seconds=0,
+                            cue_formatted="00:00",
+                            title="Intro",
+                        ),
+                        TrackItem(
+                            position="02",
+                            cue_seconds=120,
+                            cue_formatted="02:00",
+                            title="Main",
+                        ),
                     ],
                     media_sources=[
-                        MediaSource(platform="soundcloud", url="https://soundcloud.com/dj/tracked", label="SoundCloud", downloadable=True)
+                        MediaSource(
+                            platform="soundcloud",
+                            url="https://soundcloud.com/dj/tracked",
+                            label="SoundCloud",
+                            downloadable=True,
+                        )
                     ],
                 )
                 fake_audio = Path(tmp) / "tr1.mp3"
@@ -278,8 +343,16 @@ class TrackedReleasesTests(unittest.TestCase):
                     source_platform="soundcloud",
                 )
                 with (
-                    patch.object(store, "get_telegram_credentials", return_value=("bot-tok", "-100123")),
-                    patch.object(tracked_mod, "download_and_prepare_audio", return_value=fake_prep),
+                    patch.object(
+                        store,
+                        "get_telegram_credentials",
+                        return_value=("bot-tok", "-100123"),
+                    ),
+                    patch.object(
+                        tracked_mod,
+                        "download_and_prepare_audio",
+                        return_value=fake_prep,
+                    ),
                     patch.object(
                         tracked_mod,
                         "attach_audio_to_published_post",
@@ -287,12 +360,16 @@ class TrackedReleasesTests(unittest.TestCase):
                             "channelId": "-100123",
                             "audioMessageId": 33,
                             "tracklistTarget": TelegramTracklistTarget(
-                                chat_id="-100123", placement="audio_caption", message_ids=[33]
+                                chat_id="-100123",
+                                placement="audio_caption",
+                                message_ids=[33],
                             ),
                         },
                     ),
                 ):
-                    outcome = runner.process_tracked_release(rel, details_override=details)
+                    outcome = runner.process_tracked_release(
+                        rel, details_override=details
+                    )
                     self.assertEqual(outcome, "resolved")
                     self.assertEqual(store.get_tracked_releases(), [])
                     self.assertFalse(fake_audio.exists())
@@ -323,13 +400,17 @@ class TrackedReleasesTests(unittest.TestCase):
                 )
 
                 # No telegram credentials -> skipped
-                with patch.object(store, "get_telegram_credentials", return_value=("", "")):
+                with patch.object(
+                    store, "get_telegram_credentials", return_value=("", "")
+                ):
                     self.assertEqual(runner.process_tracked_release(rel), "skipped")
                     runner.run_tracked_releases_check_once()
 
                 # Orphan without history -> removed & skipped
                 store.save_tracked_release(rel)
-                with patch.object(store, "get_telegram_credentials", return_value=("tok", "-1001")):
+                with patch.object(
+                    store, "get_telegram_credentials", return_value=("tok", "-1001")
+                ):
                     self.assertEqual(runner.process_tracked_release(rel), "skipped")
                 self.assertEqual(store.get_tracked_releases(), [])
 
@@ -356,18 +437,29 @@ class TrackedReleasesTests(unittest.TestCase):
                 store.save_history_record(rec)
                 store.save_tracked_release(rel)
 
-                with patch.object(store, "get_telegram_credentials", return_value=("tok", "-1001")):
+                with patch.object(
+                    store, "get_telegram_credentials", return_value=("tok", "-1001")
+                ):
                     # allow_remote_scrape=False without cache -> skipped
-                    self.assertEqual(runner.process_tracked_release(rel, allow_remote_scrape=False), "skipped")
+                    self.assertEqual(
+                        runner.process_tracked_release(rel, allow_remote_scrape=False),
+                        "skipped",
+                    )
 
                     # rate limited without cache -> rate_limited
                     scraper.rate_limit_remaining_seconds.return_value = 120
-                    self.assertEqual(runner.process_tracked_release(rel), "rate_limited")
+                    self.assertEqual(
+                        runner.process_tracked_release(rel), "rate_limited"
+                    )
                     scraper.rate_limit_remaining_seconds.return_value = 0
 
                     # RateLimitError / generic error from scraper -> rate_limited / skipped
-                    scraper.fetch_tracklist_details.side_effect = RateLimitError("limited")
-                    self.assertEqual(runner.process_tracked_release(rel), "rate_limited")
+                    scraper.fetch_tracklist_details.side_effect = RateLimitError(
+                        "limited"
+                    )
+                    self.assertEqual(
+                        runner.process_tracked_release(rel), "rate_limited"
+                    )
                     scraper.fetch_tracklist_details.side_effect = RuntimeError("boom")
                     self.assertEqual(runner.process_tracked_release(rel), "skipped")
                     scraper.fetch_tracklist_details.side_effect = None
@@ -380,13 +472,27 @@ class TrackedReleasesTests(unittest.TestCase):
                         performer="DJ",
                         set_title="Mix",
                         tracks=[
-                            TrackItem(position="1", cue_seconds=0, cue_formatted="00:00", title="A"),
-                            TrackItem(position="2", cue_seconds=120, cue_formatted="02:00", title="B"),
+                            TrackItem(
+                                position="1",
+                                cue_seconds=0,
+                                cue_formatted="00:00",
+                                title="A",
+                            ),
+                            TrackItem(
+                                position="2",
+                                cue_seconds=120,
+                                cue_formatted="02:00",
+                                title="B",
+                            ),
                         ],
                         media_sources=[],
                     )
                     with (
-                        patch.object(tracked_mod, "search_external_media_sources", return_value=[]),
+                        patch.object(
+                            tracked_mod,
+                            "search_external_media_sources",
+                            return_value=[],
+                        ),
                         patch.object(
                             tracked_mod,
                             "update_published_telegram_post",
@@ -395,17 +501,26 @@ class TrackedReleasesTests(unittest.TestCase):
                                 "photoMessageId": 10,
                                 "audioMessageId": None,
                                 "tracklistTarget": TelegramTracklistTarget(
-                                    chat_id="-1009", placement="messages", message_ids=[21]
+                                    chat_id="-1009",
+                                    placement="messages",
+                                    message_ids=[21],
                                 ),
                             },
                         ) as mock_upd,
                     ):
-                        outcome = runner.process_tracked_release(rel, details_override=tc_details)
+                        outcome = runner.process_tracked_release(
+                            rel, details_override=tc_details
+                        )
                     self.assertEqual(outcome, "updated")
                     mock_upd.assert_called_once()
 
                     # Audio mode with long timecodes triggers compaction / messages fallback
-                    store.update_history_record("tr2", publishMode="audio_with_tracklist", telegramAudioMessageId=44, tracks=[])
+                    store.update_history_record(
+                        "tr2",
+                        publishMode="audio_with_tracklist",
+                        telegramAudioMessageId=44,
+                        tracks=[],
+                    )
                     long_details = TracklistDetails(
                         id="tr2",
                         url=rel.url,
@@ -413,10 +528,22 @@ class TrackedReleasesTests(unittest.TestCase):
                         performer="DJ",
                         set_title="Mix",
                         tracks=[
-                            TrackItem(position=str(i + 1), cue_seconds=i * 60, cue_formatted=f"{i:02d}:00", title=f"Artist {i} - Track Name Extended Mix")
+                            TrackItem(
+                                position=str(i + 1),
+                                cue_seconds=i * 60,
+                                cue_formatted=f"{i:02d}:00",
+                                title=f"Artist {i} - Track Name Extended Mix",
+                            )
                             for i in range(45)
                         ],
-                        media_sources=[MediaSource(platform="soundcloud", url="https://soundcloud.com/a/b", label="SC", downloadable=True)],
+                        media_sources=[
+                            MediaSource(
+                                platform="soundcloud",
+                                url="https://soundcloud.com/a/b",
+                                label="SC",
+                                downloadable=True,
+                            )
+                        ],
                     )
                     rel_no_tc = TrackedRelease(
                         tracklist_id="tr2",
@@ -430,16 +557,30 @@ class TrackedReleasesTests(unittest.TestCase):
                         updated_at="2026-12-22T00:00:00Z",
                     )
                     with (
-                        patch.object(tracked_mod, "download_and_prepare_audio", side_effect=RuntimeError("dl fail")),
+                        patch.object(
+                            tracked_mod,
+                            "download_and_prepare_audio",
+                            side_effect=RuntimeError("dl fail"),
+                        ),
                         patch.object(
                             tracked_mod,
                             "update_published_telegram_post",
-                            return_value={"channelId": "-1001", "photoMessageId": None, "audioMessageId": 44, "tracklistTarget": None},
+                            return_value={
+                                "channelId": "-1001",
+                                "photoMessageId": None,
+                                "audioMessageId": 44,
+                                "tracklistTarget": None,
+                            },
                         ) as mock_upd,
                     ):
-                        outcome = runner.process_tracked_release(rel_no_tc, details_override=long_details)
+                        outcome = runner.process_tracked_release(
+                            rel_no_tc, details_override=long_details
+                        )
                     self.assertEqual(outcome, "updated")
-                    self.assertIn(mock_upd.call_args.kwargs["target_placement"], ("audio_caption", "messages"))
+                    self.assertIn(
+                        mock_upd.call_args.kwargs["target_placement"],
+                        ("audio_caption", "messages"),
+                    )
 
                     # run_tracked_releases_check_once honors should_stop and rate_limited and sleeps between items
                     rel_b = TrackedRelease(
@@ -455,11 +596,21 @@ class TrackedReleasesTests(unittest.TestCase):
                     )
                     runner.run_tracked_releases_check_once(should_stop=lambda: True)
                     with (
-                        patch.object(runner, "get_due_tracked_releases", return_value=[rel, rel_b]),
-                        patch.object(runner, "process_tracked_release", side_effect=["updated", "rate_limited"]) as mock_proc,
+                        patch.object(
+                            runner,
+                            "get_due_tracked_releases",
+                            return_value=[rel, rel_b],
+                        ),
+                        patch.object(
+                            runner,
+                            "process_tracked_release",
+                            side_effect=["updated", "rate_limited"],
+                        ) as mock_proc,
                         patch.object(tracked_mod.time, "sleep") as mock_sleep,
                     ):
-                        runner.run_tracked_releases_check_once(limit=2, min_age_seconds=3600)
+                        runner.run_tracked_releases_check_once(
+                            limit=2, min_age_seconds=3600
+                        )
                     self.assertEqual(mock_proc.call_count, 2)
                     mock_sleep.assert_called_once_with(15.0)
             finally:

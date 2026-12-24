@@ -31,8 +31,12 @@ class ParsingTests(unittest.TestCase):
 
         cleaned = sanitize_tracklist_cues(
             [
-                TrackItem(position="01", cue_seconds=0, cue_formatted="00:00", title="T1"),
-                TrackItem(position="02", cue_seconds=0, cue_formatted="00:00", title="T2"),
+                TrackItem(
+                    position="01", cue_seconds=0, cue_formatted="00:00", title="T1"
+                ),
+                TrackItem(
+                    position="02", cue_seconds=0, cue_formatted="00:00", title="T2"
+                ),
                 TrackItem(position="03", cue_seconds=310, cue_formatted="", title="T3"),
             ]
         )
@@ -51,15 +55,27 @@ class ParsingTests(unittest.TestCase):
             ),
             "https://www.mixcloud.com/DJ/show/",
         )
-        self.assertIsNone(normalize_mixcloud_url("https://www.mixcloud.com/discover/trance/"))
-        self.assertIsNone(normalize_mixcloud_url("https://www.mixcloud.com/DJ/uploads/"))
+        self.assertIsNone(
+            normalize_mixcloud_url("https://www.mixcloud.com/discover/trance/")
+        )
+        self.assertIsNone(
+            normalize_mixcloud_url("https://www.mixcloud.com/DJ/uploads/")
+        )
 
     def test_url_proxy_and_antibot_helpers(self) -> None:
-        self.assertIn("1001tracklists.com", assert_safe_tracklist_url("https://www.1001tracklists.com/tracklist/abc/s.html"))
+        self.assertIn(
+            "1001tracklists.com",
+            assert_safe_tracklist_url(
+                "https://www.1001tracklists.com/tracklist/abc/s.html"
+            ),
+        )
         with self.assertRaises(ValueError):
             assert_safe_tracklist_url("https://evil.example.com/tracklist/abc/s.html")
 
-        self.assertEqual(validate_proxy_url("http://u:p@100.88.12.4:8888"), "http://u:p@100.88.12.4:8888")
+        self.assertEqual(
+            validate_proxy_url("http://u:p@100.88.12.4:8888"),
+            "http://u:p@100.88.12.4:8888",
+        )
         with self.assertRaises(ValueError):
             validate_proxy_url("http://127.0.0.1:8080")
 
@@ -83,8 +99,12 @@ class ParsingTests(unittest.TestCase):
         self.assertFalse(matches_genre_filter(items[0], "trance"))
 
         known = TracklistSummary(
-            id="sol123", url=items[0].url, title=items[0].title,
-            platforms=["soundcloud"], has_downloadable_source=True, audio_status="available",
+            id="sol123",
+            url=items[0].url,
+            title=items[0].title,
+            platforms=["soundcloud"],
+            has_downloadable_source=True,
+            audio_status="available",
         )
         merged = merge_summary_lists([known], items)
         self.assertEqual(len(merged), 1)
@@ -106,7 +126,9 @@ class ParsingTests(unittest.TestCase):
           <iframe src="https://w.soundcloud.com/player/?url=https%3A//api.soundcloud.com/tracks/12345"></iframe>
         </body></html>
         """
-        details = parse_tracklist_details_html(html, "https://www.1001tracklists.com/tracklist/t123/test-set.html")
+        details = parse_tracklist_details_html(
+            html, "https://www.1001tracklists.com/tracklist/t123/test-set.html"
+        )
         self.assertEqual(details.id, "t123")
         self.assertEqual(details.tracks[0].cue_formatted, "04:15")
 

@@ -57,7 +57,9 @@ def handle_telegram_verify(
         return 400, {"error": "TELEGRAM_BOT_TOKEN не задан в .env на сервере."}
     try:
         me = telegram_request(token, "getMe", {}, timeout_s=15.0)
-        chat = telegram_request(token, "getChat", {"chat_id": channel_id}, timeout_s=15.0)
+        chat = telegram_request(
+            token, "getChat", {"chat_id": channel_id}, timeout_s=15.0
+        )
         state.store.set_telegram_channel_id(channel_id)
         cfg = state.get_telegram_status(force=True)
         return 200, {
@@ -78,11 +80,18 @@ def handle_telegram_setup_webhook(
     token, _ = state.store.get_telegram_credentials()
     if not token:
         return 400, {"error": "TELEGRAM_BOT_TOKEN не задан в .env."}
-    base = (str(body.get("publicBaseUrl") or "").strip() or state.public_base_url).rstrip("/")
+    base = (
+        str(body.get("publicBaseUrl") or "").strip() or state.public_base_url
+    ).rstrip("/")
     if not base.startswith("https://"):
-        return 400, {"error": "Для Telegram webhook нужен HTTPS URL (например https://ictrl.duckdns.org)."}
+        return 400, {
+            "error": "Для Telegram webhook нужен HTTPS URL (например https://ictrl.duckdns.org)."
+        }
     webhook_url = f"{base}/webhook/telegram"
-    req_body: dict[str, Any] = {"url": webhook_url, "allowed_updates": ["message", "channel_post"]}
+    req_body: dict[str, Any] = {
+        "url": webhook_url,
+        "allowed_updates": ["message", "channel_post"],
+    }
     if state.webhook_secret:
         req_body["secret_token"] = state.webhook_secret
     try:
@@ -93,13 +102,17 @@ def handle_telegram_setup_webhook(
         return 400, {"error": str(exc)}
 
 
-def verify_telegram_webhook_secret(state: SetCastServerState, secret_header: str) -> bool:
+def verify_telegram_webhook_secret(
+    state: SetCastServerState, secret_header: str
+) -> bool:
     if not state.webhook_secret:
         return True
     return hmac.compare_digest((secret_header or "").strip(), state.webhook_secret)
 
 
-def dispatch_telegram_webhook(state: SetCastServerState, update: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def dispatch_telegram_webhook(
+    state: SetCastServerState, update: dict[str, Any]
+) -> tuple[int, dict[str, Any]]:
     handle_telegram_update(
         update,
         store=state.store,

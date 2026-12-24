@@ -17,9 +17,28 @@ from ..download import BROWSER_USER_AGENT
 
 STOP_WORDS = frozenset(
     {
-        "the", "and", "with", "feat", "ft", "presents", "present", "live",
-        "radio", "show", "episode", "ep", "mix", "set", "dj", "podcast",
-        "official", "audio", "full", "bbc", "free", "download",
+        "the",
+        "and",
+        "with",
+        "feat",
+        "ft",
+        "presents",
+        "present",
+        "live",
+        "radio",
+        "show",
+        "episode",
+        "ep",
+        "mix",
+        "set",
+        "dj",
+        "podcast",
+        "official",
+        "audio",
+        "full",
+        "bbc",
+        "free",
+        "download",
     }
 )
 
@@ -145,7 +164,9 @@ def build_search_query(performer: str, title: str, date: str = "") -> str:
     return base[:120].strip()
 
 
-def build_mixcloud_query_variants(performer: str, title: str, date: str = "") -> list[str]:
+def build_mixcloud_query_variants(
+    performer: str, title: str, date: str = ""
+) -> list[str]:
     """Generate ordered Mixcloud search queries from specific to compact fallback.
 
     Args:
@@ -209,7 +230,9 @@ def score_audio_candidate(
             score += 10.0
     if candidate_duration_s is not None and candidate_duration_s > 0:
         if target_duration_s and target_duration_s >= 900:
-            ratio = min(candidate_duration_s, target_duration_s) / max(candidate_duration_s, target_duration_s)
+            ratio = min(candidate_duration_s, target_duration_s) / max(
+                candidate_duration_s, target_duration_s
+            )
             if ratio >= 0.85:
                 score += 18.0
             elif ratio >= 0.65:
@@ -231,7 +254,9 @@ def fetch_json(url: str, timeout_s: float = 12.0, proxy_url: str = "") -> Any:
         headers={"User-Agent": BROWSER_USER_AGENT, "Accept": "application/json"},
     )
     opener = (
-        urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url}))
+        urllib.request.build_opener(
+            urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url})
+        )
         if proxy_url
         else urllib.request.build_opener()
     )

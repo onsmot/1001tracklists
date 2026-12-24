@@ -45,7 +45,11 @@ class BaseApiHandler(BaseHTTPRequestHandler):
         if not origin:
             return None
         if self.state.allowed_origin:
-            allowed = [o.strip().rstrip("/") for o in self.state.allowed_origin.split(",") if o.strip()]
+            allowed = [
+                o.strip().rstrip("/")
+                for o in self.state.allowed_origin.split(",")
+                if o.strip()
+            ]
             if origin.rstrip("/") in allowed:
                 return origin
         host = (self.headers.get("Host") or "").strip()
@@ -66,8 +70,13 @@ class BaseApiHandler(BaseHTTPRequestHandler):
         if cors:
             self.send_header("Access-Control-Allow-Origin", cors)
             self.send_header("Vary", "Origin")
-            self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Telegram-Init-Data")
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+            self.send_header(
+                "Access-Control-Allow-Headers",
+                "Authorization, Content-Type, X-Telegram-Init-Data",
+            )
+            self.send_header(
+                "Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS"
+            )
 
     _body_read: bool = False
 
@@ -147,10 +156,14 @@ class BaseApiHandler(BaseHTTPRequestHandler):
             uname = tg_user.get("user", {}).get("username") or str(uid or "tg")
             return {
                 "authType": "telegram_webapp",
-                "updatedBy": f"@{uname}" if uname and not uname.startswith("@") else uname,
+                "updatedBy": f"@{uname}"
+                if uname and not uname.startswith("@")
+                else uname,
                 "user": tg_user.get("user"),
             }
-        self.send_json(401, {"error": "Требуется авторизация или валидный Telegram initData"})
+        self.send_json(
+            401, {"error": "Требуется авторизация или валидный Telegram initData"}
+        )
         return None
 
     def serve_static(self, path: str) -> None:
@@ -176,7 +189,10 @@ class BaseApiHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_common_headers()
         self.send_header("Content-Type", f"{ctype or 'application/octet-stream'}")
-        self.send_header("Cache-Control", "no-cache" if candidate.name == "index.html" else "public, max-age=86400")
+        self.send_header(
+            "Cache-Control",
+            "no-cache" if candidate.name == "index.html" else "public, max-age=86400",
+        )
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)

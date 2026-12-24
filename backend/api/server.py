@@ -8,7 +8,9 @@ from .routes import SetCastHandler
 from .state import SetCastServerState
 
 
-def create_http_server(host: str, port: int, state: SetCastServerState) -> ThreadingHTTPServer:
+def create_http_server(
+    host: str, port: int, state: SetCastServerState
+) -> ThreadingHTTPServer:
     """Create a multi-threaded stdlib HTTP server bound to *state*.
 
     Args:

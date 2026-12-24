@@ -12,14 +12,20 @@ from backend.modules.catalog.scraping import browser_fetcher as bf
 class BrowserFetcherFullTests(unittest.TestCase):
     def tearDown(self) -> None:
         with bf._SESSION_LOCK:
-            bf._LAST_SESSION.update({"cookies": {}, "user_agent": "", "proxy_url": "", "updated_at": 0.0})
+            bf._LAST_SESSION.update(
+                {"cookies": {}, "user_agent": "", "proxy_url": "", "updated_at": 0.0}
+            )
 
     def test_cookie_and_ua_extractors(self) -> None:
         self.assertEqual(bf._extract_cookies_dict(SimpleNamespace()), ({}, []))
         p_bad = SimpleNamespace(context=SimpleNamespace(cookies=lambda _u: "not-list"))
         self.assertEqual(bf._extract_cookies_dict(p_bad), ({}, []))
 
-        raw = ["skip", {"name": "", "value": "x"}, {"name": "cf_clearance", "value": "ok"}]
+        raw = [
+            "skip",
+            {"name": "", "value": "x"},
+            {"name": "cf_clearance", "value": "ok"},
+        ]
         p_ok = SimpleNamespace(
             context=SimpleNamespace(cookies=lambda _u: raw),
             evaluate=lambda _js: "  Firefox/128  ",
@@ -30,7 +36,9 @@ class BrowserFetcherFullTests(unittest.TestCase):
         self.assertEqual(bf._extract_user_agent(p_ok), "Firefox/128")
 
         p_err = SimpleNamespace(
-            context=SimpleNamespace(cookies=MagicMock(side_effect=RuntimeError("boom"))),
+            context=SimpleNamespace(
+                cookies=MagicMock(side_effect=RuntimeError("boom"))
+            ),
             evaluate=MagicMock(side_effect=RuntimeError("eval fail")),
         )
         self.assertEqual(bf._extract_cookies_dict(p_err), ({}, []))
@@ -42,7 +50,9 @@ class BrowserFetcherFullTests(unittest.TestCase):
             bf.parse_proxy_for_playwright("http://[::1]:8080"),
             {"server": "http://[::1]:8080"},
         )
-        self.assertTrue(bf._has_resolved_tracklist("<div>" + ("track " * 3000) + "</div>"))
+        self.assertTrue(
+            bf._has_resolved_tracklist("<div>" + ("track " * 3000) + "</div>")
+        )
         bf._save_browser_session_cookies(cookies={}, user_agent="ua", proxy_url="")
         self.assertEqual(bf.get_last_browser_session_cookies("")["cookies"], {})
 
@@ -65,7 +75,9 @@ class BrowserFetcherFullTests(unittest.TestCase):
         # Selector wait raises -> returns False
         page_err = MagicMock()
         page_err.frame_locator.side_effect = RuntimeError("no frame")
-        page_err.locator.return_value.first.wait_for.side_effect = RuntimeError("timeout")
+        page_err.locator.return_value.first.wait_for.side_effect = RuntimeError(
+            "timeout"
+        )
         self.assertFalse(bf._try_click_turnstile(page_err, wait_ms=1000))
 
     def test_fetch_html_with_browser_overuse_timeout_and_listener(self) -> None:
@@ -96,25 +108,52 @@ class BrowserFetcherFullTests(unittest.TestCase):
             return page, listeners
 
         # Overuse exits immediately and fires _on_response handler
-        p_over, listeners = _make_page(["<html><title>Overuse</title>limited due to overuse</html>"])
-        with patch.object(bf, "_import_camoufox", return_value=lambda **_kw: _FakeCtx(p_over)):
+        p_over, listeners = _make_page(
+            ["<html><title>Overuse</title>limited due to overuse</html>"]
+        )
+        with patch.object(
+            bf, "_import_camoufox", return_value=lambda **_kw: _FakeCtx(p_over)
+        ):
             status, _, html = bf.fetch_html_with_browser(
                 p_over.url, proxy_url="http://100.102.210.104:8080", timeout_s=15.0
             )
             # Invoke listener directly to cover response filtering
             cb = listeners["response"]
-            cb(SimpleNamespace(request=SimpleNamespace(is_navigation_request=lambda: True, frame=p_over.main_frame), status=200))
-            cb(SimpleNamespace(request=SimpleNamespace(is_navigation_request=lambda: False), status=404))
-            cb(SimpleNamespace(request=SimpleNamespace(is_navigation_request=lambda: True, frame=object()), status=403))
+            cb(
+                SimpleNamespace(
+                    request=SimpleNamespace(
+                        is_navigation_request=lambda: True, frame=p_over.main_frame
+                    ),
+                    status=200,
+                )
+            )
+            cb(
+                SimpleNamespace(
+                    request=SimpleNamespace(is_navigation_request=lambda: False),
+                    status=404,
+                )
+            )
+            cb(
+                SimpleNamespace(
+                    request=SimpleNamespace(
+                        is_navigation_request=lambda: True, frame=object()
+                    ),
+                    status=403,
+                )
+            )
         self.assertEqual(status, 206)
         self.assertIn("overuse", html)
 
         # Timeout path clicks turnstile then returns on deadline; page.close error swallowed
-        p_to, _ = _make_page(["<html><title>Wait</title>turnstile-container</html>"] * 4)
+        p_to, _ = _make_page(
+            ["<html><title>Wait</title>turnstile-container</html>"] * 4
+        )
         p_to.close.side_effect = RuntimeError("close fail")
         clock = iter([0.0, 0.0, 1.0, 1.0, 1.0, 12.0, 12.0])
         with (
-            patch.object(bf, "_import_camoufox", return_value=lambda **_kw: _FakeCtx(p_to)),
+            patch.object(
+                bf, "_import_camoufox", return_value=lambda **_kw: _FakeCtx(p_to)
+            ),
             patch.object(bf, "_try_click_turnstile", side_effect=[True, False]),
             patch.object(bf.time, "monotonic", side_effect=lambda: next(clock, 100.0)),
         ):

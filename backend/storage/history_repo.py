@@ -28,13 +28,18 @@ class HistoryRepository(BaseRepository):
         """Look up a published record by ``tracklist_id`` (with legacy ID fallback)."""
         if not tracklist_id:
             return None
-        direct = self.get_json_model("history", "tracklist_id", tracklist_id, PublishedRecord.from_dict)
+        direct = self.get_json_model(
+            "history", "tracklist_id", tracklist_id, PublishedRecord.from_dict
+        )
         if direct:
             return direct
         for row in self.fetch_all("SELECT data FROM history"):
             try:
                 parsed = json.loads(row["data"])
-                if parsed.get("id") == tracklist_id or parsed.get("tracklistId") == tracklist_id:
+                if (
+                    parsed.get("id") == tracklist_id
+                    or parsed.get("tracklistId") == tracklist_id
+                ):
                     return PublishedRecord.from_dict(parsed)
             except Exception:
                 continue
@@ -45,7 +50,9 @@ class HistoryRepository(BaseRepository):
         if not tracklist_id:
             return False
         return (
-            self.fetch_one("SELECT 1 FROM history WHERE tracklist_id = ? LIMIT 1", (tracklist_id,))
+            self.fetch_one(
+                "SELECT 1 FROM history WHERE tracklist_id = ? LIMIT 1", (tracklist_id,)
+            )
             is not None
         )
 
@@ -54,10 +61,16 @@ class HistoryRepository(BaseRepository):
         pub_at = record.published_at or utc_now_iso()
         self.execute_commit(
             "INSERT OR REPLACE INTO history (tracklist_id, data, published_at) VALUES (?, ?, ?)",
-            (record.tracklist_id, json.dumps(record.to_dict(), ensure_ascii=False), pub_at),
+            (
+                record.tracklist_id,
+                json.dumps(record.to_dict(), ensure_ascii=False),
+                pub_at,
+            ),
         )
 
-    def update_history_record(self, tracklist_id: str, **patch: Any) -> PublishedRecord | None:
+    def update_history_record(
+        self, tracklist_id: str, **patch: Any
+    ) -> PublishedRecord | None:
         """Apply partial field updates to an existing published record."""
         record = self.get_history_record(tracklist_id)
         if not record:
@@ -72,9 +85,15 @@ class HistoryRepository(BaseRepository):
     def delete_history_record(self, tracklist_id: str) -> None:
         """Delete a record along with its tracked and seen entries."""
         with self.ctx.lock:
-            self.ctx.conn.execute("DELETE FROM history WHERE tracklist_id = ?", (tracklist_id,))
-            self.ctx.conn.execute("DELETE FROM tracked_releases WHERE tracklist_id = ?", (tracklist_id,))
-            self.ctx.conn.execute("DELETE FROM seen_tracklists WHERE tracklist_id = ?", (tracklist_id,))
+            self.ctx.conn.execute(
+                "DELETE FROM history WHERE tracklist_id = ?", (tracklist_id,)
+            )
+            self.ctx.conn.execute(
+                "DELETE FROM tracked_releases WHERE tracklist_id = ?", (tracklist_id,)
+            )
+            self.ctx.conn.execute(
+                "DELETE FROM seen_tracklists WHERE tracklist_id = ?", (tracklist_id,)
+            )
             self.ctx.commit_if_outer()
 
     def clear_history(self) -> None:
@@ -122,22 +141,40 @@ class HistoryRepository(BaseRepository):
                 "SELECT attempts, first_seen_at, is_exclusive FROM seen_tracklists WHERE tracklist_id = ?",
                 (tracklist_id,),
             ).fetchone()
-            attempts = (int(existing["attempts"]) + (1 if status == "queued" else 0)) if existing else 1
+            attempts = (
+                (int(existing["attempts"]) + (1 if status == "queued" else 0))
+                if existing
+                else 1
+            )
             first_seen_at = existing["first_seen_at"] if existing else now
-            excl_val = 1 if ((existing and existing["is_exclusive"]) or is_exclusive) else 0
+            excl_val = (
+                1 if ((existing and existing["is_exclusive"]) or is_exclusive) else 0
+            )
             self.ctx.conn.execute(
                 """
                 INSERT OR REPLACE INTO seen_tracklists
                 (tracklist_id, url, title, is_exclusive, status, attempts, last_error, first_seen_at, last_seen_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (tracklist_id, url, title, excl_val, status, attempts, last_error, first_seen_at, now),
+                (
+                    tracklist_id,
+                    url,
+                    title,
+                    excl_val,
+                    status,
+                    attempts,
+                    last_error,
+                    first_seen_at,
+                    now,
+                ),
             )
             self.ctx.commit_if_outer()
 
     def get_tracked_releases(self) -> list[TrackedRelease]:
         """Return releases awaiting missing audio or timecodes, oldest checked first."""
-        rows = self.fetch_all("SELECT data FROM tracked_releases ORDER BY updated_at ASC")
+        rows = self.fetch_all(
+            "SELECT data FROM tracked_releases ORDER BY updated_at ASC"
+        )
         res: list[TrackedRelease] = []
         for row in rows:
             try:
@@ -154,7 +191,11 @@ class HistoryRepository(BaseRepository):
         release.updated_at = now
         self.execute_commit(
             "INSERT OR REPLACE INTO tracked_releases (tracklist_id, data, updated_at) VALUES (?, ?, ?)",
-            (release.tracklist_id, json.dumps(release.to_dict(), ensure_ascii=False), now),
+            (
+                release.tracklist_id,
+                json.dumps(release.to_dict(), ensure_ascii=False),
+                now,
+            ),
         )
 
     def remove_tracked_release(self, tracklist_id: str) -> None:

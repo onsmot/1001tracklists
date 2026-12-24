@@ -81,7 +81,9 @@ class SetCastServerState:
         """Return non-secret runtime info showing which source of truth is active."""
         settings = self.store.get_settings()
         env_clean = (self.enrich_mode or "local").strip().lower()
-        env_mode = env_clean if env_clean in ("hybrid", "external", "local") else "local"
+        env_mode = (
+            env_clean if env_clean in ("hybrid", "external", "local") else "local"
+        )
         eff_mode = settings.effective_enrich_mode(env_mode)
         eff_proxy = self.scraper.proxy_url or ""
         return {
@@ -90,7 +92,9 @@ class SetCastServerState:
             "envProxyConfigured": bool(self.env_proxy_url),
             "effectiveProxyMasked": mask_proxy_url(eff_proxy),
             "ghaDispatchConfigured": get_gha_dispatch_config() is not None,
-            "activeSource": "ui" if settings.enrich_mode in ("hybrid", "external", "local") else "env",
+            "activeSource": "ui"
+            if settings.enrich_mode in ("hybrid", "external", "local")
+            else "env",
         }
 
     def is_auth_configured(self) -> bool:
@@ -154,7 +158,11 @@ class SetCastServerState:
             }
         now = time.time()
         with self.telegram_cache_lock:
-            if not force and self.telegram_meta_cache and (now - self.telegram_meta_checked_at) < 300:
+            if (
+                not force
+                and self.telegram_meta_cache
+                and (now - self.telegram_meta_checked_at) < 300
+            ):
                 return dict(self.telegram_meta_cache)
         status: dict[str, Any] = {
             "configured": True,
@@ -164,7 +172,9 @@ class SetCastServerState:
         }
         try:
             me = telegram_request(token, "getMe", {}, timeout_s=15.0)
-            chat = telegram_request(token, "getChat", {"chat_id": channel_id}, timeout_s=15.0)
+            chat = telegram_request(
+                token, "getChat", {"chat_id": channel_id}, timeout_s=15.0
+            )
             status["botUsername"] = me.get("username") or ""
             status["channelTitle"] = chat.get("title") or channel_id
             if chat.get("linked_chat_id"):
@@ -174,7 +184,9 @@ class SetCastServerState:
                 wh = telegram_request(token, "getWebhookInfo", {}, timeout_s=10.0)
                 if isinstance(wh, dict):
                     status["webhookUrl"] = str(wh.get("url") or "")
-                    status["webhookPendingCount"] = int(wh.get("pending_update_count") or 0)
+                    status["webhookPendingCount"] = int(
+                        wh.get("pending_update_count") or 0
+                    )
                     if wh.get("last_error_message"):
                         status["webhookLastError"] = str(wh["last_error_message"])
             except Exception as wh_exc:
@@ -186,10 +198,16 @@ class SetCastServerState:
             self.telegram_meta_checked_at = now
         return status
 
-    def is_authorized_tg_chat(self, chat_id: str | int, user_id: str | int | None = None) -> bool:
+    def is_authorized_tg_chat(
+        self, chat_id: str | int, user_id: str | int | None = None
+    ) -> bool:
         """Return ``True`` if a Telegram chat/user is allowed to issue webhook actions."""
         if self.admin_chat_id:
-            allowed_keys = {normalize_chat_key(x) for x in self.admin_chat_id.split(",") if x.strip()}
+            allowed_keys = {
+                normalize_chat_key(x)
+                for x in self.admin_chat_id.split(",")
+                if x.strip()
+            }
             if normalize_chat_key(chat_id) in allowed_keys:
                 return True
             if user_id is not None and normalize_chat_key(user_id) in allowed_keys:

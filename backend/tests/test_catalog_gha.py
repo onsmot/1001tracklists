@@ -39,14 +39,20 @@ def _sample_details(tid: str = "tl1") -> TracklistDetails:
         duration="01:00:00",
         genres="House",
         artwork_url="",
-        tracks=[TrackItem(position="01", cue_seconds=0, cue_formatted="00:00", title="Intro")],
+        tracks=[
+            TrackItem(
+                position="01", cue_seconds=0, cue_formatted="00:00", title="Intro"
+            )
+        ],
         media_sources=[],
     )
 
 
 class GhaClientTests(unittest.TestCase):
     def test_api_request_success_empty_and_http_error(self) -> None:
-        with patch("urllib.request.urlopen", return_value=_fake_http_response({"ok": True})) as mock_open:
+        with patch(
+            "urllib.request.urlopen", return_value=_fake_http_response({"ok": True})
+        ) as mock_open:
             res = gha_client.api_request(
                 "https://setcast.example.com/",
                 "secret-tok",
@@ -56,13 +62,17 @@ class GhaClientTests(unittest.TestCase):
             )
             self.assertEqual(res, {"ok": True})
             req = mock_open.call_args.args[0]
-            self.assertEqual(req.full_url, "https://setcast.example.com/api/internal/feed/ingest")
+            self.assertEqual(
+                req.full_url, "https://setcast.example.com/api/internal/feed/ingest"
+            )
             self.assertEqual(req.get_header("Authorization"), "Bearer secret-tok")
             self.assertEqual(req.get_header("Content-type"), "application/json")
 
         with patch("urllib.request.urlopen", return_value=_fake_http_response(None)):
             self.assertEqual(
-                gha_client.api_request("https://setcast.example.com", "tok", "GET", "/api/internal/config"),
+                gha_client.api_request(
+                    "https://setcast.example.com", "tok", "GET", "/api/internal/config"
+                ),
                 {},
             )
 
@@ -75,7 +85,9 @@ class GhaClientTests(unittest.TestCase):
         )
         with patch("urllib.request.urlopen", side_effect=err):
             with self.assertRaisesRegex(RuntimeError, "HTTP 403"):
-                gha_client.api_request("https://setcast.example.com", "tok", "GET", "/api/internal/config")
+                gha_client.api_request(
+                    "https://setcast.example.com", "tok", "GET", "/api/internal/config"
+                )
 
 
 class GhaCollectTests(unittest.TestCase):
@@ -90,8 +102,14 @@ class GhaCollectTests(unittest.TestCase):
                 genres="Techno",
             )
         ]
-        with patch.object(gha_collect, "api_request", return_value={"scanned": 1, "enqueued": 1, "cursorCount": 5}) as mock_api:
-            gha_collect.run_collector(scraper, "https://vps.example", "tok", max_enqueue=40)
+        with patch.object(
+            gha_collect,
+            "api_request",
+            return_value={"scanned": 1, "enqueued": 1, "cursorCount": 5},
+        ) as mock_api:
+            gha_collect.run_collector(
+                scraper, "https://vps.example", "tok", max_enqueue=40
+            )
             scraper.fetch_latest_tracklists.assert_called_once_with(
                 genre_slug="",
                 include_rss=False,
@@ -103,12 +121,16 @@ class GhaCollectTests(unittest.TestCase):
 
         scraper.fetch_latest_tracklists.side_effect = RateLimitError("overuse")
         with patch.object(gha_collect, "api_request") as mock_api:
-            gha_collect.run_collector(scraper, "https://vps.example", "tok", max_enqueue=10)
+            gha_collect.run_collector(
+                scraper, "https://vps.example", "tok", max_enqueue=10
+            )
             mock_api.assert_not_called()
 
         scraper.fetch_latest_tracklists.side_effect = RuntimeError("network boom")
         with patch.object(gha_collect, "api_request") as mock_api:
-            gha_collect.run_collector(scraper, "https://vps.example", "tok", max_enqueue=10)
+            gha_collect.run_collector(
+                scraper, "https://vps.example", "tok", max_enqueue=10
+            )
             mock_api.assert_not_called()
 
 
@@ -118,33 +140,84 @@ class GhaEnrichTests(unittest.TestCase):
         with patch.object(
             gha_enrich,
             "api_request",
-            return_value={"cooldownActive": True, "cooldownRemainingSeconds": 120, "cooldownReason": "overuse"},
+            return_value={
+                "cooldownActive": True,
+                "cooldownRemainingSeconds": 120,
+                "cooldownReason": "overuse",
+            },
         ) as mock_api:
-            gha_enrich.run_enricher(scraper, "https://vps.example", "tok", max_enrich=5, max_tracked=2)
+            gha_enrich.run_enricher(
+                scraper, "https://vps.example", "tok", max_enrich=5, max_tracked=2
+            )
             self.assertEqual(mock_api.call_count, 1)
             scraper.fetch_tracklist_details.assert_not_called()
 
     def test_run_enricher_enriches_jobs_and_refreshes_tracked(self) -> None:
         scraper = MagicMock()
-        scraper.fetch_tracklist_details.side_effect = [_sample_details("j1"), _sample_details("t1")]
+        scraper.fetch_tracklist_details.side_effect = [
+            _sample_details("j1"),
+            _sample_details("t1"),
+        ]
         responses = [
-            {"jobs": [{"id": "job1", "tracklistId": "j1", "queueOrder": 1, "tracklistUrl": "https://www.1001tracklists.com/tracklist/j1/a.html"}, {"id": "", "tracklistUrl": ""}]},
+            {
+                "jobs": [
+                    {
+                        "id": "job1",
+                        "tracklistId": "j1",
+                        "queueOrder": 1,
+                        "tracklistUrl": "https://www.1001tracklists.com/tracklist/j1/a.html",
+                    },
+                    {"id": "", "tracklistUrl": ""},
+                ]
+            },
             {"ok": True},
-            {"releases": [{"tracklistId": "t1", "url": "https://www.1001tracklists.com/tracklist/t1/b.html"}, {"tracklistId": "", "url": ""}]},
+            {
+                "releases": [
+                    {
+                        "tracklistId": "t1",
+                        "url": "https://www.1001tracklists.com/tracklist/t1/b.html",
+                    },
+                    {"tracklistId": "", "url": ""},
+                ]
+            },
             {"ok": True},
         ]
-        with patch.object(gha_enrich, "api_request", side_effect=responses) as mock_api, patch("time.sleep"):
-            gha_enrich.run_enricher(scraper, "https://vps.example", "tok", max_enrich=5, max_tracked=2, cooldown_seconds=600)
+        with (
+            patch.object(gha_enrich, "api_request", side_effect=responses) as mock_api,
+            patch("time.sleep"),
+        ):
+            gha_enrich.run_enricher(
+                scraper,
+                "https://vps.example",
+                "tok",
+                max_enrich=5,
+                max_tracked=2,
+                cooldown_seconds=600,
+            )
             self.assertEqual(mock_api.call_count, 4)
-            self.assertEqual(mock_api.call_args_list[1].args[3], "/api/internal/enrich/result")
-            self.assertEqual(mock_api.call_args_list[3].args[3], "/api/internal/tracked/result")
+            self.assertEqual(
+                mock_api.call_args_list[1].args[3], "/api/internal/enrich/result"
+            )
+            self.assertEqual(
+                mock_api.call_args_list[3].args[3], "/api/internal/tracked/result"
+            )
 
     def test_run_enricher_rate_limit_releases_remaining_jobs(self) -> None:
         scraper = MagicMock()
         scraper.fetch_tracklist_details.side_effect = RateLimitError("HTTP 403 overuse")
         jobs = [
-            {"id": "job1", "tracklistId": "j1", "queueOrder": 1, "tracklistUrl": "https://www.1001tracklists.com/tracklist/j1/a.html"},
-            {"id": "job2", "tracklistId": "j2", "queueOrder": 2, "tracklistUrl": "https://www.1001tracklists.com/tracklist/j2/b.html"},
+            {
+                "id": "job1",
+                "tracklistId": "j1",
+                "queueOrder": 1,
+                "tracklistUrl": "https://www.1001tracklists.com/tracklist/j1/a.html",
+            },
+            {
+                "id": "job2",
+                "tracklistId": "j2",
+                "queueOrder": 2,
+                "tracklistUrl": "https://www.1001tracklists.com/tracklist/j2/b.html",
+            },
             {"id": ""},
         ]
         responses = [
@@ -153,25 +226,56 @@ class GhaEnrichTests(unittest.TestCase):
             {"ok": True},
         ]
         with patch.object(gha_enrich, "api_request", side_effect=responses) as mock_api:
-            gha_enrich.run_enricher(scraper, "https://vps.example", "tok", max_enrich=5, max_tracked=0)
+            gha_enrich.run_enricher(
+                scraper, "https://vps.example", "tok", max_enrich=5, max_tracked=0
+            )
             self.assertEqual(mock_api.call_count, 3)
             self.assertTrue(mock_api.call_args_list[1].args[4]["rateLimited"])
-            self.assertEqual(mock_api.call_args_list[2].args[4], {"jobId": "job2", "releaseOnly": True})
+            self.assertEqual(
+                mock_api.call_args_list[2].args[4],
+                {"jobId": "job2", "releaseOnly": True},
+            )
 
-    def test_run_enricher_job_error_continues_to_tracked_cooldown_and_errors(self) -> None:
+    def test_run_enricher_job_error_continues_to_tracked_cooldown_and_errors(
+        self,
+    ) -> None:
         scraper = MagicMock()
-        scraper.fetch_tracklist_details.side_effect = [RuntimeError("parse fail"), _sample_details("t1")]
-        responses = [
-            {"jobs": [
-                {"id": "job1", "tracklistId": "j1", "queueOrder": 1, "tracklistUrl": "https://www.1001tracklists.com/tracklist/j1/a.html"},
-                {"id": "job2", "tracklistId": "j2", "queueOrder": 2, "tracklistUrl": "https://www.1001tracklists.com/tracklist/j2/b.html"},
-            ]},
-            {"ok": True},
-            {"ok": True},
-            {"cooldownActive": True, "cooldownRemainingSeconds": 60, "cooldownReason": "cap"},
+        scraper.fetch_tracklist_details.side_effect = [
+            RuntimeError("parse fail"),
+            _sample_details("t1"),
         ]
-        with patch.object(gha_enrich, "api_request", side_effect=responses), patch("time.sleep"):
-            gha_enrich.run_enricher(scraper, "https://vps.example", "tok", max_enrich=2, max_tracked=2)
+        responses = [
+            {
+                "jobs": [
+                    {
+                        "id": "job1",
+                        "tracklistId": "j1",
+                        "queueOrder": 1,
+                        "tracklistUrl": "https://www.1001tracklists.com/tracklist/j1/a.html",
+                    },
+                    {
+                        "id": "job2",
+                        "tracklistId": "j2",
+                        "queueOrder": 2,
+                        "tracklistUrl": "https://www.1001tracklists.com/tracklist/j2/b.html",
+                    },
+                ]
+            },
+            {"ok": True},
+            {"ok": True},
+            {
+                "cooldownActive": True,
+                "cooldownRemainingSeconds": 60,
+                "cooldownReason": "cap",
+            },
+        ]
+        with (
+            patch.object(gha_enrich, "api_request", side_effect=responses),
+            patch("time.sleep"),
+        ):
+            gha_enrich.run_enricher(
+                scraper, "https://vps.example", "tok", max_enrich=2, max_tracked=2
+            )
 
     def test_tracked_rate_limit_and_error_helpers(self) -> None:
         scraper = MagicMock()
@@ -179,30 +283,58 @@ class GhaEnrichTests(unittest.TestCase):
             RuntimeError("temporary fail"),
             RateLimitError("blocked"),
         ]
-        with patch.object(gha_enrich, "api_request", side_effect=[{"ok": True}, RuntimeError("post fail")]):
-            self.assertTrue(
-                gha_enrich._refresh_single_tracked(scraper, "https://vps.example", "tok", "t1", "https://u1", 300)
-            )
-            self.assertFalse(
-                gha_enrich._refresh_single_tracked(scraper, "https://vps.example", "tok", "t2", "https://u2", 300)
-            )
-
-        with patch.object(gha_enrich, "api_request", side_effect=RuntimeError("boom")):
-            self.assertEqual(gha_enrich._release_remaining_jobs("https://vps.example", "tok", [{"id": "x"}]), 0)
-            gha_enrich._report_job_error("https://vps.example", "tok", "x", RuntimeError("err"))
-
-    def test_refresh_tracked_multiple_stops_on_rate_limit(self) -> None:
-        scraper = MagicMock()
-        scraper.fetch_tracklist_details.side_effect = [RateLimitError("stop"), _sample_details("t2")]
         with patch.object(
             gha_enrich,
             "api_request",
-            side_effect=[
-                {"releases": [{"tracklistId": "t1", "url": "https://u1"}, {"tracklistId": "t2", "url": "https://u2"}]},
-                {"ok": True},
-            ],
-        ), patch("time.sleep") as mock_sleep:
-            gha_enrich._refresh_tracked_releases(scraper, "https://vps.example", "tok", 2, 300, delay_first=False)
+            side_effect=[{"ok": True}, RuntimeError("post fail")],
+        ):
+            self.assertTrue(
+                gha_enrich._refresh_single_tracked(
+                    scraper, "https://vps.example", "tok", "t1", "https://u1", 300
+                )
+            )
+            self.assertFalse(
+                gha_enrich._refresh_single_tracked(
+                    scraper, "https://vps.example", "tok", "t2", "https://u2", 300
+                )
+            )
+
+        with patch.object(gha_enrich, "api_request", side_effect=RuntimeError("boom")):
+            self.assertEqual(
+                gha_enrich._release_remaining_jobs(
+                    "https://vps.example", "tok", [{"id": "x"}]
+                ),
+                0,
+            )
+            gha_enrich._report_job_error(
+                "https://vps.example", "tok", "x", RuntimeError("err")
+            )
+
+    def test_refresh_tracked_multiple_stops_on_rate_limit(self) -> None:
+        scraper = MagicMock()
+        scraper.fetch_tracklist_details.side_effect = [
+            RateLimitError("stop"),
+            _sample_details("t2"),
+        ]
+        with (
+            patch.object(
+                gha_enrich,
+                "api_request",
+                side_effect=[
+                    {
+                        "releases": [
+                            {"tracklistId": "t1", "url": "https://u1"},
+                            {"tracklistId": "t2", "url": "https://u2"},
+                        ]
+                    },
+                    {"ok": True},
+                ],
+            ),
+            patch("time.sleep") as mock_sleep,
+        ):
+            gha_enrich._refresh_tracked_releases(
+                scraper, "https://vps.example", "tok", 2, 300, delay_first=False
+            )
             mock_sleep.assert_not_called()
             self.assertEqual(scraper.fetch_tracklist_details.call_count, 1)
 
@@ -210,22 +342,50 @@ class GhaEnrichTests(unittest.TestCase):
 class GhaMainTests(unittest.TestCase):
     def test_resolve_int_setting_precedence_and_clamping(self) -> None:
         with patch.dict(os.environ, {"TEST_K": "999"}, clear=False):
-            self.assertEqual(gha_main._resolve_int_setting({"cfg": 10}, "TEST_K", "cfg", 5, 1, 50), 50)
+            self.assertEqual(
+                gha_main._resolve_int_setting({"cfg": 10}, "TEST_K", "cfg", 5, 1, 50),
+                50,
+            )
         with patch.dict(os.environ, {"TEST_K": "bad"}, clear=False):
-            self.assertEqual(gha_main._resolve_int_setting({"cfg": 0}, "TEST_K", "cfg", 5, 1, 50), 1)
+            self.assertEqual(
+                gha_main._resolve_int_setting({"cfg": 0}, "TEST_K", "cfg", 5, 1, 50), 1
+            )
         with patch.dict(os.environ, {}, clear=True):
-            self.assertEqual(gha_main._resolve_int_setting({"cfg": "oops"}, "", "cfg", 7, 1, 50), 7)
+            self.assertEqual(
+                gha_main._resolve_int_setting({"cfg": "oops"}, "", "cfg", 7, 1, 50), 7
+            )
 
     def test_main_validates_env_and_dispatches_modes(self) -> None:
         with patch.object(gha_main, "configure_logging"):
-            with patch.dict(os.environ, {"VPS_BASE_URL": "http://insecure.example.com", "INGEST_SECRET": "s"}, clear=True):
+            with patch.dict(
+                os.environ,
+                {"VPS_BASE_URL": "http://insecure.example.com", "INGEST_SECRET": "s"},
+                clear=True,
+            ):
                 self.assertEqual(gha_main.main(["--mode", "collect"]), 1)
-            with patch.dict(os.environ, {"VPS_BASE_URL": "https://vps.example.com", "INGEST_SECRET": ""}, clear=True):
+            with patch.dict(
+                os.environ,
+                {"VPS_BASE_URL": "https://vps.example.com", "INGEST_SECRET": ""},
+                clear=True,
+            ):
                 self.assertEqual(gha_main.main(["--mode", "collect"]), 1)
 
             with (
-                patch.dict(os.environ, {"VPS_BASE_URL": "https://vps.example.com", "INGEST_SECRET": "sec"}, clear=True),
-                patch.object(gha_main, "api_request", return_value={"collectorMaxEnqueue": 30, "enrichMaxPerRun": 4, "trackedEnabled": False, "enrichRateLimitCooldownMinutes": 20}),
+                patch.dict(
+                    os.environ,
+                    {"VPS_BASE_URL": "https://vps.example.com", "INGEST_SECRET": "sec"},
+                    clear=True,
+                ),
+                patch.object(
+                    gha_main,
+                    "api_request",
+                    return_value={
+                        "collectorMaxEnqueue": 30,
+                        "enrichMaxPerRun": 4,
+                        "trackedEnabled": False,
+                        "enrichRateLimitCooldownMinutes": 20,
+                    },
+                ),
                 patch.object(gha_main, "run_collector") as mock_collect,
                 patch.object(gha_main, "run_enricher") as mock_enrich,
                 patch.object(gha_main, "ScraperClient"),
@@ -237,8 +397,14 @@ class GhaMainTests(unittest.TestCase):
                 self.assertEqual(mock_enrich.call_args.kwargs["cooldown_seconds"], 1200)
 
             with (
-                patch.dict(os.environ, {"VPS_BASE_URL": "http://127.0.0.1:8000", "INGEST_SECRET": "sec"}, clear=True),
-                patch.object(gha_main, "api_request", side_effect=RuntimeError("offline")),
+                patch.dict(
+                    os.environ,
+                    {"VPS_BASE_URL": "http://127.0.0.1:8000", "INGEST_SECRET": "sec"},
+                    clear=True,
+                ),
+                patch.object(
+                    gha_main, "api_request", side_effect=RuntimeError("offline")
+                ),
                 patch.object(gha_main, "run_collector") as mock_collect,
                 patch.object(gha_main, "run_enricher") as mock_enrich,
                 patch.object(gha_main, "ScraperClient"),
@@ -255,21 +421,41 @@ class GhaTriggerTests(unittest.TestCase):
             self.assertFalse(gha_trigger.trigger_gha_collector())
             self.assertFalse(gha_trigger.trigger_gha_enricher())
 
-        env = {"GITHUB_TOKEN": "ghp_test", "GITHUB_REPO": "owner/repo", "GITHUB_BRANCH": "main"}
-        with patch.dict(os.environ, env, clear=True), patch("urllib.request.urlopen", return_value=_fake_http_response({}, status=204)) as mock_open:
+        env = {
+            "GITHUB_TOKEN": "ghp_test",
+            "GITHUB_REPO": "owner/repo",
+            "GITHUB_BRANCH": "main",
+        }
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch(
+                "urllib.request.urlopen",
+                return_value=_fake_http_response({}, status=204),
+            ) as mock_open,
+        ):
             self.assertTrue(gha_trigger.trigger_gha_collector(max_enqueue=500))
             body = json.loads(mock_open.call_args.args[0].data.decode("utf-8"))
             self.assertEqual(body["inputs"]["max_enqueue"], "100")
 
-            self.assertTrue(gha_trigger.trigger_gha_enricher(max_enrich=0, max_tracked=99))
+            self.assertTrue(
+                gha_trigger.trigger_gha_enricher(max_enrich=0, max_tracked=99)
+            )
             body2 = json.loads(mock_open.call_args.args[0].data.decode("utf-8"))
             self.assertEqual(body2["inputs"], {"max_enrich": "1", "max_tracked": "10"})
 
-        err = urllib.error.HTTPError("https://api.github.com", 422, "Unprocessable", {}, io.BytesIO(b""))
-        with patch.dict(os.environ, env, clear=True), patch("urllib.request.urlopen", side_effect=err):
+        err = urllib.error.HTTPError(
+            "https://api.github.com", 422, "Unprocessable", {}, io.BytesIO(b"")
+        )
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch("urllib.request.urlopen", side_effect=err),
+        ):
             self.assertFalse(gha_trigger.trigger_gha_collector())
 
-        with patch.dict(os.environ, env, clear=True), patch("urllib.request.urlopen", side_effect=OSError("timeout")):
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch("urllib.request.urlopen", side_effect=OSError("timeout")),
+        ):
             self.assertFalse(gha_trigger.trigger_gha_enricher())
 
 

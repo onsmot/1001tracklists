@@ -41,8 +41,7 @@ _LAST_SESSION: dict[str, Any] = {
 
 _TURNSTILE_IFRAME_SELECTOR = 'iframe[src*="challenges.cloudflare.com"]'
 _TURNSTILE_SELECTOR = (
-    '.turnstile-container, .cf-turnstile, '
-    'iframe[src*="challenges.cloudflare.com"]'
+    '.turnstile-container, .cf-turnstile, iframe[src*="challenges.cloudflare.com"]'
 )
 
 _MAX_TURNSTILE_CLICKS = 3
@@ -72,7 +71,10 @@ def is_browser_fallback_available() -> bool:
 def get_last_browser_session_cookies(proxy_url: str = "") -> dict[str, Any]:
     """Return a copy of the latest captured Camoufox cookies/UA for *proxy_url*."""
     with _SESSION_LOCK:
-        if not _LAST_SESSION["cookies"] or _LAST_SESSION["proxy_url"] != (proxy_url or "").strip():
+        if (
+            not _LAST_SESSION["cookies"]
+            or _LAST_SESSION["proxy_url"] != (proxy_url or "").strip()
+        ):
             return {"cookies": {}, "user_agent": "", "proxy_url": "", "updated_at": 0.0}
         return {
             "cookies": dict(_LAST_SESSION["cookies"]),
@@ -103,7 +105,9 @@ def _extract_cookies_dict(page) -> tuple[dict[str, str], list[dict[str, Any]]]:
         ctx = getattr(page, "context", None)
         if ctx is None or not callable(getattr(ctx, "cookies", None)):
             return {}, []
-        raw_cookies = ctx.cookies(["https://www.1001tracklists.com", "https://1001tracklists.com"])
+        raw_cookies = ctx.cookies(
+            ["https://www.1001tracklists.com", "https://1001tracklists.com"]
+        )
         if not isinstance(raw_cookies, list):
             return {}, []
         parsed: dict[str, str] = {}
@@ -141,9 +145,13 @@ def diagnose_challenge_html(
     body = html or ""
     body_low = body.lower()
     title_match = _TITLE_RE.search(body)
-    title = re.sub(r"\s+", " ", title_match.group(1)).strip()[:80] if title_match else ""
+    title = (
+        re.sub(r"\s+", " ", title_match.group(1)).strip()[:80] if title_match else ""
+    )
     has_cf_clearance = any(
-        isinstance(c, dict) and str(c.get("name") or "") == "cf_clearance" and bool(c.get("value"))
+        isinstance(c, dict)
+        and str(c.get("name") or "") == "cf_clearance"
+        and bool(c.get("value"))
         for c in (cookies or [])
     )
     challenge_type = classify_challenge_type(status, body) or "none"
@@ -197,9 +205,11 @@ def _import_camoufox():
     """Import Camoufox, falling back to the renamed ``camoucat`` package."""
     try:
         from camoufox.sync_api import Camoufox  # type: ignore
+
         return Camoufox
     except ImportError:
         from camoucat.sync_api import Camoucat as Camoufox  # type: ignore
+
         return Camoufox
 
 
@@ -253,7 +263,9 @@ def _try_click_turnstile(page, wait_ms: int = 3000) -> bool:
             if not box or box.get("width", 0) <= 0 or box.get("height", 0) <= 0:
                 continue
             # Checkbox sits ~28-36px from the left edge on wide widgets.
-            offset_x = min(box["width"] / 2, 32.0) if box["width"] > 90 else box["width"] / 2
+            offset_x = (
+                min(box["width"] / 2, 32.0) if box["width"] > 90 else box["width"] / 2
+            )
             click_x = box["x"] + offset_x
             click_y = box["y"] + box["height"] / 2
             page.mouse.click(click_x, click_y)
@@ -320,7 +332,10 @@ def fetch_html_with_browser(
                     if req is None or not req.is_navigation_request():
                         return
                     main_frame = getattr(page, "main_frame", None)
-                    if main_frame is not None and getattr(req, "frame", None) is not main_frame:
+                    if (
+                        main_frame is not None
+                        and getattr(req, "frame", None) is not main_frame
+                    ):
                         return
                     latest_status[0] = int(resp.status)
                 except Exception as exc:
@@ -377,7 +392,9 @@ def fetch_html_with_browser(
 
                     if "limited due to overuse" in html.lower():
                         _, raw_cookies = _extract_cookies_dict(page)
-                        diag = diagnose_challenge_html(status, html, cookies=raw_cookies)
+                        diag = diagnose_challenge_html(
+                            status, html, cookies=raw_cookies
+                        )
                         logger.warning(
                             "Blocked on %s: type=%s status=%s title=%r len=%s cf_clearance=%s iframe=%s clicks=%s",
                             final_url,
@@ -394,7 +411,9 @@ def fetch_html_with_browser(
                     now = time.monotonic()
                     if now >= hard_deadline:
                         _, raw_cookies = _extract_cookies_dict(page)
-                        diag = diagnose_challenge_html(status, html, cookies=raw_cookies)
+                        diag = diagnose_challenge_html(
+                            status, html, cookies=raw_cookies
+                        )
                         logger.warning(
                             "Timeout on %s: type=%s status=%s title=%r len=%s cf_clearance=%s iframe=%s clicks=%s",
                             final_url,
@@ -411,7 +430,9 @@ def fetch_html_with_browser(
                     # Interactive Turnstile may render late or reset after a PoW pass.
                     if clicks_done < _MAX_TURNSTILE_CLICKS and now >= next_click_at:
                         remaining_ms = int(max(0.0, hard_deadline - now) * 1000)
-                        attempted = _try_click_turnstile(page, wait_ms=min(3000, remaining_ms))
+                        attempted = _try_click_turnstile(
+                            page, wait_ms=min(3000, remaining_ms)
+                        )
                         if attempted:
                             clicks_done += 1
                             next_click_at = time.monotonic() + _CLICK_RETRY_INTERVAL_S

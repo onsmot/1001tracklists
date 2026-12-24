@@ -86,7 +86,9 @@ class JobRunner(JobIntakeMixin, TrackedReleasesMixin):
             mixcloud_cookies_path=self.store.get_mixcloud_cookies_path(),
             proxy_url=self.scraper.proxy_url,
             data_dir=self.store.data_dir,
-            on_stage=lambda st, txt: self._update_job(job_id, status=st, progress_text=txt),
+            on_stage=lambda st, txt: self._update_job(
+                job_id, status=st, progress_text=txt
+            ),
         )
 
         downloadable = [s for s in media_sources if s.downloadable]
@@ -132,7 +134,9 @@ class JobRunner(JobIntakeMixin, TrackedReleasesMixin):
             "Аудиопоток не найден ни на странице 1001Tracklists, ни на внешних площадках."
         )
 
-    def _resolve_job_details(self, job: PublishJob, cached_details: TracklistDetails | None) -> TracklistDetails:
+    def _resolve_job_details(
+        self, job: PublishJob, cached_details: TracklistDetails | None
+    ) -> TracklistDetails:
         if cached_details is not None:
             self._update_job(
                 job.id,
@@ -170,9 +174,15 @@ class JobRunner(JobIntakeMixin, TrackedReleasesMixin):
 
     def _apply_manual_cues(self, details: TracklistDetails, fallback_id: str) -> str:
         manual_cues = self.store.get_cue_points(details.id or fallback_id)
-        if manual_cues and isinstance(manual_cues.get("tracks"), list) and manual_cues["tracks"]:
+        if (
+            manual_cues
+            and isinstance(manual_cues.get("tracks"), list)
+            and manual_cues["tracks"]
+        ):
             details.tracks = [
-                TrackItem.from_dict(t) for t in manual_cues["tracks"] if isinstance(t, dict)
+                TrackItem.from_dict(t)
+                for t in manual_cues["tracks"]
+                if isinstance(t, dict)
             ]
             return str(manual_cues.get("cueStatus") or "manual")
         return compute_cue_status(details.tracks)
@@ -284,7 +294,9 @@ class JobRunner(JobIntakeMixin, TrackedReleasesMixin):
             forward_resolver=lambda ch_id, msg_id: self.store.resolve_telegram_forward(
                 ch_id, msg_id, timeout_s=45.0
             ),
-            on_progress=lambda txt: self._update_job(job.id, status="uploading", progress_text=txt),
+            on_progress=lambda txt: self._update_job(
+                job.id, status="uploading", progress_text=txt
+            ),
         )
         tg_msg_id = tg_res["messageId"]
         tg_msg_url = tg_res.get("messageUrl")
@@ -350,7 +362,9 @@ class JobRunner(JobIntakeMixin, TrackedReleasesMixin):
                 Path(temp_f).unlink(missing_ok=True)
         return tg_msg_id, tg_msg_url
 
-    def _handle_job_rate_limit(self, job: PublishJob, origin_status: str, exc: RateLimitError) -> bool:
+    def _handle_job_rate_limit(
+        self, job: PublishJob, origin_status: str, exc: RateLimitError
+    ) -> bool:
         cooldown_s = max(int(self.scraper.rate_limit_remaining_seconds()), 300)
         cooldown_min = max(1, (cooldown_s + 59) // 60)
         logger.warning(
@@ -373,7 +387,9 @@ class JobRunner(JobIntakeMixin, TrackedReleasesMixin):
         )
         return False
 
-    def _handle_job_error(self, job: PublishJob, origin_status: str, exc: Exception) -> bool:
+    def _handle_job_error(
+        self, job: PublishJob, origin_status: str, exc: Exception
+    ) -> bool:
         msg = format_network_error(exc) if "fetch" in str(exc).lower() else str(exc)
         next_attempt = int(job.retry_count or 0) + 1
         if next_attempt <= int(job.max_retries or 0):
@@ -437,7 +453,11 @@ class JobRunner(JobIntakeMixin, TrackedReleasesMixin):
         ):
             return False
 
-        origin_status = "ready" if (cached_details is not None or job.status == "ready") else "queued"
+        origin_status = (
+            "ready"
+            if (cached_details is not None or job.status == "ready")
+            else "queued"
+        )
         dl_dir = self.store.data_dir / "downloads"
         logger.info(
             "Processing job %s (order=%s, status=%s, tl=%s): %s",
@@ -451,7 +471,10 @@ class JobRunner(JobIntakeMixin, TrackedReleasesMixin):
             details = self._resolve_job_details(job, cached_details)
             cue_status = self._apply_manual_cues(details, job.tracklist_id)
             media_sources = (
-                [_build_custom_media_source(job.custom_audio_url), *details.media_sources]
+                [
+                    _build_custom_media_source(job.custom_audio_url),
+                    *details.media_sources,
+                ]
                 if job.custom_audio_url
                 else details.media_sources
             )
@@ -494,7 +517,11 @@ class JobRunner(JobIntakeMixin, TrackedReleasesMixin):
             done_text = (
                 "Опубликовано без аудио (поставлено в доотслеживание)"
                 if (job.send_to_telegram and media["audio_warning"])
-                else ("Опубликовано в Telegram-канал" if job.send_to_telegram else "Аудиофайл готов к скачиванию")
+                else (
+                    "Опубликовано в Telegram-канал"
+                    if job.send_to_telegram
+                    else "Аудиофайл готов к скачиванию"
+                )
             )
             self._update_job(
                 job.id,

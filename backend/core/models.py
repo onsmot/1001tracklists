@@ -54,7 +54,9 @@ def _opt_bool(raw: dict[str, Any], key: str) -> bool | None:
     return bool(val) if val is not None else None
 
 
-def _put_optional(d: dict[str, Any], pairs: tuple[tuple[str, Any], ...]) -> dict[str, Any]:
+def _put_optional(
+    d: dict[str, Any], pairs: tuple[tuple[str, Any], ...]
+) -> dict[str, Any]:
     for key, val in pairs:
         if val is not None:
             d[key] = val
@@ -222,9 +224,15 @@ class TracklistDetails:
             duration=str(raw.get("duration") or ""),
             genres=str(raw.get("genres") or ""),
             artwork_url=str(raw.get("artworkUrl") or ""),
-            tracks=[TrackItem.from_dict(t) for t in (raw.get("tracks") or []) if isinstance(t, dict)],
+            tracks=[
+                TrackItem.from_dict(t)
+                for t in (raw.get("tracks") or [])
+                if isinstance(t, dict)
+            ],
             media_sources=[
-                MediaSource.from_dict(s) for s in (raw.get("mediaSources") or []) if isinstance(s, dict)
+                MediaSource.from_dict(s)
+                for s in (raw.get("mediaSources") or [])
+                if isinstance(s, dict)
             ],
             partial_reason=_opt_nonempty_str(raw, "partialReason"),
         )
@@ -318,14 +326,42 @@ class PublishJob:
                 ("batchId", self.batch_id),
                 ("nextRetryAt", self.next_retry_at),
                 ("leaseUntil", self.lease_until),
-                ("enrichRateLimitHits", int(self.enrich_rate_limit_hits) if self.enrich_rate_limit_hits > 0 else None),
+                (
+                    "enrichRateLimitHits",
+                    int(self.enrich_rate_limit_hits)
+                    if self.enrich_rate_limit_hits > 0
+                    else None,
+                ),
                 ("enrichPreferLocal", True if self.enrich_prefer_local else None),
                 ("error", self.error),
-                ("fileSizeBytes", int(self.file_size_bytes) if self.file_size_bytes is not None else None),
-                ("bitrateKbps", int(self.bitrate_kbps) if self.bitrate_kbps is not None else None),
-                ("durationSeconds", int(self.duration_seconds) if self.duration_seconds is not None else None),
-                ("downloadReady", bool(self.download_ready) if self.download_ready is not None else None),
-                ("telegramMessageId", int(self.telegram_message_id) if self.telegram_message_id is not None else None),
+                (
+                    "fileSizeBytes",
+                    int(self.file_size_bytes)
+                    if self.file_size_bytes is not None
+                    else None,
+                ),
+                (
+                    "bitrateKbps",
+                    int(self.bitrate_kbps) if self.bitrate_kbps is not None else None,
+                ),
+                (
+                    "durationSeconds",
+                    int(self.duration_seconds)
+                    if self.duration_seconds is not None
+                    else None,
+                ),
+                (
+                    "downloadReady",
+                    bool(self.download_ready)
+                    if self.download_ready is not None
+                    else None,
+                ),
+                (
+                    "telegramMessageId",
+                    int(self.telegram_message_id)
+                    if self.telegram_message_id is not None
+                    else None,
+                ),
                 ("telegramMessageUrl", self.telegram_message_url),
                 ("sourcePlatform", self.source_platform),
                 ("customAudioUrl", self.custom_audio_url),
@@ -362,7 +398,9 @@ class PublishJob:
             queue_order=int(raw.get("queueOrder") or 0),
             batch_id=_opt_str(raw, "batchId"),
             retry_count=int(raw.get("retryCount") or 0),
-            max_retries=int(raw.get("maxRetries") if raw.get("maxRetries") is not None else 2),
+            max_retries=int(
+                raw.get("maxRetries") if raw.get("maxRetries") is not None else 2
+            ),
             next_retry_at=_opt_str(raw, "nextRetryAt"),
             lease_until=_opt_str(raw, "leaseUntil"),
             enrich_rate_limit_hits=int(raw.get("enrichRateLimitHits") or 0),
@@ -423,21 +461,37 @@ class PublishedRecord:
                 ("date", self.date),
                 ("publishMode", self.publish_mode),
                 ("telegramChannelId", self.telegram_channel_id),
-                ("telegramMessageId", int(self.telegram_message_id) if self.telegram_message_id is not None else None),
+                (
+                    "telegramMessageId",
+                    int(self.telegram_message_id)
+                    if self.telegram_message_id is not None
+                    else None,
+                ),
                 (
                     "telegramPhotoMessageId",
-                    int(self.telegram_photo_message_id) if self.telegram_photo_message_id is not None else None,
+                    int(self.telegram_photo_message_id)
+                    if self.telegram_photo_message_id is not None
+                    else None,
                 ),
                 (
                     "telegramAudioMessageId",
-                    int(self.telegram_audio_message_id) if self.telegram_audio_message_id is not None else None,
+                    int(self.telegram_audio_message_id)
+                    if self.telegram_audio_message_id is not None
+                    else None,
                 ),
                 (
                     "telegramTracklistTarget",
-                    self.telegram_tracklist_target.to_dict() if self.telegram_tracklist_target is not None else None,
+                    self.telegram_tracklist_target.to_dict()
+                    if self.telegram_tracklist_target is not None
+                    else None,
                 ),
                 ("telegramMessageUrl", self.telegram_message_url),
-                ("tracks", [t.to_dict() for t in self.tracks] if self.tracks is not None else None),
+                (
+                    "tracks",
+                    [t.to_dict() for t in self.tracks]
+                    if self.tracks is not None
+                    else None,
+                ),
                 ("cueStatus", self.cue_status),
                 ("updatedAt", self.updated_at),
             ),
@@ -469,7 +523,9 @@ class PublishedRecord:
             telegram_photo_message_id=_opt_int(raw, "telegramPhotoMessageId"),
             telegram_audio_message_id=_opt_int(raw, "telegramAudioMessageId"),
             telegram_tracklist_target=(
-                TelegramTracklistTarget.from_dict(target_raw) if isinstance(target_raw, dict) else None
+                TelegramTracklistTarget.from_dict(target_raw)
+                if isinstance(target_raw, dict)
+                else None
             ),
             telegram_message_url=_opt_str(raw, "telegramMessageUrl"),
             tracks=(
@@ -512,14 +568,23 @@ class TrackedRelease:
         _put_optional(
             d,
             (
-                ("telegramMessageId", int(self.telegram_message_id) if self.telegram_message_id is not None else None),
+                (
+                    "telegramMessageId",
+                    int(self.telegram_message_id)
+                    if self.telegram_message_id is not None
+                    else None,
+                ),
                 (
                     "telegramAudioMessageId",
-                    int(self.telegram_audio_message_id) if self.telegram_audio_message_id is not None else None,
+                    int(self.telegram_audio_message_id)
+                    if self.telegram_audio_message_id is not None
+                    else None,
                 ),
                 (
                     "telegramTracklistTarget",
-                    self.telegram_tracklist_target.to_dict() if self.telegram_tracklist_target is not None else None,
+                    self.telegram_tracklist_target.to_dict()
+                    if self.telegram_tracklist_target is not None
+                    else None,
                 ),
                 ("createdAt", self.created_at),
             ),
@@ -540,7 +605,9 @@ class TrackedRelease:
             telegram_message_id=_opt_int(raw, "telegramMessageId"),
             telegram_audio_message_id=_opt_int(raw, "telegramAudioMessageId"),
             telegram_tracklist_target=(
-                TelegramTracklistTarget.from_dict(target_raw) if isinstance(target_raw, dict) else None
+                TelegramTracklistTarget.from_dict(target_raw)
+                if isinstance(target_raw, dict)
+                else None
             ),
             created_at=_opt_str(raw, "createdAt"),
             updated_at=str(raw.get("updatedAt") or ""),
@@ -583,11 +650,15 @@ class AppSettings:
             "autoPollEnabled": bool(self.auto_poll_enabled),
             "autoPollIntervalMinutes": int(self.auto_poll_interval_minutes),
             "collectorMaxEnqueue": int(self.collector_max_enqueue),
-            "enrichMode": self.enrich_mode if self.enrich_mode in ("hybrid", "external", "local") else "",
+            "enrichMode": self.enrich_mode
+            if self.enrich_mode in ("hybrid", "external", "local")
+            else "",
             "enrichIntervalMinutes": int(self.enrich_interval_minutes),
             "enrichMaxPerRun": int(self.enrich_max_per_run),
             "enrichMaxAhead": int(self.enrich_max_ahead),
-            "enrichRateLimitCooldownMinutes": int(self.enrich_rate_limit_cooldown_minutes),
+            "enrichRateLimitCooldownMinutes": int(
+                self.enrich_rate_limit_cooldown_minutes
+            ),
             "trackedEnabled": bool(self.tracked_enabled),
             "trackedIntervalMinutes": int(self.tracked_interval_minutes),
             "trackedMinAgeHours": int(self.tracked_min_age_hours),
@@ -613,20 +684,32 @@ class AppSettings:
             audio_format="m4a" if raw.get("audioFormat") == "m4a" else "mp3",
             publish_mode=str(raw.get("publishMode") or "photo_then_audio"),
             auto_poll_enabled=True if auto_poll is None else bool(auto_poll),
-            auto_poll_interval_minutes=_clamp_int(raw.get("autoPollIntervalMinutes", 30), 30, 5, 360),
-            collector_max_enqueue=_clamp_int(raw.get("collectorMaxEnqueue", 100), 100, 1, 100),
+            auto_poll_interval_minutes=_clamp_int(
+                raw.get("autoPollIntervalMinutes", 30), 30, 5, 360
+            ),
+            collector_max_enqueue=_clamp_int(
+                raw.get("collectorMaxEnqueue", 100), 100, 1, 100
+            ),
             enrich_mode=enrich_mode,
-            enrich_interval_minutes=_clamp_int(raw.get("enrichIntervalMinutes", 30), 30, 5, 180),
+            enrich_interval_minutes=_clamp_int(
+                raw.get("enrichIntervalMinutes", 30), 30, 5, 180
+            ),
             enrich_max_per_run=_clamp_int(raw.get("enrichMaxPerRun", 10), 10, 1, 20),
             enrich_max_ahead=_clamp_int(raw.get("enrichMaxAhead", 10), 10, 1, 50),
             enrich_rate_limit_cooldown_minutes=_clamp_int(
                 raw.get("enrichRateLimitCooldownMinutes", 15), 15, 5, 120
             ),
             tracked_enabled=True if tracked_en is None else bool(tracked_en),
-            tracked_interval_minutes=_clamp_int(raw.get("trackedIntervalMinutes", 20), 20, 10, 720),
-            tracked_min_age_hours=_clamp_int(raw.get("trackedMinAgeHours", 6), 6, 1, 48),
+            tracked_interval_minutes=_clamp_int(
+                raw.get("trackedIntervalMinutes", 20), 20, 10, 720
+            ),
+            tracked_min_age_hours=_clamp_int(
+                raw.get("trackedMinAgeHours", 6), 6, 1, 48
+            ),
             tracked_max_per_run=_clamp_int(raw.get("trackedMaxPerRun", 3), 3, 0, 10),
-            auto_publish_genres=[str(g) for g in (raw.get("autoPublishGenres") or []) if g],
+            auto_publish_genres=[
+                str(g) for g in (raw.get("autoPublishGenres") or []) if g
+            ],
             include_genres_hashtags=bool(raw.get("includeGenresHashtags", True)),
             include_source_link=bool(raw.get("includeSourceLink", True)),
             custom_footer=str(raw.get("customFooter") or ""),

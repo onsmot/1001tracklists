@@ -51,7 +51,10 @@ def telegram_request(
             else:
                 raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
                 req = urllib.request.Request(
-                    url, data=raw, headers={"Content-Type": "application/json"}, method="POST"
+                    url,
+                    data=raw,
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
                 )
                 try:
                     with urllib.request.urlopen(req, timeout=timeout_s) as resp:
@@ -61,7 +64,9 @@ def telegram_request(
                     try:
                         data = json.loads(err_raw)
                     except Exception as exc:
-                        raise RuntimeError(f"Telegram API ({method}): HTTP {http_err.code}") from exc
+                        raise RuntimeError(
+                            f"Telegram API ({method}): HTTP {http_err.code}"
+                        ) from exc
             break
         except urllib.error.HTTPError:
             raise
@@ -71,7 +76,9 @@ def telegram_request(
             time.sleep(backoffs[attempt])
 
     if not data.get("ok"):
-        raise RuntimeError(f"Telegram API ({method}): {data.get('description') or 'error'}")
+        raise RuntimeError(
+            f"Telegram API ({method}): {data.get('description') or 'error'}"
+        )
     return data.get("result")
 
 
@@ -125,14 +132,20 @@ def telegram_multipart_upload(
                 logger.debug("Failed to close upload file handle: %s", exc)
 
 
-def delete_telegram_messages(token: str, chat_id: str | int, message_ids: list[int]) -> int:
+def delete_telegram_messages(
+    token: str, chat_id: str | int, message_ids: list[int]
+) -> int:
     """Best-effort delete of multiple messages, returning the number deleted."""
     deleted = 0
     for mid in message_ids:
         if not mid or int(mid) <= 0:
             continue
         try:
-            telegram_request(token, "deleteMessage", {"chat_id": str(chat_id), "message_id": int(mid)})
+            telegram_request(
+                token,
+                "deleteMessage",
+                {"chat_id": str(chat_id), "message_id": int(mid)},
+            )
             deleted += 1
         except Exception as exc:
             logger.debug("deleteMessage(%s, %s) failed: %s", chat_id, mid, exc)
@@ -157,7 +170,9 @@ def notify_telegram_chat(token: str, chat_id: str, html_text: str) -> None:
     except Exception as exc:
         logger.warning(
             "notify_telegram_chat failed: %s",
-            format_network_error(exc, "https://api.telegram.org/bot<token>/sendMessage"),
+            format_network_error(
+                exc, "https://api.telegram.org/bot<token>/sendMessage"
+            ),
         )
 
 

@@ -35,7 +35,9 @@ class MainModuleTests(unittest.TestCase):
             mock_tg.assert_called_once()
             self.assertEqual(mock_tg.call_args.args[2]["secret_token"], "sec1")
 
-        with patch.object(backend_main, "telegram_request", side_effect=RuntimeError("tg down")):
+        with patch.object(
+            backend_main, "telegram_request", side_effect=RuntimeError("tg down")
+        ):
             backend_main._auto_register_webhook(state)  # swallowed gracefully
 
     def test_publisher_loop_runs_job_and_tracked_check(self) -> None:
@@ -63,7 +65,9 @@ class MainModuleTests(unittest.TestCase):
                     stop.set()
 
                 state.runner.run_next_job.side_effect = _side_effect_run
-                state.runner.run_tracked_releases_check_once.side_effect = _side_effect_tracked
+                state.runner.run_tracked_releases_check_once.side_effect = (
+                    _side_effect_tracked
+                )
 
                 with patch.object(stop, "wait"):
                     backend_main._publisher_loop(state, stop)
@@ -77,7 +81,9 @@ class MainModuleTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             store = LocalStore(data_dir=tmp)
             try:
-                settings = AppSettings(auto_poll_enabled=True, tracked_enabled=True, tracked_max_per_run=2)
+                settings = AppSettings(
+                    auto_poll_enabled=True, tracked_enabled=True, tracked_max_per_run=2
+                )
                 store.save_settings(settings)
 
                 state = MagicMock()
@@ -90,9 +96,17 @@ class MainModuleTests(unittest.TestCase):
                 state.effective_enrich_mode.return_value = "hybrid"
                 stop = threading.Event()
                 with (
-                    patch.object(backend_main, "get_gha_dispatch_config", return_value={"token": "t", "repo": "o/r"}),
-                    patch.object(backend_main, "trigger_gha_collector", return_value=True) as mock_c,
-                    patch.object(backend_main, "trigger_gha_enricher", return_value=True) as mock_e,
+                    patch.object(
+                        backend_main,
+                        "get_gha_dispatch_config",
+                        return_value={"token": "t", "repo": "o/r"},
+                    ),
+                    patch.object(
+                        backend_main, "trigger_gha_collector", return_value=True
+                    ) as mock_c,
+                    patch.object(
+                        backend_main, "trigger_gha_enricher", return_value=True
+                    ) as mock_e,
                     patch.object(stop, "wait", side_effect=lambda *_: stop.set()),
                 ):
                     backend_main._collector_enricher_loop(state, stop)
@@ -104,11 +118,16 @@ class MainModuleTests(unittest.TestCase):
                 auto_state.last_poll_at = ""
                 store.save_auto_poll_state(auto_state)
                 state.effective_enrich_mode.return_value = "local"
-                state.runner.run_auto_poll_once.return_value = {"scanned": 4, "enqueued": 2}
+                state.runner.run_auto_poll_once.return_value = {
+                    "scanned": 4,
+                    "enqueued": 2,
+                }
                 state.runner.enrich_next_discovered_job.return_value = True
                 stop2 = threading.Event()
                 with (
-                    patch.object(backend_main, "get_gha_dispatch_config", return_value=None),
+                    patch.object(
+                        backend_main, "get_gha_dispatch_config", return_value=None
+                    ),
                     patch.object(stop2, "wait", side_effect=lambda *_: stop2.set()),
                 ):
                     backend_main._collector_enricher_loop(state, stop2)
@@ -121,7 +140,9 @@ class MainModuleTests(unittest.TestCase):
                 state.runner.reset_mock()
                 stop3 = threading.Event()
                 with (
-                    patch.object(backend_main, "get_gha_dispatch_config", return_value=None),
+                    patch.object(
+                        backend_main, "get_gha_dispatch_config", return_value=None
+                    ),
                     patch.object(stop3, "wait", side_effect=lambda *_: stop3.set()),
                 ):
                     backend_main._collector_enricher_loop(state, stop3)
@@ -143,7 +164,9 @@ class MainModuleTests(unittest.TestCase):
                 patch.dict(os.environ, env, clear=True),
                 patch.object(backend_main, "configure_logging"),
                 patch.object(backend_main, "_auto_register_webhook") as mock_wh,
-                patch.object(backend_main, "create_http_server", return_value=fake_server) as mock_srv,
+                patch.object(
+                    backend_main, "create_http_server", return_value=fake_server
+                ) as mock_srv,
                 patch.object(backend_main, "_publisher_loop"),
                 patch.object(backend_main, "_collector_enricher_loop"),
                 patch("signal.signal"),

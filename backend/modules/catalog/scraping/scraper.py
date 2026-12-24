@@ -105,7 +105,9 @@ class ScraperClient:
         finally:
             self._role_local.role = prev
 
-    def _record_http_outcome(self, role: str, route: str, status_code: int, body: str) -> None:
+    def _record_http_outcome(
+        self, role: str, route: str, status_code: int, body: str
+    ) -> None:
         challenge = classify_challenge_type(status_code, body)
         lowered = (body or "").lower()
         if "limited due to overuse" in lowered or challenge == "overuse":
@@ -147,15 +149,15 @@ class ScraperClient:
     def _format_cooldown_message(self, scope: str) -> str:
         rem_min = max(1, (int(self.rate_limit_remaining_seconds()) + 59) // 60)
         if self._last_anti_bot_reason:
-            return (
-                f"1001Tracklists на паузе (~{rem_min} мин) после: {self._last_anti_bot_reason}."
-            )
+            return f"1001Tracklists на паузе (~{rem_min} мин) после: {self._last_anti_bot_reason}."
         return (
             f"1001Tracklists временно ограничил {scope} "
             f"(пауза ~{rem_min} мин, антибот-проверка)."
         )
 
-    def _capture_cookies(self, resp_cookies: Any = None, set_cookie_headers: list[str] | None = None) -> None:
+    def _capture_cookies(
+        self, resp_cookies: Any = None, set_cookie_headers: list[str] | None = None
+    ) -> None:
         if resp_cookies is not None:
             try:
                 items = resp_cookies.items() if hasattr(resp_cookies, "items") else []
@@ -182,7 +184,9 @@ class ScraperClient:
     def _effective_request_profile(self) -> tuple[str, str]:
         """Return ``(impersonate, user_agent)`` keeping UA aligned with ``cf_clearance``."""
         if self._cookies.get("cf_clearance") and self._browser_user_agent:
-            impersonate = "firefox" if "firefox" in self._browser_user_agent.lower() else "chrome"
+            impersonate = (
+                "firefox" if "firefox" in self._browser_user_agent.lower() else "chrome"
+            )
             return impersonate, self._browser_user_agent
         return "chrome", USER_AGENT
 
@@ -231,7 +235,11 @@ class ScraperClient:
         headers: dict[str, str],
         data: dict[str, str] | None = None,
     ) -> tuple[int, str, str]:
-        proxies = {"http": self._proxy_url, "https": self._proxy_url} if self._proxy_url else None
+        proxies = (
+            {"http": self._proxy_url, "https": self._proxy_url}
+            if self._proxy_url
+            else None
+        )
         impersonate_target, _ = self._effective_request_profile()
 
         def _do_cffi(use_proxy: bool) -> tuple[int, str, str]:
@@ -250,7 +258,9 @@ class ScraperClient:
                 resp = cffi_requests.request(method, target_url, **kwargs)
             except Exception as imp_exc:
                 msg = str(imp_exc).lower()
-                if impersonate_target == "firefox" and ("impersonat" in msg or "browser" in msg or "not supported" in msg):
+                if impersonate_target == "firefox" and (
+                    "impersonat" in msg or "browser" in msg or "not supported" in msg
+                ):
                     self._clear_cf_clearance()
                     kwargs["impersonate"] = "chrome"
                     kwargs["headers"] = {**headers, "User-Agent": USER_AGENT}
@@ -264,34 +274,67 @@ class ScraperClient:
         def _do_httpx(use_proxy: bool) -> tuple[int, str, str]:
             assert httpx is not None
             proxy_arg = self._proxy_url if (use_proxy and self._proxy_url) else None
-            with httpx.Client(proxy=proxy_arg, timeout=25.0, follow_redirects=True) as client:
+            with httpx.Client(
+                proxy=proxy_arg, timeout=25.0, follow_redirects=True
+            ) as client:
                 resp = client.request(method, target_url, headers=headers, data=data)
                 sc_list = (
                     resp.headers.get_list("set-cookie")
                     if hasattr(resp.headers, "get_list")
-                    else ([resp.headers.get("set-cookie")] if resp.headers.get("set-cookie") else [])
+                    else (
+                        [resp.headers.get("set-cookie")]
+                        if resp.headers.get("set-cookie")
+                        else []
+                    )
                 )
-                self._capture_cookies(getattr(resp, "cookies", None), [x for x in sc_list if x])
+                self._capture_cookies(
+                    getattr(resp, "cookies", None), [x for x in sc_list if x]
+                )
                 return resp.status_code, str(resp.url or target_url), resp.text
 
         def _do_urllib() -> tuple[int, str, str]:
-            encoded = urllib.parse.urlencode(data).encode("utf-8") if data is not None else None
-            req = urllib.request.Request(target_url, data=encoded, headers=headers, method=method)
+            encoded = (
+                urllib.parse.urlencode(data).encode("utf-8")
+                if data is not None
+                else None
+            )
+            req = urllib.request.Request(
+                target_url, data=encoded, headers=headers, method=method
+            )
             try:
                 with urllib.request.urlopen(req, timeout=25.0) as resp:
                     sc_list = resp.headers.get_all("Set-Cookie") or []
                     self._capture_cookies(None, sc_list)
-                    return resp.status, str(resp.geturl() or target_url), resp.read().decode("utf-8", errors="replace")
+                    return (
+                        resp.status,
+                        str(resp.geturl() or target_url),
+                        resp.read().decode("utf-8", errors="replace"),
+                    )
             except urllib.error.HTTPError as http_err:
-                return http_err.code, target_url, http_err.read().decode("utf-8", errors="replace")
+                return (
+                    http_err.code,
+                    target_url,
+                    http_err.read().decode("utf-8", errors="replace"),
+                )
 
         via = self.route_label()
         role = self.current_role()
-        runner = _do_cffi if cffi_requests is not None else (_do_httpx if httpx is not None else None)
+        runner = (
+            _do_cffi
+            if cffi_requests is not None
+            else (_do_httpx if httpx is not None else None)
+        )
         if runner is None:
             code, final_u, body = _do_urllib()
             self._record_http_outcome(role, "direct", code, body)
-            logger.info("%s %s -> HTTP %s (%d bytes, role=%s, via=direct)", method, target_url, code, len(body), role)
+            logger.info(
+                "%s %s -> HTTP %s (%d bytes, role=%s, via=direct)",
+                method,
+                target_url,
+                code,
+                len(body),
+                role,
+            )
             return code, final_u, body
 
         used_proxy = bool(self._proxy_url)
@@ -299,7 +342,15 @@ class ScraperClient:
         try:
             code, final_u, body = runner(used_proxy)
             self._record_http_outcome(role, route, code, body)
-            logger.info("%s %s -> HTTP %s (%d bytes, role=%s, via=%s)", method, target_url, code, len(body), role, via)
+            logger.info(
+                "%s %s -> HTTP %s (%d bytes, role=%s, via=%s)",
+                method,
+                target_url,
+                code,
+                len(body),
+                role,
+                via,
+            )
             return code, final_u, body
         except Exception as exc:
             allow_direct = env_bool("ALLOW_DIRECT_PROXY_FALLBACK", False)
@@ -369,10 +420,14 @@ class ScraperClient:
             cookie_header = self._build_cookie_header()
             if cookie_header:
                 headers["Cookie"] = cookie_header
-            status, _final, text = self._http_request("POST", target_url, headers, data=form_params)
+            status, _final, text = self._http_request(
+                "POST", target_url, headers, data=form_params
+            )
             return status, text
 
-    def fetch_rss_tracklists(self, force_refresh: bool = False) -> list[TracklistSummary]:
+    def fetch_rss_tracklists(
+        self, force_refresh: bool = False
+    ) -> list[TracklistSummary]:
         if (
             not force_refresh
             and self._rss_cache is not None
@@ -381,7 +436,9 @@ class ScraperClient:
             return self._rss_cache[1]
         try:
             with self.role_scope("collector"):
-                status, _u, xml_body = self.throttled_fetch("https://www.1001tracklists.com/rss/tracklists.xml")
+                status, _u, xml_body = self.throttled_fetch(
+                    "https://www.1001tracklists.com/rss/tracklists.xml"
+                )
             if 200 <= status < 300 and "<rss" in xml_body:
                 parsed = parse_rss_tracklists_xml(xml_body)
                 if parsed:
@@ -391,7 +448,9 @@ class ScraperClient:
             logger.debug("RSS feed fetch failed, using cached entries: %s", exc)
         return self._rss_cache[1] if self._rss_cache else []
 
-    def scrape_listing_page(self, target_url: str) -> tuple[list[TracklistSummary], str]:
+    def scrape_listing_page(
+        self, target_url: str
+    ) -> tuple[list[TracklistSummary], str]:
         cached = self._listings_cache.get(target_url)
         if cached and (time.monotonic() - cached[0]) < 15 * 60:
             return cached[1], ""
@@ -488,7 +547,11 @@ class ScraperClient:
                 if status < 200 or status >= 300 or is_anti_bot_response(status, text):
                     break
                 payload = json.loads(text)
-                if not payload.get("success") or not payload.get("data") or payload.get("end"):
+                if (
+                    not payload.get("success")
+                    or not payload.get("data")
+                    or payload.get("end")
+                ):
                     break
                 frag_html = str(payload["data"])
                 more_items = parse_listing_html(frag_html)
@@ -498,7 +561,9 @@ class ScraperClient:
                 frag_items = frag_soup.select(".oItm") or frag_soup.select("div.bItm")
                 if not frag_items:
                     break
-                next_last = str(frag_items[-1].get("data-id") or frag_items[-1].get("id") or "")
+                next_last = str(
+                    frag_items[-1].get("data-id") or frag_items[-1].get("id") or ""
+                )
                 if not next_last or next_last == last_id:
                     break
                 pos += len(frag_items)
@@ -519,11 +584,19 @@ class ScraperClient:
             archive_filtered: list[TracklistSummary] = []
             if include_rss:
                 rss_items = self.fetch_rss_tracklists()
-                archive_filtered = [it for it in rss_items if matches_genre_filter(it, clean_genre)]
+                archive_filtered = [
+                    it for it in rss_items if matches_genre_filter(it, clean_genre)
+                ]
             try:
-                genre_url = f"https://www.1001tracklists.com/genre/{clean_genre}/index.html"
+                genre_url = (
+                    f"https://www.1001tracklists.com/genre/{clean_genre}/index.html"
+                )
                 genre_items, _ = self.scrape_listing_page(genre_url)
-                return merge_summary_lists(genre_items, archive_filtered) if archive_filtered else genre_items
+                return (
+                    merge_summary_lists(genre_items, archive_filtered)
+                    if archive_filtered
+                    else genre_items
+                )
             except Exception:
                 if archive_filtered:
                     return archive_filtered
@@ -533,12 +606,16 @@ class ScraperClient:
         home_html = ""
         home_err: Exception | None = None
         try:
-            home_items, home_html = self.scrape_listing_page("https://www.1001tracklists.com/")
+            home_items, home_html = self.scrape_listing_page(
+                "https://www.1001tracklists.com/"
+            )
         except Exception as exc:
             home_err = exc
 
         if include_ajax_enrichment and home_items and len(home_items) < max_ajax_items:
-            home_items = self._enrich_homepage_ajax(home_html, home_items, max_items=max_ajax_items)
+            home_items = self._enrich_homepage_ajax(
+                home_html, home_items, max_items=max_ajax_items
+            )
 
         if not include_rss:
             if not home_items and home_err is not None:
@@ -555,7 +632,9 @@ class ScraperClient:
         self._subpage_rate_limit_hits = min(self._subpage_rate_limit_hits + 1, 4)
         # Escalating cooldown so repeated hits let 1001Tracklists' IP overuse window expire cleanly:
         # 15m -> 30m -> 60m -> 60m
-        cooldown_s = min(60 * 60, (15 * 60) * (2 ** (self._subpage_rate_limit_hits - 1)))
+        cooldown_s = min(
+            60 * 60, (15 * 60) * (2 ** (self._subpage_rate_limit_hits - 1))
+        )
         self._subpage_rate_limited_until = time.monotonic() + cooldown_s
         if reason:
             self._last_anti_bot_reason = reason
@@ -564,18 +643,29 @@ class ScraperClient:
     def rate_limit_remaining_seconds(self) -> float:
         return max(0.0, self._subpage_rate_limited_until - time.monotonic())
 
-    def fetch_tracklist_details(self, raw_url: str, force_refresh: bool = False) -> TracklistDetails:
+    def fetch_tracklist_details(
+        self, raw_url: str, force_refresh: bool = False
+    ) -> TracklistDetails:
         safe_url = assert_safe_tracklist_url(raw_url)
         cached = self._details_cache.get(safe_url)
-        if not force_refresh and cached and (time.monotonic() - cached[0]) < 2 * 60 * 60:
+        if (
+            not force_refresh
+            and cached
+            and (time.monotonic() - cached[0]) < 2 * 60 * 60
+        ):
             return TracklistDetails(
-                **{**cached[1].__dict__, "tracks": sanitize_tracklist_cues(cached[1].tracks)}
+                **{
+                    **cached[1].__dict__,
+                    "tracks": sanitize_tracklist_cues(cached[1].tracks),
+                }
             )
 
         if time.monotonic() < self._subpage_rate_limited_until:
             if cached:
                 return cached[1]
-            raise RateLimitError(self._format_cooldown_message("загрузку страниц треклистов"))
+            raise RateLimitError(
+                self._format_cooldown_message("загрузку страниц треклистов")
+            )
 
         role = self.current_role()
         if role == "general":
@@ -584,7 +674,12 @@ class ScraperClient:
             status, final_url, html = self.throttled_fetch(safe_url)
             is_overuse = "limited due to overuse" in html.lower()
             if status == 429 and not is_overuse and "turnstile-container" not in html:
-                logger.info("Soft rate limit (HTTP %s) for %s (role=%s); retrying once after 10s...", status, safe_url, role)
+                logger.info(
+                    "Soft rate limit (HTTP %s) for %s (role=%s); retrying once after 10s...",
+                    status,
+                    safe_url,
+                    role,
+                )
                 time.sleep(10.0)
                 status, final_url, html = self.throttled_fetch(safe_url)
 
@@ -633,14 +728,20 @@ class ScraperClient:
                                     via,
                                     len(html),
                                     html.count("tlpItem"),
-                                    "yes" if self._cookies.get("cf_clearance") else "no",
+                                    "yes"
+                                    if self._cookies.get("cf_clearance")
+                                    else "no",
                                 )
                             else:
                                 actual_reason = b_reason or f"HTTP {b_status}"
-                                anti_bot_reason = f"HTTP: {http_reason} → Camoufox: {actual_reason}"
+                                anti_bot_reason = (
+                                    f"HTTP: {http_reason} → Camoufox: {actual_reason}"
+                                )
                                 self._record_camoufox_outcome(
                                     role,
-                                    "overuse" if "overuse" in actual_reason.lower() else "blocked",
+                                    "overuse"
+                                    if "overuse" in actual_reason.lower()
+                                    else "blocked",
                                 )
                                 logger.warning(
                                     "Camoufox still blocked on %s role=%s via=%s: %s",
@@ -651,7 +752,9 @@ class ScraperClient:
                                 )
                         except Exception as b_exc:
                             exc_brief = f"{type(b_exc).__name__}: {str(b_exc)[:120]}"
-                            anti_bot_reason = f"HTTP: {http_reason} → Camoufox error: {exc_brief}"
+                            anti_bot_reason = (
+                                f"HTTP: {http_reason} → Camoufox error: {exc_brief}"
+                            )
                             self._record_camoufox_outcome(role, "error")
                             logger.warning(
                                 "Camoufox fallback error on %s role=%s via=%s: %s",
@@ -680,7 +783,9 @@ class ScraperClient:
         if status < 200 or status >= 300:
             if cached:
                 return cached[1]
-            raise RuntimeError(f"Не удалось загрузить страницу треклиста (HTTP {status})")
+            raise RuntimeError(
+                f"Не удалось загрузить страницу треклиста (HTTP {status})"
+            )
 
         self._subpage_rate_limit_hits = 0
         self._last_anti_bot_reason = ""

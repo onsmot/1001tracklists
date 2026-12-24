@@ -18,7 +18,9 @@ if TYPE_CHECKING:
     from backend.modules.pipeline import JobRunner
     from backend.storage import LocalStore
 
-_URL_IN_TEXT_RE = re.compile(r"https?://(?:www\.)?(?:1001tracklists\.com|1001\.tl)/\S+", re.I)
+_URL_IN_TEXT_RE = re.compile(
+    r"https?://(?:www\.)?(?:1001tracklists\.com|1001\.tl)/\S+", re.I
+)
 
 
 def handle_telegram_update(
@@ -47,7 +49,11 @@ def handle_telegram_update(
     text = str(msg.get("text") or "").strip()
     chat_id = (msg.get("chat") or {}).get("id")
     user_id = (msg.get("from") or {}).get("id")
-    if not text.startswith("/") or chat_id is None or not is_authorized_chat(chat_id, user_id):
+    if (
+        not text.startswith("/")
+        or chat_id is None
+        or not is_authorized_chat(chat_id, user_id)
+    ):
         return
 
     token, _ = store.get_telegram_credentials()
@@ -76,7 +82,9 @@ def handle_telegram_update(
             f"Ошибки: {qs['failed']}",
         )
     elif cmd == "/poll":
-        _dispatch_poll_command(token, chat_id_str, runner, wake_event, max_per_run, effective_enrich_mode)
+        _dispatch_poll_command(
+            token, chat_id_str, runner, wake_event, max_per_run, effective_enrich_mode
+        )
     elif cmd == "/publish":
         _dispatch_publish_command(token, chat_id_str, text, runner, wake_event)
 
@@ -132,7 +140,9 @@ def _dispatch_poll_command(
                 )
             wake_event.set()
         except Exception as exc:
-            notify_telegram_chat(token, chat_id_str, f"Ошибка проверки: {escape_html(str(exc))}")
+            notify_telegram_chat(
+                token, chat_id_str, f"Ошибка проверки: {escape_html(str(exc))}"
+            )
 
     threading.Thread(target=_run, daemon=True).start()
 
@@ -146,12 +156,17 @@ def _dispatch_publish_command(
 ) -> None:
     m_url = _URL_IN_TEXT_RE.search(text)
     if not m_url:
-        notify_telegram_chat(token, chat_id_str, "Укажите ссылку на 1001tracklists.com после /publish")
+        notify_telegram_chat(
+            token, chat_id_str, "Укажите ссылку на 1001tracklists.com после /publish"
+        )
         return
     try:
         raw_url = m_url.group(0)
         m_tid = re.search(r"/tracklist/([a-z0-9]+)/", raw_url, re.I)
-        has_cache = bool(m_tid and runner.store.get_cached_tracklist_details(m_tid.group(1)) is not None)
+        has_cache = bool(
+            m_tid
+            and runner.store.get_cached_tracklist_details(m_tid.group(1)) is not None
+        )
         job = runner.enqueue_publish_job(
             tracklist_url=raw_url,
             send_to_telegram=True,

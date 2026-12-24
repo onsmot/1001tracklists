@@ -31,11 +31,20 @@ class LastAddedPipelineTests(unittest.TestCase):
 
     def test_last_added_reversal_and_cursor_blocks_old_sets(self) -> None:
         initial = [_sum(str(i)) for i in (10, 9, 8, 7, 6, 5, 4)]
-        batch = build_last_added_chronological_batch(initial, lambda _it: False, cursor_ids=[], max_enqueue=8)
+        batch = build_last_added_chronological_batch(
+            initial, lambda _it: False, cursor_ids=[], max_enqueue=8
+        )
         self.assertEqual([it.id for it in batch], ["4", "5", "6", "7", "8", "9", "10"])
 
         # Later feed brings 12, 11 above 10; old unseen -5, -4 sit below cursor 10
-        later = [_sum("12"), _sum("11"), _sum("10"), _sum("9"), _sum("neg5"), _sum("neg4")]
+        later = [
+            _sum("12"),
+            _sum("11"),
+            _sum("10"),
+            _sum("9"),
+            _sum("neg5"),
+            _sum("neg4"),
+        ]
         next_batch = build_last_added_chronological_batch(
             later,
             lambda it: it.id in {"9", "10"},
@@ -56,7 +65,9 @@ class LastAddedPipelineTests(unittest.TestCase):
                 )
                 self.assertEqual(res["enqueued"], 3)
                 jobs = sorted(store.load_jobs(10), key=lambda j: j.queue_order)
-                self.assertEqual([j.tracklist_id for j in jobs], ["tl08", "tl09", "tl10"])
+                self.assertEqual(
+                    [j.tracklist_id for j in jobs], ["tl08", "tl09", "tl10"]
+                )
                 self.assertTrue(all(j.status == "discovered" for j in jobs))
 
                 # Mark #2 (tl09) ready while #1 (tl08) is still discovered -> MUST NOT overtake
@@ -70,7 +81,9 @@ class LastAddedPipelineTests(unittest.TestCase):
                 self.assertEqual([j.tracklist_id for j in leased2], ["tl10"])
 
                 # Rate-limit releases tl08 back to discovered without changing order or burning retries
-                runner.apply_enrich_result(leased1[0].id, rate_limited=True, cooldown_seconds=300)
+                runner.apply_enrich_result(
+                    leased1[0].id, rate_limited=True, cooldown_seconds=300
+                )
                 reloaded = store.get_job(leased1[0].id)
                 self.assertEqual(reloaded.status, "discovered")
                 self.assertEqual(reloaded.queue_order, jobs[0].queue_order)
@@ -83,7 +96,9 @@ class LastAddedPipelineTests(unittest.TestCase):
             data_dir = Path(tmpdir) / "data"
             dist_dir = Path(tmpdir) / "dist"
             dist_dir.mkdir(parents=True)
-            (dist_dir / "index.html").write_text("<html>SetCast</html>", encoding="utf-8")
+            (dist_dir / "index.html").write_text(
+                "<html>SetCast</html>", encoding="utf-8"
+            )
 
             store = LocalStore(data_dir=data_dir)
             scraper = ScraperClient()
@@ -102,12 +117,19 @@ class LastAddedPipelineTests(unittest.TestCase):
             threading.Thread(target=server.serve_forever, daemon=True).start()
             base = f"http://127.0.0.1:{port}"
 
-            def req(method: str, path: str, body: dict | None = None, token: str | None = None) -> tuple[int, dict]:
+            def req(
+                method: str,
+                path: str,
+                body: dict | None = None,
+                token: str | None = None,
+            ) -> tuple[int, dict]:
                 raw = json.dumps(body).encode("utf-8") if body is not None else None
                 hdrs = {"Content-Type": "application/json"} if body is not None else {}
                 if token is not None:
                     hdrs["Authorization"] = f"Bearer {token}"
-                r = urllib.request.Request(f"{base}{path}", data=raw, headers=hdrs, method=method)
+                r = urllib.request.Request(
+                    f"{base}{path}", data=raw, headers=hdrs, method=method
+                )
                 try:
                     with urllib.request.urlopen(r, timeout=5) as resp:
                         return resp.status, json.loads(resp.read().decode("utf-8"))
@@ -117,14 +139,21 @@ class LastAddedPipelineTests(unittest.TestCase):
             try:
                 # Auth enforcement
                 self.assertEqual(req("GET", "/api/internal/status")[0], 401)
-                self.assertEqual(req("GET", "/api/internal/status", token="wrong")[0], 401)
-                code, st = req("GET", "/api/internal/status", token="ing_secret_test_only")
+                self.assertEqual(
+                    req("GET", "/api/internal/status", token="wrong")[0], 401
+                )
+                code, st = req(
+                    "GET", "/api/internal/status", token="ing_secret_test_only"
+                )
                 self.assertEqual(code, 200)
                 self.assertEqual(st["enrichMode"], "external")
 
                 # Unconfigured secret returns 503
                 state.ingest_secret = ""
-                self.assertEqual(req("GET", "/api/internal/status", token="ing_secret_test_only")[0], 503)
+                self.assertEqual(
+                    req("GET", "/api/internal/status", token="ing_secret_test_only")[0],
+                    503,
+                )
                 state.ingest_secret = "ing_secret_test_only"
 
                 # Feed ingest reverses Last Added and ignores unsafe URLs
@@ -134,7 +163,11 @@ class LastAddedPipelineTests(unittest.TestCase):
                     {
                         "source": "gha",
                         "items": [
-                            {"id": "bad1", "url": "http://127.0.0.1/evil", "title": "Bad"},
+                            {
+                                "id": "bad1",
+                                "url": "http://127.0.0.1/evil",
+                                "title": "Bad",
+                            },
                             {
                                 "id": "aa11",
                                 "url": "https://www.1001tracklists.com/tracklist/aa11/newest.html",
@@ -154,9 +187,15 @@ class LastAddedPipelineTests(unittest.TestCase):
                 self.assertEqual(ing["skipped"], 1)
 
                 # Lease returns older (bb22) first!
-                code, leased = req("GET", "/api/internal/enrich/next?limit=2", token="ing_secret_test_only")
+                code, leased = req(
+                    "GET",
+                    "/api/internal/enrich/next?limit=2",
+                    token="ing_secret_test_only",
+                )
                 self.assertEqual(code, 200)
-                self.assertEqual([j["tracklistId"] for j in leased["jobs"]], ["bb22", "aa11"])
+                self.assertEqual(
+                    [j["tracklistId"] for j in leased["jobs"]], ["bb22", "aa11"]
+                )
 
                 # Enrich result filters unsafe private media URL while saving valid source
                 first_job = leased["jobs"][0]
@@ -171,10 +210,25 @@ class LastAddedPipelineTests(unittest.TestCase):
                             "title": "DJ - Older",
                             "performer": "DJ",
                             "setTitle": "Older",
-                            "tracks": [{"position": "01", "cueSeconds": 60, "cueFormatted": "01:00", "title": "T1"}],
+                            "tracks": [
+                                {
+                                    "position": "01",
+                                    "cueSeconds": 60,
+                                    "cueFormatted": "01:00",
+                                    "title": "T1",
+                                }
+                            ],
                             "mediaSources": [
-                                {"platform": "direct", "url": "http://169.254.169.254/latest", "downloadable": True},
-                                {"platform": "soundcloud", "url": "https://soundcloud.com/dj/older", "downloadable": True},
+                                {
+                                    "platform": "direct",
+                                    "url": "http://169.254.169.254/latest",
+                                    "downloadable": True,
+                                },
+                                {
+                                    "platform": "soundcloud",
+                                    "url": "https://soundcloud.com/dj/older",
+                                    "downloadable": True,
+                                },
                             ],
                         },
                     },
@@ -183,7 +237,12 @@ class LastAddedPipelineTests(unittest.TestCase):
                 self.assertEqual(code, 200)
                 self.assertEqual(saved["job"]["status"], "ready")
                 self.assertEqual(saved["mediaSourceCount"], 1)
-                self.assertEqual(store.get_cached_tracklist_details("bb22").media_sources[0].platform, "soundcloud")
+                self.assertEqual(
+                    store.get_cached_tracklist_details("bb22")
+                    .media_sources[0]
+                    .platform,
+                    "soundcloud",
+                )
 
                 # Publisher head is now ready (bb22)
                 head = store.get_next_runnable_job(strict_head_of_line=True)
@@ -205,7 +264,9 @@ class LastAddedPipelineTests(unittest.TestCase):
             data_dir = Path(tmpdir) / "data"
             dist_dir = Path(tmpdir) / "dist"
             dist_dir.mkdir(parents=True)
-            (dist_dir / "index.html").write_text("<html>SetCast</html>", encoding="utf-8")
+            (dist_dir / "index.html").write_text(
+                "<html>SetCast</html>", encoding="utf-8"
+            )
 
             store = LocalStore(data_dir=data_dir)
             scraper = ScraperClient()
@@ -224,12 +285,19 @@ class LastAddedPipelineTests(unittest.TestCase):
             threading.Thread(target=server.serve_forever, daemon=True).start()
             base = f"http://127.0.0.1:{port}"
 
-            def req(method: str, path: str, body: dict | None = None, token: str | None = None) -> tuple[int, dict]:
+            def req(
+                method: str,
+                path: str,
+                body: dict | None = None,
+                token: str | None = None,
+            ) -> tuple[int, dict]:
                 raw = json.dumps(body).encode("utf-8") if body is not None else None
                 hdrs = {"Content-Type": "application/json"} if body is not None else {}
                 if token is not None:
                     hdrs["Authorization"] = f"Bearer {token}"
-                r = urllib.request.Request(f"{base}{path}", data=raw, headers=hdrs, method=method)
+                r = urllib.request.Request(
+                    f"{base}{path}", data=raw, headers=hdrs, method=method
+                )
                 try:
                     with urllib.request.urlopen(r, timeout=5) as resp:
                         return resp.status, json.loads(resp.read().decode("utf-8"))
@@ -280,29 +348,55 @@ class LastAddedPipelineTests(unittest.TestCase):
                 with store._lock:
                     store._conn.execute(
                         "UPDATE tracked_releases SET data = ?, updated_at = ? WHERE tracklist_id = ?",
-                        (json.dumps({**rel.to_dict(), "updatedAt": stale_ts}), stale_ts, "tr01"),
+                        (
+                            json.dumps({**rel.to_dict(), "updatedAt": stale_ts}),
+                            stale_ts,
+                            "tr01",
+                        ),
                     )
                     store._conn.commit()
 
                 # In external mode, local VPS follow-up check MUST NOT call scraper.fetch_tracklist_details
-                with patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "tok", "TELEGRAM_CHANNEL_ID": "-100123"}):
-                    with patch.object(scraper, "fetch_tracklist_details", side_effect=AssertionError("must not scrape")):
-                        runner.run_tracked_releases_check_once(allow_remote_scrape=False)
+                with patch.dict(
+                    os.environ,
+                    {"TELEGRAM_BOT_TOKEN": "tok", "TELEGRAM_CHANNEL_ID": "-100123"},
+                ):
+                    with patch.object(
+                        scraper,
+                        "fetch_tracklist_details",
+                        side_effect=AssertionError("must not scrape"),
+                    ):
+                        runner.run_tracked_releases_check_once(
+                            allow_remote_scrape=False
+                        )
 
                 # Auth enforced on /api/internal/tracked/*
                 self.assertEqual(req("GET", "/api/internal/tracked/next")[0], 401)
 
                 # GHA fetches due tracked release; second immediate call returns empty (updated_at touched)
-                code, nxt = req("GET", "/api/internal/tracked/next?limit=3", token="ing_secret_tracked")
+                code, nxt = req(
+                    "GET",
+                    "/api/internal/tracked/next?limit=3",
+                    token="ing_secret_tracked",
+                )
                 self.assertEqual(code, 200)
                 self.assertEqual([r["tracklistId"] for r in nxt["releases"]], ["tr01"])
-                code, nxt2 = req("GET", "/api/internal/tracked/next?limit=3", token="ing_secret_tracked")
+                code, nxt2 = req(
+                    "GET",
+                    "/api/internal/tracked/next?limit=3",
+                    token="ing_secret_tracked",
+                )
                 self.assertEqual(code, 200)
                 self.assertEqual(nxt2["releases"], [])
 
                 # GHA posts refreshed details with an unsafe private URL + valid HearThis URL
-                with patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "tok", "TELEGRAM_CHANNEL_ID": "-100123"}):
-                    with patch.object(runner, "process_tracked_release", return_value="updated") as m_proc:
+                with patch.dict(
+                    os.environ,
+                    {"TELEGRAM_BOT_TOKEN": "tok", "TELEGRAM_CHANNEL_ID": "-100123"},
+                ):
+                    with patch.object(
+                        runner, "process_tracked_release", return_value="updated"
+                    ) as m_proc:
                         code, saved = req(
                             "POST",
                             "/api/internal/tracked/result",
@@ -315,10 +409,25 @@ class LastAddedPipelineTests(unittest.TestCase):
                                     "title": "DJ - Tracked Set",
                                     "performer": "DJ",
                                     "setTitle": "Tracked Set",
-                                    "tracks": [{"position": "01", "cueSeconds": 30, "cueFormatted": "00:30", "title": "Intro"}],
+                                    "tracks": [
+                                        {
+                                            "position": "01",
+                                            "cueSeconds": 30,
+                                            "cueFormatted": "00:30",
+                                            "title": "Intro",
+                                        }
+                                    ],
                                     "mediaSources": [
-                                        {"platform": "direct", "url": "http://127.0.0.1/secret", "downloadable": True},
-                                        {"platform": "hearthis", "url": "https://hearthis.at/dj/tracked/", "downloadable": True},
+                                        {
+                                            "platform": "direct",
+                                            "url": "http://127.0.0.1/secret",
+                                            "downloadable": True,
+                                        },
+                                        {
+                                            "platform": "hearthis",
+                                            "url": "https://hearthis.at/dj/tracked/",
+                                            "downloadable": True,
+                                        },
                                     ],
                                 },
                             },
@@ -333,7 +442,9 @@ class LastAddedPipelineTests(unittest.TestCase):
 
                 # max_enqueue=100 supported cleanly
                 many = [_sum(f"m{i:03d}") for i in range(45)]
-                ing = runner.ingest_feed_items(many, source="gha", max_enqueue=100, update_cursor=False)
+                ing = runner.ingest_feed_items(
+                    many, source="gha", max_enqueue=100, update_cursor=False
+                )
                 self.assertEqual(ing["enqueued"], 45)
             finally:
                 server.shutdown()
@@ -347,7 +458,9 @@ class LastAddedPipelineTests(unittest.TestCase):
             data_dir = Path(tmpdir) / "data"
             dist_dir = Path(tmpdir) / "dist"
             dist_dir.mkdir(parents=True)
-            (dist_dir / "index.html").write_text("<html>SetCast</html>", encoding="utf-8")
+            (dist_dir / "index.html").write_text(
+                "<html>SetCast</html>", encoding="utf-8"
+            )
 
             store = LocalStore(data_dir=data_dir)
             scraper = ScraperClient(proxy_url="http://100.102.210.104:8080")
@@ -367,7 +480,9 @@ class LastAddedPipelineTests(unittest.TestCase):
             threading.Thread(target=server.serve_forever, daemon=True).start()
             base = f"http://127.0.0.1:{port}"
 
-            def req(method: str, path: str, token: str | None = None) -> tuple[int, dict]:
+            def req(
+                method: str, path: str, token: str | None = None
+            ) -> tuple[int, dict]:
                 hdrs = {"Authorization": f"Bearer {token}"} if token else {}
                 r = urllib.request.Request(f"{base}{path}", headers=hdrs, method=method)
                 try:
@@ -388,7 +503,11 @@ class LastAddedPipelineTests(unittest.TestCase):
 
                 # Invalid local LAN proxy rejected cleanly
                 bad_code, _ = handle_save_settings(
-                    state, {"key": "app_settings", "value": {"scraperProxyUrl": "http://192.168.1.1:8080"}}
+                    state,
+                    {
+                        "key": "app_settings",
+                        "value": {"scraperProxyUrl": "http://192.168.1.1:8080"},
+                    },
                 )
                 self.assertEqual(bad_code, 400)
 
@@ -410,7 +529,9 @@ class LastAddedPipelineTests(unittest.TestCase):
                     },
                 )
                 self.assertEqual(ok_code, 200)
-                self.assertEqual(saved["pipelineRuntime"]["effectiveEnrichMode"], "hybrid")
+                self.assertEqual(
+                    saved["pipelineRuntime"]["effectiveEnrichMode"], "hybrid"
+                )
                 self.assertEqual(saved["pipelineRuntime"]["activeSource"], "ui")
                 self.assertEqual(state.scraper.proxy_url, "http://100.102.210.104:8888")
 
@@ -423,7 +544,9 @@ class LastAddedPipelineTests(unittest.TestCase):
                 self.assertFalse(cfg1["trackedEnabled"])
 
                 # Clearing UI proxy falls back cleanly to .env proxy
-                handle_save_settings(state, {"key": "app_settings", "value": {"scraperProxyUrl": ""}})
+                handle_save_settings(
+                    state, {"key": "app_settings", "value": {"scraperProxyUrl": ""}}
+                )
                 self.assertEqual(state.scraper.proxy_url, "http://100.102.210.104:8080")
             finally:
                 server.shutdown()
@@ -440,8 +563,15 @@ class LastAddedPipelineTests(unittest.TestCase):
         from backend.modules.catalog import describe_anti_bot_reason
 
         # 1) Exact anti-bot reason diagnostics (case-insensitive)
-        self.assertIn("Turnstile", describe_anti_bot_reason(403, "<div class='turnstile-container'></div>") or "")
-        self.assertIn("overuse", describe_anti_bot_reason(200, "Access LIMITED DUE TO OVERUSE") or "")
+        self.assertIn(
+            "Turnstile",
+            describe_anti_bot_reason(403, "<div class='turnstile-container'></div>")
+            or "",
+        )
+        self.assertIn(
+            "overuse",
+            describe_anti_bot_reason(200, "Access LIMITED DUE TO OVERUSE") or "",
+        )
         self.assertIn("429", describe_anti_bot_reason(429, "rate limited") or "")
         self.assertIn("403", describe_anti_bot_reason(403, "denied") or "")
         self.assertIn("206", describe_anti_bot_reason(206, "partial") or "")
@@ -482,7 +612,9 @@ class LastAddedPipelineTests(unittest.TestCase):
                 code, leased_res = handle_internal_enrich_next(state, limit=10)
                 self.assertEqual(code, 200)
                 self.assertFalse(leased_res["cooldownActive"])
-                self.assertEqual([j["tracklistId"] for j in leased_res["jobs"]], ["j1", "j2"])
+                self.assertEqual(
+                    [j["tracklistId"] for j in leased_res["jobs"]], ["j1", "j2"]
+                )
 
                 j1_id = leased_res["jobs"][0]["id"]
                 j2_id = leased_res["jobs"][1]["id"]
@@ -502,7 +634,9 @@ class LastAddedPipelineTests(unittest.TestCase):
                 self.assertEqual(rl1["enrichRateLimitHits"], 1)
                 self.assertTrue(rl1["handedOffToLocal"])
 
-                _, rel2 = handle_internal_enrich_result(state, {"jobId": j2_id, "releaseOnly": True})
+                _, rel2 = handle_internal_enrich_result(
+                    state, {"jobId": j2_id, "releaseOnly": True}
+                )
                 self.assertTrue(rel2["released"])
 
                 j1 = store.get_job(j1_id)
@@ -531,13 +665,17 @@ class LastAddedPipelineTests(unittest.TestCase):
                 store.clear_enrich_cooldown(source="gha")
                 self.assertTrue(store.has_local_preferred_discovered_job())
                 self.assertTrue(
-                    store.has_eligible_discovered_job(include_local_preferred=False, max_ahead=2)
+                    store.has_eligible_discovered_job(
+                        include_local_preferred=False, max_ahead=2
+                    )
                 )
                 _, gha_after = handle_internal_enrich_next(state, limit=5)
                 self.assertEqual([j["tracklistId"] for j in gha_after["jobs"]], ["j2"])
                 # Once j2 is leased, only local-preferred j1 and out-of-window j3/j4 remain
                 self.assertFalse(
-                    store.has_eligible_discovered_job(include_local_preferred=False, max_ahead=2)
+                    store.has_eligible_discovered_job(
+                        include_local_preferred=False, max_ahead=2
+                    )
                 )
 
                 # 6) Repeated hits without handoff (external/local) cap backoff at 30 min (~1800s)
@@ -561,9 +699,13 @@ class LastAddedPipelineTests(unittest.TestCase):
                 j2_capped = store.get_job(j2_id)
                 self.assertIn("~30 мин", j2_capped.progress_text)
                 self.assertFalse(
-                    store.has_eligible_discovered_job(include_local_preferred=False, max_ahead=2)
+                    store.has_eligible_discovered_job(
+                        include_local_preferred=False, max_ahead=2
+                    )
                 )
-                local_leased = store.lease_jobs_for_enrich(limit=1, prefer_local_only=True, max_ahead=2)
+                local_leased = store.lease_jobs_for_enrich(
+                    limit=1, prefer_local_only=True, max_ahead=2
+                )
                 self.assertEqual([j.tracklist_id for j in local_leased], ["j1"])
             finally:
                 store.close()

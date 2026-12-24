@@ -45,23 +45,48 @@ class QueueAndCacheTests(unittest.TestCase):
                 scraper = ScraperClient()
                 runner = JobRunner(store=store, scraper=scraper)
 
-                with patch("backend.modules.pipeline.get_gha_dispatch_config", return_value=None), patch.object(
-                    runner, "run_auto_poll_once", return_value={"scanned": 10, "enqueued": 2}
-                ) as m_local:
-                    res_ext = runner.dispatch_collector_poll(effective_mode="external", fallback_max_per_run=8)
+                with (
+                    patch(
+                        "backend.modules.pipeline.get_gha_dispatch_config",
+                        return_value=None,
+                    ),
+                    patch.object(
+                        runner,
+                        "run_auto_poll_once",
+                        return_value={"scanned": 10, "enqueued": 2},
+                    ) as m_local,
+                ):
+                    res_ext = runner.dispatch_collector_poll(
+                        effective_mode="external", fallback_max_per_run=8
+                    )
                     self.assertEqual(res_ext["mode"], "skipped_external")
                     self.assertEqual(res_ext["maxEnqueue"], 42)
                     self.assertEqual(m_local.call_count, 0)
 
-                    res_loc = runner.dispatch_collector_poll(effective_mode="local", fallback_max_per_run=8)
+                    res_loc = runner.dispatch_collector_poll(
+                        effective_mode="local", fallback_max_per_run=8
+                    )
                     self.assertEqual(res_loc["mode"], "local")
                     m_local.assert_called_once_with(max_enqueue=42)
 
-                with patch(
-                    "backend.modules.pipeline.get_gha_dispatch_config",
-                    return_value={"token": "t", "repo": "o/r", "workflow_file": "w.yml", "branch": "main"},
-                ), patch("backend.modules.pipeline.trigger_gha_collector", return_value=True) as m_gha:
-                    res_gha = runner.dispatch_collector_poll(effective_mode="hybrid", fallback_max_per_run=8)
+                with (
+                    patch(
+                        "backend.modules.pipeline.get_gha_dispatch_config",
+                        return_value={
+                            "token": "t",
+                            "repo": "o/r",
+                            "workflow_file": "w.yml",
+                            "branch": "main",
+                        },
+                    ),
+                    patch(
+                        "backend.modules.pipeline.trigger_gha_collector",
+                        return_value=True,
+                    ) as m_gha,
+                ):
+                    res_gha = runner.dispatch_collector_poll(
+                        effective_mode="hybrid", fallback_max_per_run=8
+                    )
                     self.assertEqual(res_gha["mode"], "gha")
                     m_gha.assert_called_once_with(max_enqueue=42)
             finally:
@@ -79,7 +104,14 @@ class QueueAndCacheTests(unittest.TestCase):
                     title="DJ - Cached Set",
                     performer="DJ",
                     set_title="Cached Set",
-                    tracks=[TrackItem(position="01", cue_seconds=120, cue_formatted="02:00", title="Intro")],
+                    tracks=[
+                        TrackItem(
+                            position="01",
+                            cue_seconds=120,
+                            cue_formatted="02:00",
+                            title="Intro",
+                        )
+                    ],
                     media_sources=[
                         MediaSource(
                             platform="mixcloud",
@@ -107,8 +139,15 @@ class QueueAndCacheTests(unittest.TestCase):
                     cover_hq_path = None
                     thumb_path = None
 
-                with patch.object(scraper, "fetch_tracklist_details", return_value=details) as m_fetch, patch.object(
-                    runner, "_download_with_expanded_search", side_effect=RuntimeError("temp audio err")
+                with (
+                    patch.object(
+                        scraper, "fetch_tracklist_details", return_value=details
+                    ) as m_fetch,
+                    patch.object(
+                        runner,
+                        "_download_with_expanded_search",
+                        side_effect=RuntimeError("temp audio err"),
+                    ),
                 ):
                     self.assertFalse(runner.run_next_job())
                     self.assertEqual(m_fetch.call_count, 1)
@@ -120,9 +159,18 @@ class QueueAndCacheTests(unittest.TestCase):
                 store.save_job(j_retry)
                 scraper._record_subpage_rate_limit()
 
-                with patch.object(
-                    scraper, "fetch_tracklist_details", side_effect=RateLimitError("must not scrape")
-                ) as m_fetch2, patch.object(runner, "_download_with_expanded_search", return_value=_FakePrep()):
+                with (
+                    patch.object(
+                        scraper,
+                        "fetch_tracklist_details",
+                        side_effect=RateLimitError("must not scrape"),
+                    ) as m_fetch2,
+                    patch.object(
+                        runner,
+                        "_download_with_expanded_search",
+                        return_value=_FakePrep(),
+                    ),
+                ):
                     self.assertTrue(runner.run_next_job())
                     self.assertEqual(m_fetch2.call_count, 0)
                     self.assertEqual(store.get_job(job.id).status, "completed")
@@ -154,7 +202,9 @@ class QueueAndCacheTests(unittest.TestCase):
                     max_retries=0,
                 )
 
-                def fake_details(url: str, force_refresh: bool = False) -> TracklistDetails:
+                def fake_details(
+                    url: str, force_refresh: bool = False
+                ) -> TracklistDetails:
                     if "tl_fail" in url:
                         raise RuntimeError("boom on first set")
                     return TracklistDetails(
@@ -174,8 +224,15 @@ class QueueAndCacheTests(unittest.TestCase):
                     cover_hq_path = None
                     thumb_path = None
 
-                with patch.object(scraper, "fetch_tracklist_details", side_effect=fake_details), patch.object(
-                    runner, "_download_with_expanded_search", return_value=_FakePrep()
+                with (
+                    patch.object(
+                        scraper, "fetch_tracklist_details", side_effect=fake_details
+                    ),
+                    patch.object(
+                        runner,
+                        "_download_with_expanded_search",
+                        return_value=_FakePrep(),
+                    ),
                 ):
                     self.assertTrue(runner.run_next_job())
                     self.assertEqual(store.get_job(j1.id).status, "failed")
@@ -210,7 +267,9 @@ class QueueAndCacheTests(unittest.TestCase):
                     max_retries=2,
                 )
                 with patch.object(
-                    scraper, "fetch_tracklist_details", side_effect=RateLimitError("anti-bot")
+                    scraper,
+                    "fetch_tracklist_details",
+                    side_effect=RateLimitError("anti-bot"),
                 ):
                     self.assertFalse(runner.run_next_job())
                     saved1 = store.get_job(j1.id)
@@ -235,7 +294,9 @@ class HttpApiTests(unittest.TestCase):
             data_dir = Path(tmpdir) / "data"
             dist_dir = Path(tmpdir) / "dist"
             dist_dir.mkdir(parents=True)
-            (dist_dir / "index.html").write_text("<html>SetCast</html>", encoding="utf-8")
+            (dist_dir / "index.html").write_text(
+                "<html>SetCast</html>", encoding="utf-8"
+            )
 
             store = LocalStore(data_dir=data_dir)
             scraper = ScraperClient()
@@ -253,12 +314,19 @@ class HttpApiTests(unittest.TestCase):
             threading.Thread(target=server.serve_forever, daemon=True).start()
             base = f"http://127.0.0.1:{port}"
 
-            def req(method: str, path: str, body: dict | None = None, headers: dict | None = None) -> tuple[int, dict]:
+            def req(
+                method: str,
+                path: str,
+                body: dict | None = None,
+                headers: dict | None = None,
+            ) -> tuple[int, dict]:
                 raw = json.dumps(body).encode("utf-8") if body is not None else None
                 hdrs = {"Content-Type": "application/json"} if body is not None else {}
                 if headers:
                     hdrs.update(headers)
-                r = urllib.request.Request(f"{base}{path}", data=raw, headers=hdrs, method=method)
+                r = urllib.request.Request(
+                    f"{base}{path}", data=raw, headers=hdrs, method=method
+                )
                 try:
                     with urllib.request.urlopen(r, timeout=5) as resp:
                         return resp.status, json.loads(resp.read().decode("utf-8"))
@@ -281,7 +349,9 @@ class HttpApiTests(unittest.TestCase):
                     self.assertIn("setcast_scraper_requests_total", metrics_body)
                     self.assertIn("setcast_camoufox_total", metrics_body)
                 self.assertEqual(
-                    req("GET", "/metrics", headers={"X-Forwarded-For": "203.0.113.10"})[0],
+                    req("GET", "/metrics", headers={"X-Forwarded-For": "203.0.113.10"})[
+                        0
+                    ],
                     403,
                 )
                 self.assertEqual(
@@ -293,8 +363,17 @@ class HttpApiTests(unittest.TestCase):
                     )[0],
                     403,
                 )
-                with patch("backend.observability.alerts.notify_telegram_chat") as m_notify, patch.dict(
-                    os.environ, {"TELEGRAM_BOT_TOKEN": "bot123:ABC", "TELEGRAM_ADMIN_CHAT_ID": "111,222"}
+                with (
+                    patch(
+                        "backend.observability.alerts.notify_telegram_chat"
+                    ) as m_notify,
+                    patch.dict(
+                        os.environ,
+                        {
+                            "TELEGRAM_BOT_TOKEN": "bot123:ABC",
+                            "TELEGRAM_ADMIN_CHAT_ID": "111,222",
+                        },
+                    ),
                 ):
                     code_alert, res_alert = req(
                         "POST",
@@ -315,31 +394,63 @@ class HttpApiTests(unittest.TestCase):
                     self.assertEqual(m_notify.call_count, 2)
                     self.assertIn("DiskLow", m_notify.call_args_list[0].args[2])
                 self.assertEqual(req("GET", "/api/bootstrap")[0], 401)
-                code, setup = req("POST", "/api/auth/setup", {"password": "strongpassword123"})
+                code, setup = req(
+                    "POST", "/api/auth/setup", {"password": "strongpassword123"}
+                )
                 self.assertEqual(code, 200)
                 tok = setup["token"]
-                self.assertEqual(req("POST", "/api/auth/setup", {"password": "anotherpassword"})[0], 409)
-                self.assertEqual(req("GET", "/api/bootstrap", headers={"Authorization": f"Bearer {tok}"})[0], 200)
+                self.assertEqual(
+                    req("POST", "/api/auth/setup", {"password": "anotherpassword"})[0],
+                    409,
+                )
+                self.assertEqual(
+                    req(
+                        "GET",
+                        "/api/bootstrap",
+                        headers={"Authorization": f"Bearer {tok}"},
+                    )[0],
+                    200,
+                )
 
                 code, _ = req(
                     "PUT",
                     "/api/cue-points/tl_abc",
-                    {"tracks": [{"position": "01", "cueSeconds": 90, "cueFormatted": "01:30", "title": "Track 1"}]},
+                    {
+                        "tracks": [
+                            {
+                                "position": "01",
+                                "cueSeconds": 90,
+                                "cueFormatted": "01:30",
+                                "title": "Track 1",
+                            }
+                        ]
+                    },
                     headers={"Authorization": f"Bearer {tok}"},
                 )
                 self.assertEqual(code, 200)
 
                 bot_tok = "123456:TEST_BOT_TOKEN_FOR_UNIT_TEST"
                 with patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": bot_tok}):
-                    pairs = {"auth_date": str(int(time.time())), "user": json.dumps({"id": 42, "username": "dj"})}
+                    pairs = {
+                        "auth_date": str(int(time.time())),
+                        "user": json.dumps({"id": 42, "username": "dj"}),
+                    }
                     dcs = "\n".join(f"{k}={pairs[k]}" for k in sorted(pairs))
-                    sk = hmac.new(b"WebAppData", bot_tok.encode(), hashlib.sha256).digest()
+                    sk = hmac.new(
+                        b"WebAppData", bot_tok.encode(), hashlib.sha256
+                    ).digest()
                     h = hmac.new(sk, dcs.encode(), hashlib.sha256).hexdigest()
                     init_data = urllib.parse.urlencode({**pairs, "hash": h})
                     self.assertIsNotNone(verify_telegram_init_data(init_data, bot_tok))
-                    code, cues = req("GET", "/api/cue-points/tl_abc", headers={"X-Telegram-Init-Data": init_data})
+                    code, cues = req(
+                        "GET",
+                        "/api/cue-points/tl_abc",
+                        headers={"X-Telegram-Init-Data": init_data},
+                    )
                     self.assertEqual(code, 200)
-                    self.assertEqual(cues["cuePoints"]["tracks"][0]["cueFormatted"], "01:30")
+                    self.assertEqual(
+                        cues["cuePoints"]["tracks"][0]["cueFormatted"], "01:30"
+                    )
 
                 # Manual HTML import endpoint: rejects mismatched ID, accepts matching job and wakes queue
                 stuck_job = runner.enqueue_publish_job(
@@ -378,7 +489,12 @@ class HttpApiTests(unittest.TestCase):
                             "title": "DJ - Manual Set",
                             "performer": "DJ",
                             "tracks": [
-                                {"position": "01", "cueSeconds": 0, "cueFormatted": "00:00", "title": "Intro"}
+                                {
+                                    "position": "01",
+                                    "cueSeconds": 0,
+                                    "cueFormatted": "00:00",
+                                    "title": "Intro",
+                                }
                             ],
                             "mediaSources": [
                                 {
@@ -400,7 +516,9 @@ class HttpApiTests(unittest.TestCase):
                 self.assertEqual(saved_resp["trackCount"], 1)
                 self.assertIsNotNone(store.get_cached_tracklist_details("tl_manual"))
 
-                self.assertEqual(req("POST", "/webhook/telegram", {"update_id": 1})[0], 401)
+                self.assertEqual(
+                    req("POST", "/webhook/telegram", {"update_id": 1})[0], 401
+                )
                 self.assertIn(req("GET", "/../../etc/passwd")[0], (403, 404))
             finally:
                 server.shutdown()

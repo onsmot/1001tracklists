@@ -17,7 +17,9 @@ from backend.modules.pipeline import compute_cue_status
 from .state import SetCastServerState, parse_tracks_from_payload
 
 
-def handle_update_post(state: SetCastServerState, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def handle_update_post(
+    state: SetCastServerState, body: dict[str, Any]
+) -> tuple[int, dict[str, Any]]:
     """Update a published Telegram post's caption/comments and sync SQLite history.
 
     Supports migrating the tracklist between ``audio_caption`` and ``messages``
@@ -53,13 +55,29 @@ def handle_update_post(state: SetCastServerState, body: dict[str, Any]) -> tuple
     settings = state.store.get_settings()
     eff_settings = replace(
         settings,
-        include_genres_hashtags=bool(body.get("includeGenresHashtags", settings.include_genres_hashtags)),
-        include_source_link=bool(body.get("includeSourceLink", settings.include_source_link)),
-        custom_footer=str(body.get("customFooter") if body.get("customFooter") is not None else settings.custom_footer),
+        include_genres_hashtags=bool(
+            body.get("includeGenresHashtags", settings.include_genres_hashtags)
+        ),
+        include_source_link=bool(
+            body.get("includeSourceLink", settings.include_source_link)
+        ),
+        custom_footer=str(
+            body.get("customFooter")
+            if body.get("customFooter") is not None
+            else settings.custom_footer
+        ),
     )
-    tracks = parse_tracks_from_payload(body.get("tracks")) if body.get("tracks") else (record.tracks or [])
-    genres = str(body.get("genres") if body.get("genres") is not None else record.genres)
-    date = str(body.get("date") if body.get("date") is not None else (record.date or ""))
+    tracks = (
+        parse_tracks_from_payload(body.get("tracks"))
+        if body.get("tracks")
+        else (record.tracks or [])
+    )
+    genres = str(
+        body.get("genres") if body.get("genres") is not None else record.genres
+    )
+    date = str(
+        body.get("date") if body.get("date") is not None else (record.date or "")
+    )
     target_placement = body.get("targetPlacement")
     if target_placement not in ("audio_caption", "messages", None):
         target_placement = None
@@ -112,12 +130,17 @@ def handle_update_post(state: SetCastServerState, body: dict[str, Any]) -> tuple
                 res["tracklistTarget"].to_dict() if res.get("tracklistTarget") else None
             ),
         )
-        return 200, {"record": (updated or record).to_dict(), "deletedCommentCount": deleted_cnt}
+        return 200, {
+            "record": (updated or record).to_dict(),
+            "deletedCommentCount": deleted_cnt,
+        }
     except Exception as exc:
         return 500, {"error": str(exc)}
 
 
-def handle_delete_post(state: SetCastServerState, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def handle_delete_post(
+    state: SetCastServerState, body: dict[str, Any]
+) -> tuple[int, dict[str, Any]]:
     """Delete a release from SQLite history and optionally from Telegram."""
     tracklist_id = str(body.get("tracklistId") or "").strip()
     delete_tg = bool(body.get("deleteFromTelegram", False))
@@ -138,18 +161,34 @@ def handle_delete_post(state: SetCastServerState, body: dict[str, Any]) -> tuple
                     )
                     if m and m > 0
                 ]
-                deleted_count += delete_telegram_messages(token, ch, list(dict.fromkeys(ids)))
+                deleted_count += delete_telegram_messages(
+                    token, ch, list(dict.fromkeys(ids))
+                )
                 tgt = record.telegram_tracklist_target
-                if tgt and tgt.placement == "messages" and tgt.chat_id and tgt.message_ids:
-                    deleted_count += delete_telegram_messages(token, tgt.chat_id, tgt.message_ids)
+                if (
+                    tgt
+                    and tgt.placement == "messages"
+                    and tgt.chat_id
+                    and tgt.message_ids
+                ):
+                    deleted_count += delete_telegram_messages(
+                        token, tgt.chat_id, tgt.message_ids
+                    )
             except Exception as exc:
                 tg_warning = str(exc)
     state.store.delete_history_record(tracklist_id)
-    return 200, {"ok": True, "deletedTelegramCount": deleted_count, "telegramWarning": tg_warning}
+    return 200, {
+        "ok": True,
+        "deletedTelegramCount": deleted_count,
+        "telegramWarning": tg_warning,
+    }
 
 
 def handle_save_cue_points(
-    state: SetCastServerState, tracklist_id: str, actor: dict[str, Any], body: dict[str, Any]
+    state: SetCastServerState,
+    tracklist_id: str,
+    actor: dict[str, Any],
+    body: dict[str, Any],
 ) -> tuple[int, dict[str, Any]]:
     """Save cue points from admin UI or Telegram Mini App and optionally sync Telegram."""
     tracks = parse_tracks_from_payload(body.get("tracks"))
@@ -196,7 +235,9 @@ def handle_save_cue_points(
                     full_caption_html=full_html,
                     header_html=hdr_html,
                     reply_to_resolver=lambda c_id, m_id: (
-                        int(fwd[1]) if (fwd := state.store.get_telegram_forward(c_id, m_id)) else None
+                        int(fwd[1])
+                        if (fwd := state.store.get_telegram_forward(c_id, m_id))
+                        else None
                     ),
                 )
         except Exception as exc:
@@ -204,7 +245,9 @@ def handle_save_cue_points(
     return 200, {"cuePoints": saved, "telegramWarning": tg_warning}
 
 
-def handle_save_settings(state: SetCastServerState, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def handle_save_settings(
+    state: SetCastServerState, body: dict[str, Any]
+) -> tuple[int, dict[str, Any]]:
     """Persist ``app_settings``, ``youtube_cookies``, or ``mixcloud_cookies``."""
     key = str(body.get("key") or "app_settings")
     val = body.get("value")
@@ -214,9 +257,13 @@ def handle_save_settings(state: SetCastServerState, body: dict[str, Any]) -> tup
 
             settings = AppSettings.from_dict(val if isinstance(val, dict) else body)
             if settings.scraper_proxy_url:
-                settings.scraper_proxy_url = validate_proxy_url(settings.scraper_proxy_url)
+                settings.scraper_proxy_url = validate_proxy_url(
+                    settings.scraper_proxy_url
+                )
             state.store.save_settings(settings)
-            state.scraper.set_proxy_url(settings.scraper_proxy_url or state.env_proxy_url)
+            state.scraper.set_proxy_url(
+                settings.scraper_proxy_url or state.env_proxy_url
+            )
             state.wake_event.set()
             return 200, {
                 "ok": True,
@@ -233,7 +280,11 @@ def handle_save_settings(state: SetCastServerState, body: dict[str, Any]) -> tup
             return 200, {
                 "ok": True,
                 "cookies": (
-                    {"configured": True, "lineCount": payload.line_count, "updatedAt": payload.updated_at}
+                    {
+                        "configured": True,
+                        "lineCount": payload.line_count,
+                        "updatedAt": payload.updated_at,
+                    }
                     if payload
                     else {"configured": False, "lineCount": 0}
                 ),

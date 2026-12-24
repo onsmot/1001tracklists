@@ -39,15 +39,32 @@ class InternalHandlersFullTests(unittest.TestCase):
     def test_sanitizers_edge_cases(self) -> None:
         self.assertIsNone(ih._sanitize_summary_item("bad"))
         self.assertIsNone(ih._sanitize_summary_item({}))
-        self.assertIsNone(ih._sanitize_summary_item({"url": "https://www.1001tracklists.com/other/x"}))
-        self.assertIsNone(ih._sanitize_summary_item({"url": "https://www.1001tracklists.com/tracklist/ab12/x.html", "title": ""}))
+        self.assertIsNone(
+            ih._sanitize_summary_item({"url": "https://www.1001tracklists.com/other/x"})
+        )
+        self.assertIsNone(
+            ih._sanitize_summary_item(
+                {
+                    "url": "https://www.1001tracklists.com/tracklist/ab12/x.html",
+                    "title": "",
+                }
+            )
+        )
         it = ih._sanitize_summary_item(
-            {"url": "https://www.1001tracklists.com/tracklist/ab12/x.html", "title": "T", "artworkUrl": "ftp://bad"}
+            {
+                "url": "https://www.1001tracklists.com/tracklist/ab12/x.html",
+                "title": "T",
+                "artworkUrl": "ftp://bad",
+            }
         )
         self.assertEqual(it.artwork_url, "")
 
         with self.assertRaisesRegex(ValueError, "tracklist ID"):
-            ih._sanitize_details_payload({"id": "bad!id"}, "", "https://www.1001tracklists.com/tracklist/ab12/x.html")
+            ih._sanitize_details_payload(
+                {"id": "bad!id"},
+                "",
+                "https://www.1001tracklists.com/tracklist/ab12/x.html",
+            )
 
         det = ih._sanitize_details_payload(
             {
@@ -70,17 +87,28 @@ class InternalHandlersFullTests(unittest.TestCase):
         self.assertEqual(det.partial_reason, "x")
 
     def test_feed_ingest_enrich_and_tracked_handlers(self) -> None:
-        self.assertEqual(ih.handle_internal_feed_ingest(self.state, {"items": "bad"})[0], 400)
+        self.assertEqual(
+            ih.handle_internal_feed_ingest(self.state, {"items": "bad"})[0], 400
+        )
         self.state.runner.ingest_feed_items.return_value = {
-            "scanned": 1, "enqueued": 1, "job_ids": ["j1"], "cursor_count": 1,
+            "scanned": 1,
+            "enqueued": 1,
+            "job_ids": ["j1"],
+            "cursor_count": 1,
         }
         code, payload = ih.handle_internal_feed_ingest(
             self.state,
             {
                 "items": [
                     {"url": "https://evil.com/x"},
-                    {"url": "https://www.1001tracklists.com/tracklist/ab12/x.html", "title": ""},
-                    {"url": "https://www.1001tracklists.com/tracklist/ab12/x.html", "title": "DJ - Mix"},
+                    {
+                        "url": "https://www.1001tracklists.com/tracklist/ab12/x.html",
+                        "title": "",
+                    },
+                    {
+                        "url": "https://www.1001tracklists.com/tracklist/ab12/x.html",
+                        "title": "DJ - Mix",
+                    },
                 ],
                 "maxEnqueue": "bad",
             },
@@ -90,29 +118,50 @@ class InternalHandlersFullTests(unittest.TestCase):
         # enrich_next & enrich_result validation/error branches
         code, _ = ih.handle_internal_enrich_next(self.state, limit="bad")  # type: ignore[arg-type]
         self.assertEqual(code, 200)
-        self.assertEqual(ih.handle_internal_enrich_result(self.state, {"jobId": "bad!"})[0], 400)
-        self.assertEqual(ih.handle_internal_enrich_result(self.state, {"jobId": "missing1"})[0], 404)
+        self.assertEqual(
+            ih.handle_internal_enrich_result(self.state, {"jobId": "bad!"})[0], 400
+        )
+        self.assertEqual(
+            ih.handle_internal_enrich_result(self.state, {"jobId": "missing1"})[0], 404
+        )
 
         from backend.core import PublishJob
+
         self.store.save_job(
             PublishJob(
-                id="job_123", tracklist_id="ab12",
+                id="job_123",
+                tracklist_id="ab12",
                 tracklist_url="https://www.1001tracklists.com/tracklist/ab12/x.html",
-                title="Mix", performer="DJ", artwork_url="", format="mp3",
-                publish_mode="photo_then_audio", send_to_telegram=True,
-                status="discovered", progress_text="", created_at="2026-12-20T00:00:00Z",
+                title="Mix",
+                performer="DJ",
+                artwork_url="",
+                format="mp3",
+                publish_mode="photo_then_audio",
+                send_to_telegram=True,
+                status="discovered",
+                progress_text="",
+                created_at="2026-12-20T00:00:00Z",
                 updated_at="2026-12-20T00:00:00Z",
             )
         )
         self.assertEqual(
-            ih.handle_internal_enrich_result(self.state, {"jobId": "job_123", "details": {"id": "bad!"}})[0], 400
+            ih.handle_internal_enrich_result(
+                self.state, {"jobId": "job_123", "details": {"id": "bad!"}}
+            )[0],
+            400,
         )
         self.state.runner.apply_enrich_result.return_value = None
         code, res = ih.handle_internal_enrich_result(
-            self.state, {"jobId": "job_123", "rateLimited": True, "cooldownSeconds": "bad"}
+            self.state,
+            {"jobId": "job_123", "rateLimited": True, "cooldownSeconds": "bad"},
         )
         self.assertEqual((code, res["handedOffToLocal"]), (200, False))
-        self.assertEqual(ih.handle_internal_enrich_result(self.state, {"jobId": "job_123", "error": "fail"})[0], 200)
+        self.assertEqual(
+            ih.handle_internal_enrich_result(
+                self.state, {"jobId": "job_123", "error": "fail"}
+            )[0],
+            200,
+        )
 
         # tracked_next disabled / limit <= 0
         s = self.store.get_settings()
@@ -121,41 +170,80 @@ class InternalHandlersFullTests(unittest.TestCase):
         self.assertEqual(ih.handle_internal_tracked_next(self.state)[1]["releases"], [])
         s.tracked_enabled = True
         self.store.save_settings(s)
-        self.assertEqual(ih.handle_internal_tracked_next(self.state, limit=0)[1]["releases"], [])
+        self.assertEqual(
+            ih.handle_internal_tracked_next(self.state, limit=0)[1]["releases"], []
+        )
 
         # tracked_result branches
-        self.assertEqual(ih.handle_internal_tracked_result(self.state, {"tracklistId": "!"})[0], 400)
-        self.assertEqual(ih.handle_internal_tracked_result(self.state, {"tracklistId": "missing1"})[0], 404)
+        self.assertEqual(
+            ih.handle_internal_tracked_result(self.state, {"tracklistId": "!"})[0], 400
+        )
+        self.assertEqual(
+            ih.handle_internal_tracked_result(self.state, {"tracklistId": "missing1"})[
+                0
+            ],
+            404,
+        )
         self.store.save_tracked_release(
             TrackedRelease(
-                tracklist_id="tr1", url="https://www.1001tracklists.com/tracklist/tr1/x.html",
-                title="Mix", performer="DJ", artwork_url="", has_audio=False, has_timecodes=False,
+                tracklist_id="tr1",
+                url="https://www.1001tracklists.com/tracklist/tr1/x.html",
+                title="Mix",
+                performer="DJ",
+                artwork_url="",
+                has_audio=False,
+                has_timecodes=False,
                 updated_at="2026-12-20T00:00:00Z",
             )
         )
         code, res = ih.handle_internal_tracked_result(
             self.state,
-            {"tracklistId": "tr1", "rateLimited": True, "setGlobalCooldown": True, "cooldownSeconds": "bad"},
+            {
+                "tracklistId": "tr1",
+                "rateLimited": True,
+                "setGlobalCooldown": True,
+                "cooldownSeconds": "bad",
+            },
         )
         self.assertEqual((code, res["status"]), (200, "rate_limited"))
-        self.assertEqual(ih.handle_internal_tracked_result(self.state, {"tracklistId": "tr1", "details": "bad"})[0], 400)
         self.assertEqual(
-            ih.handle_internal_tracked_result(self.state, {"tracklistId": "tr1", "details": {"id": "!"}})[0], 400
+            ih.handle_internal_tracked_result(
+                self.state, {"tracklistId": "tr1", "details": "bad"}
+            )[0],
+            400,
+        )
+        self.assertEqual(
+            ih.handle_internal_tracked_result(
+                self.state, {"tracklistId": "tr1", "details": {"id": "!"}}
+            )[0],
+            400,
         )
         self.state.runner.process_tracked_release.return_value = "updated"
         code, res = ih.handle_internal_tracked_result(
-            self.state, {"tracklistId": "tr1", "details": {"id": "tr1", "title": "Mix"}, "sync": True}
+            self.state,
+            {
+                "tracklistId": "tr1",
+                "details": {"id": "tr1", "title": "Mix"},
+                "sync": True,
+            },
         )
         self.assertEqual((code, res["status"]), (200, "updated"))
 
         with patch.object(ih.threading, "Thread") as mock_thread:
             code, res = ih.handle_internal_tracked_result(
-                self.state, {"tracklistId": "tr1", "details": {"id": "tr1", "title": "Mix"}, "sync": False}
+                self.state,
+                {
+                    "tracklistId": "tr1",
+                    "details": {"id": "tr1", "title": "Mix"},
+                    "sync": False,
+                },
             )
             self.assertEqual((code, res["status"]), (200, "scheduled"))
             bg_target = mock_thread.call_args.kwargs["target"]
             bg_target()
-            self.state.runner.process_tracked_release.side_effect = RuntimeError("bg fail")
+            self.state.runner.process_tracked_release.side_effect = RuntimeError(
+                "bg fail"
+            )
             bg_target()
 
 
@@ -172,9 +260,15 @@ class SettingsRepoAndSchemaTests(unittest.TestCase):
 
                 # Cooldown source filter
                 store.set_enrich_cooldown(120, reason="rl", source="gha")
-                self.assertEqual(store.get_enrich_cooldown_remaining_seconds(source="local"), 0)
-                store.settings_repo.set_setting_json("enrich_cooldown_state", {"until": "bad", "source": "gha"})
-                self.assertEqual(store.get_enrich_cooldown_remaining_seconds(source="gha"), 0)
+                self.assertEqual(
+                    store.get_enrich_cooldown_remaining_seconds(source="local"), 0
+                )
+                store.settings_repo.set_setting_json(
+                    "enrich_cooldown_state", {"until": "bad", "source": "gha"}
+                )
+                self.assertEqual(
+                    store.get_enrich_cooldown_remaining_seconds(source="gha"), 0
+                )
 
                 # Feed cursor empty & cap > 40
                 store.save_feed_cursor(["", " "])
@@ -182,7 +276,11 @@ class SettingsRepoAndSchemaTests(unittest.TestCase):
                 self.assertEqual(len(store.get_feed_cursor()), 40)
 
                 # Cookies env parsing + corrupt stored + delete + sync error
-                with patch.dict(os.environ, {"YOUTUBE_COOKIES": ".youtube.com\tTRUE\t/\tTRUE\t0\ta\tb\n"}, clear=False):
+                with patch.dict(
+                    os.environ,
+                    {"YOUTUBE_COOKIES": ".youtube.com\tTRUE\t/\tTRUE\t0\ta\tb\n"},
+                    clear=False,
+                ):
                     ck = store.get_youtube_cookies()
                     self.assertIsNotNone(ck)
                     self.assertEqual(ck.line_count, 1)
@@ -190,26 +288,49 @@ class SettingsRepoAndSchemaTests(unittest.TestCase):
                 with patch.dict(os.environ, {"YOUTUBE_COOKIES": ""}, clear=False):
                     self.assertIsNone(store.get_youtube_cookies())
 
-                payload = CookiesPayload(content="# Netscape\n.youtube.com\tTRUE\n", line_count=1)
+                payload = CookiesPayload(
+                    content="# Netscape\n.youtube.com\tTRUE\n", line_count=1
+                )
                 store.save_youtube_cookies(payload)
                 self.assertTrue(Path(store.get_youtube_cookies_path()).exists())
                 store.save_youtube_cookies(None)
-                self.assertIsNone(store.settings_repo.sync_cookie_file(None, Path(tmp) / "x.txt"))
+                self.assertIsNone(
+                    store.settings_repo.sync_cookie_file(None, Path(tmp) / "x.txt")
+                )
                 with patch.object(Path, "write_text", side_effect=OSError("ro")):
-                    self.assertIsNone(store.settings_repo.sync_cookie_file(payload, Path(tmp) / "ro.txt"))
+                    self.assertIsNone(
+                        store.settings_repo.sync_cookie_file(
+                            payload, Path(tmp) / "ro.txt"
+                        )
+                    )
 
                 # Telegram override & MTProto
                 store.set_telegram_channel_id("@override")
-                with patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "t", "TELEGRAM_CHANNEL_ID": "@env"}, clear=False):
-                    self.assertEqual(store.get_telegram_credentials(), ("t", "@override"))
+                with patch.dict(
+                    os.environ,
+                    {"TELEGRAM_BOT_TOKEN": "t", "TELEGRAM_CHANNEL_ID": "@env"},
+                    clear=False,
+                ):
+                    self.assertEqual(
+                        store.get_telegram_credentials(), ("t", "@override")
+                    )
 
                 store.update_mtproto_session("")
-                with patch.dict(os.environ, {"TELEGRAM_API_ID": "bad", "TELEGRAM_API_HASH": ""}, clear=False):
+                with patch.dict(
+                    os.environ,
+                    {"TELEGRAM_API_ID": "bad", "TELEGRAM_API_HASH": ""},
+                    clear=False,
+                ):
                     store.update_mtproto_session("sess")
                     self.assertIsNone(store.get_mtproto_credentials())
-                store.settings_repo.set_setting_json("mtproto_config", {"apiId": 123, "apiHash": "h", "sessionString": "s1"})
+                store.settings_repo.set_setting_json(
+                    "mtproto_config",
+                    {"apiId": 123, "apiHash": "h", "sessionString": "s1"},
+                )
                 store.update_mtproto_session("s2")
-                self.assertEqual(store.get_mtproto_credentials()["session_string"], "s2")
+                self.assertEqual(
+                    store.get_mtproto_credentials()["session_string"], "s2"
+                )
             finally:
                 store.close()
 
@@ -225,7 +346,12 @@ class SettingsRepoAndSchemaTests(unittest.TestCase):
                     )
                     store.ctx.conn.commit()
                 init_schema(store.ctx)
-                cols = {r["name"] for r in store.ctx.conn.execute("PRAGMA table_info(jobs)").fetchall()}
+                cols = {
+                    r["name"]
+                    for r in store.ctx.conn.execute(
+                        "PRAGMA table_info(jobs)"
+                    ).fetchall()
+                }
                 self.assertIn("queue_order", cols)
                 self.assertIn("lease_until", cols)
 
@@ -241,7 +367,11 @@ class SettingsRepoAndSchemaTests(unittest.TestCase):
                     )
                     store.ctx.conn.execute(
                         "INSERT INTO history (tracklist_id, data, published_at) VALUES (?, ?, ?)",
-                        ("ok1", '{"title":"OK","tracklistUrl":"u","telegramMessageId":10}', "2026-12-20T00:00:00Z"),
+                        (
+                            "ok1",
+                            '{"title":"OK","tracklistUrl":"u","telegramMessageId":10}',
+                            "2026-12-20T00:00:00Z",
+                        ),
                     )
                     store.ctx.conn.commit()
                 cleanup_ghost_history(store.ctx)

@@ -103,7 +103,9 @@ class LocalStore:
     :class:`HistoryRepository`, and :class:`CacheRepository`.
     """
 
-    def __init__(self, data_dir: str | Path | None = None, db_path: str | Path | None = None) -> None:
+    def __init__(
+        self, data_dir: str | Path | None = None, db_path: str | Path | None = None
+    ) -> None:
         root_data = Path(data_dir) if data_dir is not None else Path.cwd() / "data"
         root_data.mkdir(parents=True, exist_ok=True)
         resolved_db = Path(db_path) if db_path is not None else root_data / "setcast.db"

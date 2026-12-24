@@ -32,7 +32,11 @@ class BrowserFallbackTests(unittest.TestCase):
         )
         self.assertEqual(
             parse_proxy_for_playwright("http://user:p%40ss@100.102.210.104:8080"),
-            {"server": "http://100.102.210.104:8080", "username": "user", "password": "p@ss"},
+            {
+                "server": "http://100.102.210.104:8080",
+                "username": "user",
+                "password": "p@ss",
+            },
         )
 
     def test_has_resolved_tracklist(self) -> None:
@@ -82,10 +86,13 @@ class BrowserFallbackTests(unittest.TestCase):
                 raise ImportError("no camoufox")
             return real_import(name, globals, locals, fromlist, level)
 
-        with patch.dict(
-            sys.modules,
-            {"camoucat": fake_cat_pkg, "camoucat.sync_api": fake_cat_sync},
-        ), patch("builtins.__import__", side_effect=_fake_import):
+        with (
+            patch.dict(
+                sys.modules,
+                {"camoucat": fake_cat_pkg, "camoucat.sync_api": fake_cat_sync},
+            ),
+            patch("builtins.__import__", side_effect=_fake_import),
+        ):
             self.assertIs(_import_camoufox(), sentinel_cat)
 
     def test_should_use_geoip(self) -> None:
@@ -103,13 +110,27 @@ class BrowserFallbackTests(unittest.TestCase):
             self.assertFalse(_should_use_geoip(proxy))
 
     def test_is_fatal_page_error(self) -> None:
-        self.assertTrue(_is_fatal_page_error(RuntimeError("Target page, context or browser has been closed")))
+        self.assertTrue(
+            _is_fatal_page_error(
+                RuntimeError("Target page, context or browser has been closed")
+            )
+        )
         self.assertTrue(_is_fatal_page_error(RuntimeError("TARGET CLOSED")))
         self.assertTrue(_is_fatal_page_error(RuntimeError("Browser has been closed.")))
-        self.assertTrue(_is_fatal_page_error(RuntimeError("WebSocket connection closed")))
-        self.assertFalse(_is_fatal_page_error(RuntimeError("Unable to retrieve content because the page is navigating")))
+        self.assertTrue(
+            _is_fatal_page_error(RuntimeError("WebSocket connection closed"))
+        )
+        self.assertFalse(
+            _is_fatal_page_error(
+                RuntimeError(
+                    "Unable to retrieve content because the page is navigating"
+                )
+            )
+        )
 
-    def test_fetch_html_with_browser_exits_on_fatal_and_retries_transient_error(self) -> None:
+    def test_fetch_html_with_browser_exits_on_fatal_and_retries_transient_error(
+        self,
+    ) -> None:
         class _FakeCtx:
             def __init__(self, page) -> None:
                 self._page = page
@@ -131,10 +152,18 @@ class BrowserFallbackTests(unittest.TestCase):
         fatal_page.url = "https://www.1001tracklists.com/tracklist/abc/set.html"
         fatal_page.content.side_effect = RuntimeError("Target closed")
 
-        with patch("backend.modules.catalog.scraping.browser_fetcher._import_camoufox", return_value=lambda **_kw: _FakeCtx(fatal_page)), patch(
-            "backend.modules.catalog.scraping.browser_fetcher.time.sleep"
-        ) as m_sleep:
-            status, final_url, html = fetch_html_with_browser(fatal_page.url, timeout_s=15.0)
+        with (
+            patch(
+                "backend.modules.catalog.scraping.browser_fetcher._import_camoufox",
+                return_value=lambda **_kw: _FakeCtx(fatal_page),
+            ),
+            patch(
+                "backend.modules.catalog.scraping.browser_fetcher.time.sleep"
+            ) as m_sleep,
+        ):
+            status, final_url, html = fetch_html_with_browser(
+                fatal_page.url, timeout_s=15.0
+            )
             self.assertEqual((status, final_url, html), (206, fatal_page.url, ""))
             m_sleep.assert_not_called()
             fatal_page.close.assert_called_once()
@@ -150,10 +179,18 @@ class BrowserFallbackTests(unittest.TestCase):
             '<html><div class="tlpItem">Track 1</div></html>',
         ]
 
-        with patch("backend.modules.catalog.scraping.browser_fetcher._import_camoufox", return_value=lambda **_kw: _FakeCtx(retry_page)), patch(
-            "backend.modules.catalog.scraping.browser_fetcher.time.sleep"
-        ) as m_sleep:
-            status, final_url, html = fetch_html_with_browser(retry_page.url, timeout_s=15.0)
+        with (
+            patch(
+                "backend.modules.catalog.scraping.browser_fetcher._import_camoufox",
+                return_value=lambda **_kw: _FakeCtx(retry_page),
+            ),
+            patch(
+                "backend.modules.catalog.scraping.browser_fetcher.time.sleep"
+            ) as m_sleep,
+        ):
+            status, final_url, html = fetch_html_with_browser(
+                retry_page.url, timeout_s=15.0
+            )
             self.assertEqual(status, 200)
             self.assertIn("tlpItem", html)
             m_sleep.assert_called_once()
@@ -162,22 +199,35 @@ class BrowserFallbackTests(unittest.TestCase):
     def test_scraper_uses_browser_fallback_on_turnstile_206(self) -> None:
         url = "https://www.1001tracklists.com/tracklist/svjxzb9/test-set.html"
         turnstile_html = "<html><div class='turnstile-container'></div></html>"
-        resolved_html = "<html><h1>DJ - Set</h1><div class='tlpItem'>Track 1</div></html>"
+        resolved_html = (
+            "<html><h1>DJ - Set</h1><div class='tlpItem'>Track 1</div></html>"
+        )
         fake_details = TracklistDetails(
             id="svjxzb9", url=url, title="DJ - Set", performer="DJ", set_title="Set"
         )
         sc = ScraperClient(proxy_url="http://100.102.210.104:8080")
-        with patch.object(sc, "throttled_fetch", return_value=(206, url, turnstile_html)), patch(
-            "backend.modules.catalog.scraping.browser_fetcher.is_browser_fallback_available", return_value=True
-        ), patch(
-            "backend.modules.catalog.scraping.browser_fetcher.fetch_html_with_browser",
-            return_value=(200, url, resolved_html),
-        ) as m_browser, patch(
-            "backend.modules.catalog.scraping.scraper.parse_tracklist_details_html", return_value=fake_details
+        with (
+            patch.object(
+                sc, "throttled_fetch", return_value=(206, url, turnstile_html)
+            ),
+            patch(
+                "backend.modules.catalog.scraping.browser_fetcher.is_browser_fallback_available",
+                return_value=True,
+            ),
+            patch(
+                "backend.modules.catalog.scraping.browser_fetcher.fetch_html_with_browser",
+                return_value=(200, url, resolved_html),
+            ) as m_browser,
+            patch(
+                "backend.modules.catalog.scraping.scraper.parse_tracklist_details_html",
+                return_value=fake_details,
+            ),
         ):
             details = sc.fetch_tracklist_details(url)
             self.assertEqual(details.id, "svjxzb9")
-            m_browser.assert_called_once_with(url, proxy_url="http://100.102.210.104:8080")
+            m_browser.assert_called_once_with(
+                url, proxy_url="http://100.102.210.104:8080"
+            )
             self.assertEqual(sc.rate_limit_remaining_seconds(), 0.0)
 
     def test_scraper_rate_limits_when_browser_fallback_still_blocked(self) -> None:
@@ -185,16 +235,26 @@ class BrowserFallbackTests(unittest.TestCase):
         turnstile_html = "<html><div class='turnstile-container'></div></html>"
         overuse_html = "<html>limited due to overuse</html>"
         sc = ScraperClient(proxy_url="http://100.102.210.104:8080")
-        with patch.object(sc, "throttled_fetch", return_value=(206, url, turnstile_html)), patch(
-            "backend.modules.catalog.scraping.browser_fetcher.is_browser_fallback_available", return_value=True
-        ), patch(
-            "backend.modules.catalog.scraping.browser_fetcher.fetch_html_with_browser",
-            return_value=(403, url, overuse_html),
+        with (
+            patch.object(
+                sc, "throttled_fetch", return_value=(206, url, turnstile_html)
+            ),
+            patch(
+                "backend.modules.catalog.scraping.browser_fetcher.is_browser_fallback_available",
+                return_value=True,
+            ),
+            patch(
+                "backend.modules.catalog.scraping.browser_fetcher.fetch_html_with_browser",
+                return_value=(403, url, overuse_html),
+            ),
         ):
             with self.assertRaises(RateLimitError) as ctx:
                 sc.fetch_tracklist_details(url)
             msg = str(ctx.exception)
-            self.assertIn("HTTP: HTTP 206, Cloudflare Turnstile → Camoufox: HTTP 403, limited due to overuse", msg)
+            self.assertIn(
+                "HTTP: HTTP 206, Cloudflare Turnstile → Camoufox: HTTP 403, limited due to overuse",
+                msg,
+            )
             self.assertGreater(sc.rate_limit_remaining_seconds(), 0.0)
 
             # Subsequent call while on cooldown includes remaining minutes and last reason
@@ -237,21 +297,30 @@ class BrowserFallbackTests(unittest.TestCase):
         page = MagicMock()
         page.frame_locator.side_effect = RuntimeError("cross-origin")
         widget = MagicMock()
-        widget.bounding_box.return_value = {"x": 100.0, "y": 200.0, "width": 300.0, "height": 65.0}
+        widget.bounding_box.return_value = {
+            "x": 100.0,
+            "y": 200.0,
+            "width": 300.0,
+            "height": 65.0,
+        }
         page.locator.return_value.first = widget
 
         clicked = _try_click_turnstile(page, wait_ms=500)
         self.assertTrue(clicked)
         page.mouse.click.assert_called_once_with(132.0, 232.5)
 
-    def test_scraper_triggers_browser_on_managed_challenge_and_reuses_cookies(self) -> None:
+    def test_scraper_triggers_browser_on_managed_challenge_and_reuses_cookies(
+        self,
+    ) -> None:
         from backend.modules.catalog.scraping.browser_fetcher import (
             _save_browser_session_cookies,
         )
 
         url = "https://www.1001tracklists.com/tracklist/svjxzb9/test-set.html"
         mc_html = "<html><title>Just a moment...</title><script>__cf_chl_opt={}</script></html>"
-        resolved_html = "<html><h1>DJ - Set</h1><div class='tlpItem'>Track 1</div></html>"
+        resolved_html = (
+            "<html><h1>DJ - Set</h1><div class='tlpItem'>Track 1</div></html>"
+        )
         fake_details = TracklistDetails(
             id="svjxzb9", url=url, title="DJ - Set", performer="DJ", set_title="Set"
         )
@@ -262,13 +331,20 @@ class BrowserFallbackTests(unittest.TestCase):
             user_agent="Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0",
             proxy_url=proxy,
         )
-        with patch.object(sc, "throttled_fetch", return_value=(403, url, mc_html)), patch(
-            "backend.modules.catalog.scraping.browser_fetcher.is_browser_fallback_available", return_value=True
-        ), patch(
-            "backend.modules.catalog.scraping.browser_fetcher.fetch_html_with_browser",
-            return_value=(200, url, resolved_html),
-        ) as m_browser, patch(
-            "backend.modules.catalog.scraping.scraper.parse_tracklist_details_html", return_value=fake_details
+        with (
+            patch.object(sc, "throttled_fetch", return_value=(403, url, mc_html)),
+            patch(
+                "backend.modules.catalog.scraping.browser_fetcher.is_browser_fallback_available",
+                return_value=True,
+            ),
+            patch(
+                "backend.modules.catalog.scraping.browser_fetcher.fetch_html_with_browser",
+                return_value=(200, url, resolved_html),
+            ) as m_browser,
+            patch(
+                "backend.modules.catalog.scraping.scraper.parse_tracklist_details_html",
+                return_value=fake_details,
+            ),
         ):
             sc.fetch_tracklist_details(url)
             m_browser.assert_called_once_with(url, proxy_url=proxy)
@@ -279,8 +355,12 @@ class BrowserFallbackTests(unittest.TestCase):
 
         # Next challenge on an uncached URL clears stale cf_clearance and restores chrome profile
         sc._details_cache.clear()
-        with patch.object(sc, "throttled_fetch", return_value=(206, url, mc_html)), patch(
-            "backend.modules.catalog.scraping.browser_fetcher.is_browser_fallback_available", return_value=False
+        with (
+            patch.object(sc, "throttled_fetch", return_value=(206, url, mc_html)),
+            patch(
+                "backend.modules.catalog.scraping.browser_fetcher.is_browser_fallback_available",
+                return_value=False,
+            ),
         ):
             with self.assertRaises(RateLimitError):
                 sc.fetch_tracklist_details(url, force_refresh=True)
@@ -297,10 +377,10 @@ class BrowserFallbackTests(unittest.TestCase):
         sc = ScraperClient(proxy_url="http://100.102.210.104:8080")
         fake_cffi = MagicMock()
         fake_cffi.request.side_effect = RuntimeError("proxy unreachable")
-        with patch("backend.modules.catalog.scraping.scraper.cffi_requests", fake_cffi), patch.dict(
-            os.environ, {"ALLOW_DIRECT_PROXY_FALLBACK": "0"}, clear=False
+        with (
+            patch("backend.modules.catalog.scraping.scraper.cffi_requests", fake_cffi),
+            patch.dict(os.environ, {"ALLOW_DIRECT_PROXY_FALLBACK": "0"}, clear=False),
         ):
             with self.assertRaises(RuntimeError):
                 sc._http_request("GET", "https://www.1001tracklists.com/", {})
             self.assertEqual(fake_cffi.request.call_count, 1)
-

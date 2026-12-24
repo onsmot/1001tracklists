@@ -11,7 +11,9 @@ from backend.core import AppSettings, TrackItem
 from backend.modules.catalog import sanitize_tracklist_cues
 
 
-def format_network_error(err: BaseException | str | None, target_url: str | None = None) -> str:
+def format_network_error(
+    err: BaseException | str | None, target_url: str | None = None
+) -> str:
     """Format an exception or error string with optional target URL and cause chain.
 
     Args:
@@ -99,7 +101,11 @@ def compact_tracks_text(text: str, max_html_len: int = 1010) -> tuple[str, int]:
         cue_m = re.match(r"^([\[(]?\d{1,3}:\d{2}(?::\d{2})?[\])]?)\s+(.+)$", line)
         num_m = re.match(r"^(\d{1,3}[.)])\s+(.+)$", line)
         prefix = cue_m.group(1) if cue_m else (num_m.group(1) if num_m else "")
-        title = cue_m.group(2).strip() if cue_m else (num_m.group(2).strip() if num_m else line)
+        title = (
+            cue_m.group(2).strip()
+            if cue_m
+            else (num_m.group(2).strip() if num_m else line)
+        )
         title = re.sub(
             r'\s*\((?:Original|Extended|Club|Vocal|Dub|Radio|Album|Remastered|12")\s+Mix\)',
             "",
@@ -118,7 +124,9 @@ def compact_tracks_text(text: str, max_html_len: int = 1010) -> tuple[str, int]:
             title,
             flags=re.I,
         )
-        title = re.sub(r"\s*\((?:feat\.|ft\.)\s*([^)]+)\)", r" ft. \1", title, flags=re.I)
+        title = re.sub(
+            r"\s*\((?:feat\.|ft\.)\s*([^)]+)\)", r" ft. \1", title, flags=re.I
+        )
         title = re.sub(r"\s{2,}", " ", title).strip()
         cleaned_lines.append(f"{prefix} {title}" if prefix else title)
 
@@ -223,7 +231,9 @@ def build_telegram_post_texts(
 
     if audio_message_url:
         lines.append("")
-        lines.append(f'<a href="{escape_html(audio_message_url)}">Аудио добавлено ↓</a>')
+        lines.append(
+            f'<a href="{escape_html(audio_message_url)}">Аудио добавлено ↓</a>'
+        )
     elif audio_missing:
         lines.append("")
         lines.append("Аудио пока нет — добавим, как появится.")

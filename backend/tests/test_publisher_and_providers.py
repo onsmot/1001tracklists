@@ -101,7 +101,9 @@ class PublisherBranchTests(unittest.TestCase):
                     cb(100, 100)
                     return 444
 
-                with patch.object(pub_mod, "send_audio_via_mtproto", side_effect=_fake_mtproto):
+                with patch.object(
+                    pub_mod, "send_audio_via_mtproto", side_effect=_fake_mtproto
+                ):
                     msg_id = pub_mod._send_single_audio(
                         token="tok",
                         channel_id="@ch",
@@ -127,7 +129,9 @@ class PublisherBranchTests(unittest.TestCase):
             audio.write_bytes(b"m4a")
             thumb.write_bytes(b"jpg")
             progress: list[str] = []
-            with patch.object(pub_mod, "telegram_multipart_upload", return_value={"message_id": 88}) as mock_up:
+            with patch.object(
+                pub_mod, "telegram_multipart_upload", return_value={"message_id": 88}
+            ) as mock_up:
                 msg_id = pub_mod._send_single_audio(
                     token="tok",
                     channel_id="@ch",
@@ -150,18 +154,32 @@ class PublisherBranchTests(unittest.TestCase):
     def test_try_send_comment_guards_and_error(self) -> None:
         self.assertIsNone(
             pub_mod._try_send_comment(
-                token="t", linked_chat_id=None, anchor_id=1, tracklist_html="hi", wait_for_forward=lambda _: (1, 2)
+                token="t",
+                linked_chat_id=None,
+                anchor_id=1,
+                tracklist_html="hi",
+                wait_for_forward=lambda _: (1, 2),
             )
         )
         self.assertIsNone(
             pub_mod._try_send_comment(
-                token="t", linked_chat_id="-100", anchor_id=1, tracklist_html="hi", wait_for_forward=lambda _: None
+                token="t",
+                linked_chat_id="-100",
+                anchor_id=1,
+                tracklist_html="hi",
+                wait_for_forward=lambda _: None,
             )
         )
-        with patch.object(pub_mod, "_send_comment_chunks", side_effect=RuntimeError("forbidden")):
+        with patch.object(
+            pub_mod, "_send_comment_chunks", side_effect=RuntimeError("forbidden")
+        ):
             self.assertIsNone(
                 pub_mod._try_send_comment(
-                    token="t", linked_chat_id="-100", anchor_id=1, tracklist_html="hi", wait_for_forward=lambda _: (-100, 9)
+                    token="t",
+                    linked_chat_id="-100",
+                    anchor_id=1,
+                    tracklist_html="hi",
+                    wait_for_forward=lambda _: (-100, 9),
                 )
             )
 
@@ -175,11 +193,17 @@ class PublisherBranchTests(unittest.TestCase):
 
             # photo_then_audio where comment fails -> editMessageCaption fallback
             with (
-                patch.object(pub_mod, "fetch_channel_chat_info", return_value=("-1001", None)),
                 patch.object(
-                    pub_mod, "telegram_multipart_upload", side_effect=[{"message_id": 1}, {"message_id": 2}]
+                    pub_mod, "fetch_channel_chat_info", return_value=("-1001", None)
                 ),
-                patch.object(pub_mod, "telegram_request", return_value={"ok": True}) as mock_req,
+                patch.object(
+                    pub_mod,
+                    "telegram_multipart_upload",
+                    side_effect=[{"message_id": 1}, {"message_id": 2}],
+                ),
+                patch.object(
+                    pub_mod, "telegram_request", return_value={"ok": True}
+                ) as mock_req,
             ):
                 res = pub_mod.publish_to_telegram(
                     token="tok",
@@ -198,11 +222,17 @@ class PublisherBranchTests(unittest.TestCase):
 
             # photo_then_audio fallback editMessageCaption raises -> swallowed
             with (
-                patch.object(pub_mod, "fetch_channel_chat_info", return_value=("-1001", None)),
                 patch.object(
-                    pub_mod, "telegram_multipart_upload", side_effect=[{"message_id": 1}, {"message_id": 2}]
+                    pub_mod, "fetch_channel_chat_info", return_value=("-1001", None)
                 ),
-                patch.object(pub_mod, "telegram_request", side_effect=RuntimeError("bad caption")),
+                patch.object(
+                    pub_mod,
+                    "telegram_multipart_upload",
+                    side_effect=[{"message_id": 1}, {"message_id": 2}],
+                ),
+                patch.object(
+                    pub_mod, "telegram_request", side_effect=RuntimeError("bad caption")
+                ),
             ):
                 res = pub_mod.publish_to_telegram(
                     token="tok",
@@ -219,8 +249,14 @@ class PublisherBranchTests(unittest.TestCase):
 
             # audio_with_tracklist fits in caption
             with (
-                patch.object(pub_mod, "fetch_channel_chat_info", return_value=("-1001", None)),
-                patch.object(pub_mod, "telegram_multipart_upload", return_value={"message_id": 11}),
+                patch.object(
+                    pub_mod, "fetch_channel_chat_info", return_value=("-1001", None)
+                ),
+                patch.object(
+                    pub_mod,
+                    "telegram_multipart_upload",
+                    return_value={"message_id": 11},
+                ),
             ):
                 res = pub_mod.publish_to_telegram(
                     token="tok",
@@ -237,9 +273,17 @@ class PublisherBranchTests(unittest.TestCase):
 
             # audio_with_tracklist overflow -> fallback reply to channel message
             with (
-                patch.object(pub_mod, "fetch_channel_chat_info", return_value=("-1001", None)),
-                patch.object(pub_mod, "telegram_multipart_upload", return_value={"message_id": 12}),
-                patch.object(pub_mod, "telegram_request", return_value={"message_id": 13}),
+                patch.object(
+                    pub_mod, "fetch_channel_chat_info", return_value=("-1001", None)
+                ),
+                patch.object(
+                    pub_mod,
+                    "telegram_multipart_upload",
+                    return_value={"message_id": 12},
+                ),
+                patch.object(
+                    pub_mod, "telegram_request", return_value={"message_id": 13}
+                ),
             ):
                 res = pub_mod.publish_to_telegram(
                     token="tok",
@@ -256,8 +300,14 @@ class PublisherBranchTests(unittest.TestCase):
 
             # else mode (default caption mode)
             with (
-                patch.object(pub_mod, "fetch_channel_chat_info", return_value=("-1001", None)),
-                patch.object(pub_mod, "telegram_multipart_upload", return_value={"message_id": 21}),
+                patch.object(
+                    pub_mod, "fetch_channel_chat_info", return_value=("-1001", None)
+                ),
+                patch.object(
+                    pub_mod,
+                    "telegram_multipart_upload",
+                    return_value={"message_id": 21},
+                ),
             ):
                 res = pub_mod.publish_to_telegram(
                     token="tok",
@@ -274,8 +324,14 @@ class PublisherBranchTests(unittest.TestCase):
 
             # Text-only post with linked chat comment
             with (
-                patch.object(pub_mod, "fetch_channel_chat_info", return_value=("-1001", "-1002")),
-                patch.object(pub_mod, "telegram_request", side_effect=[{"message_id": 31}, {"message_id": 32}]),
+                patch.object(
+                    pub_mod, "fetch_channel_chat_info", return_value=("-1001", "-1002")
+                ),
+                patch.object(
+                    pub_mod,
+                    "telegram_request",
+                    side_effect=[{"message_id": 31}, {"message_id": 32}],
+                ),
             ):
                 res = pub_mod.publish_to_telegram(
                     token="tok",
@@ -295,8 +351,12 @@ class PublisherBranchTests(unittest.TestCase):
 
             # No primary message delivered -> RuntimeError
             with (
-                patch.object(pub_mod, "fetch_channel_chat_info", return_value=("-1001", None)),
-                patch.object(pub_mod, "telegram_multipart_upload", return_value={"message_id": 0}),
+                patch.object(
+                    pub_mod, "fetch_channel_chat_info", return_value=("-1001", None)
+                ),
+                patch.object(
+                    pub_mod, "telegram_multipart_upload", return_value={"message_id": 0}
+                ),
             ):
                 with self.assertRaisesRegex(RuntimeError, "ни одного сообщения"):
                     pub_mod.publish_to_telegram(
@@ -333,10 +393,17 @@ class PublisherBranchTests(unittest.TestCase):
             p2.write_bytes(b"2")
 
             # Non-photo mode, multi-part, compacted long tracklist replaces old messages target
-            old_target = TelegramTracklistTarget(chat_id="-100999", placement="messages", message_ids=[77])
-            rec_audio = _record(publish_mode="audio_with_tracklist", telegram_tracklist_target=old_target)
+            old_target = TelegramTracklistTarget(
+                chat_id="-100999", placement="messages", message_ids=[77]
+            )
+            rec_audio = _record(
+                publish_mode="audio_with_tracklist",
+                telegram_tracklist_target=old_target,
+            )
             with (
-                patch.object(pub_mod, "fetch_channel_chat_info", return_value=("", None)),
+                patch.object(
+                    pub_mod, "fetch_channel_chat_info", return_value=("", None)
+                ),
                 patch.object(pub_mod, "_send_single_audio", side_effect=[101, 102]),
                 patch.object(pub_mod, "delete_telegram_messages") as mock_del,
             ):
@@ -356,12 +423,24 @@ class PublisherBranchTests(unittest.TestCase):
             mock_del.assert_called_once_with("t", "-100999", [77])
 
             # Photo mode swallows safe_edit_caption and comment duplication errors
-            rec_photo = _record(publish_mode="photo_then_audio", telegram_photo_message_id=10)
+            rec_photo = _record(
+                publish_mode="photo_then_audio", telegram_photo_message_id=10
+            )
             with (
-                patch.object(pub_mod, "fetch_channel_chat_info", return_value=("-100123", "-100999")),
+                patch.object(
+                    pub_mod,
+                    "fetch_channel_chat_info",
+                    return_value=("-100123", "-100999"),
+                ),
                 patch.object(pub_mod, "_send_single_audio", return_value=201),
-                patch.object(pub_mod, "safe_edit_caption", side_effect=RuntimeError("edit fail")),
-                patch.object(pub_mod, "_send_comment_chunks", side_effect=RuntimeError("comment fail")),
+                patch.object(
+                    pub_mod, "safe_edit_caption", side_effect=RuntimeError("edit fail")
+                ),
+                patch.object(
+                    pub_mod,
+                    "_send_comment_chunks",
+                    side_effect=RuntimeError("comment fail"),
+                ),
             ):
                 res = pub_mod.attach_audio_to_published_post(
                     token="t",
@@ -381,9 +460,15 @@ class SearchProvidersBranchTests(unittest.TestCase):
     def test_hearthis_provider(self) -> None:
         prov = HearThisProvider()
         ctx = SearchContext(query="dj mix", title="Mix")
-        with patch("backend.modules.audio.search.providers.fetch_json", side_effect=RuntimeError("net")):
+        with patch(
+            "backend.modules.audio.search.providers.fetch_json",
+            side_effect=RuntimeError("net"),
+        ):
             self.assertEqual(prov.search(ctx), [])
-        with patch("backend.modules.audio.search.providers.fetch_json", return_value={"not": "list"}):
+        with patch(
+            "backend.modules.audio.search.providers.fetch_json",
+            return_value={"not": "list"},
+        ):
             self.assertEqual(prov.search(ctx), [])
         payload = [
             "bad",
@@ -395,7 +480,9 @@ class SearchProvidersBranchTests(unittest.TestCase):
                 "duration": "3600",
             },
         ]
-        with patch("backend.modules.audio.search.providers.fetch_json", return_value=payload):
+        with patch(
+            "backend.modules.audio.search.providers.fetch_json", return_value=payload
+        ):
             rows = prov.search(ctx)
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["uploader"], "dj")
@@ -403,33 +490,61 @@ class SearchProvidersBranchTests(unittest.TestCase):
 
     def test_mixcloud_provider(self) -> None:
         prov = MixcloudProvider()
-        ctx = SearchContext(query="custom query", performer="DJ", title="DJ - Set 2026", date="2026-01-01")
-        with patch("backend.modules.audio.search.providers.fetch_json", side_effect=RuntimeError("err")):
+        ctx = SearchContext(
+            query="custom query",
+            performer="DJ",
+            title="DJ - Set 2026",
+            date="2026-01-01",
+        )
+        with patch(
+            "backend.modules.audio.search.providers.fetch_json",
+            side_effect=RuntimeError("err"),
+        ):
             self.assertEqual(prov.search(ctx), [])
-        with patch("backend.modules.audio.search.providers.fetch_json", return_value={"data": "nope"}):
+        with patch(
+            "backend.modules.audio.search.providers.fetch_json",
+            return_value={"data": "nope"},
+        ):
             self.assertEqual(prov.search(ctx), [])
         rows_data = {
             "data": [
                 "skip",
                 {"name": "no url"},
-                {"url": "https://www.mixcloud.com/a/1/", "name": "Set 1", "user": {"name": "DJ"}, "audio_length": 3600},
+                {
+                    "url": "https://www.mixcloud.com/a/1/",
+                    "name": "Set 1",
+                    "user": {"name": "DJ"},
+                    "audio_length": 3600,
+                },
                 {"url": "https://www.mixcloud.com/a/1/", "name": "Dup"},
                 *[
-                    {"url": f"https://www.mixcloud.com/a/{i}/", "name": f"Set {i}", "user": {}, "audio_length": 1800}
+                    {
+                        "url": f"https://www.mixcloud.com/a/{i}/",
+                        "name": f"Set {i}",
+                        "user": {},
+                        "audio_length": 1800,
+                    }
                     for i in range(2, 8)
                 ],
             ]
         }
-        with patch("backend.modules.audio.search.providers.fetch_json", return_value=rows_data):
+        with patch(
+            "backend.modules.audio.search.providers.fetch_json", return_value=rows_data
+        ):
             rows = prov.search(ctx)
         self.assertGreaterEqual(len(rows), 6)
 
     def test_apple_podcasts_provider(self) -> None:
         prov = ApplePodcastsProvider()
         ctx = SearchContext(query="radio show", title="Show")
-        with patch("backend.modules.audio.search.providers.fetch_json", side_effect=RuntimeError("err")):
+        with patch(
+            "backend.modules.audio.search.providers.fetch_json",
+            side_effect=RuntimeError("err"),
+        ):
             self.assertEqual(prov.search(ctx), [])
-        with patch("backend.modules.audio.search.providers.fetch_json", return_value=[]):
+        with patch(
+            "backend.modules.audio.search.providers.fetch_json", return_value=[]
+        ):
             self.assertEqual(prov.search(ctx), [])
         data = {
             "results": [
@@ -449,7 +564,9 @@ class SearchProvidersBranchTests(unittest.TestCase):
                 },
             ]
         }
-        with patch("backend.modules.audio.search.providers.fetch_json", return_value=data):
+        with patch(
+            "backend.modules.audio.search.providers.fetch_json", return_value=data
+        ):
             rows = prov.search(ctx)
         self.assertEqual(len(rows), 2)
         self.assertEqual(rows[0]["platform"], "direct")
@@ -458,33 +575,68 @@ class SearchProvidersBranchTests(unittest.TestCase):
         self.assertIsNone(rows[1]["durationSeconds"])
 
     def test_ytdlp_provider_error_and_edge_cases(self) -> None:
-        prov = YtDlpSearchProvider(platform="soundcloud", label="SoundCloud", search_prefix="scsearch5")
+        prov = YtDlpSearchProvider(
+            platform="soundcloud", label="SoundCloud", search_prefix="scsearch5"
+        )
         ctx = SearchContext(query="dj mix", title="Mix")
         with (
-            patch("backend.modules.audio.search.providers._find_yt_dlp", return_value=["yt-dlp"]),
-            patch("backend.modules.audio.search.providers.subprocess.run", return_value=SimpleNamespace(returncode=1, stdout="")),
-        ):
-            self.assertEqual(prov.search(ctx), [])
-        with (
-            patch("backend.modules.audio.search.providers._find_yt_dlp", return_value=["yt-dlp"]),
-            patch("backend.modules.audio.search.providers.subprocess.run", side_effect=OSError("missing")),
-        ):
-            self.assertEqual(prov.search(ctx), [])
-        with (
-            patch("backend.modules.audio.search.providers._find_yt_dlp", return_value=["yt-dlp"]),
+            patch(
+                "backend.modules.audio.search.providers._find_yt_dlp",
+                return_value=["yt-dlp"],
+            ),
             patch(
                 "backend.modules.audio.search.providers.subprocess.run",
-                return_value=SimpleNamespace(returncode=0, stdout=json.dumps({"entries": "bad"})),
+                return_value=SimpleNamespace(returncode=1, stdout=""),
             ),
         ):
             self.assertEqual(prov.search(ctx), [])
         with (
-            patch("backend.modules.audio.search.providers._find_yt_dlp", return_value=["yt-dlp"]),
+            patch(
+                "backend.modules.audio.search.providers._find_yt_dlp",
+                return_value=["yt-dlp"],
+            ),
+            patch(
+                "backend.modules.audio.search.providers.subprocess.run",
+                side_effect=OSError("missing"),
+            ),
+        ):
+            self.assertEqual(prov.search(ctx), [])
+        with (
+            patch(
+                "backend.modules.audio.search.providers._find_yt_dlp",
+                return_value=["yt-dlp"],
+            ),
+            patch(
+                "backend.modules.audio.search.providers.subprocess.run",
+                return_value=SimpleNamespace(
+                    returncode=0, stdout=json.dumps({"entries": "bad"})
+                ),
+            ),
+        ):
+            self.assertEqual(prov.search(ctx), [])
+        with (
+            patch(
+                "backend.modules.audio.search.providers._find_yt_dlp",
+                return_value=["yt-dlp"],
+            ),
             patch(
                 "backend.modules.audio.search.providers.subprocess.run",
                 return_value=SimpleNamespace(
                     returncode=0,
-                    stdout=json.dumps({"entries": ["bad", {"title": "no url"}, {"webpage_url": "https://soundcloud.com/a/b", "title": "SC Mix", "channel": "CH", "duration": 120}]}),
+                    stdout=json.dumps(
+                        {
+                            "entries": [
+                                "bad",
+                                {"title": "no url"},
+                                {
+                                    "webpage_url": "https://soundcloud.com/a/b",
+                                    "title": "SC Mix",
+                                    "channel": "CH",
+                                    "duration": 120,
+                                },
+                            ]
+                        }
+                    ),
                 ),
             ),
         ):

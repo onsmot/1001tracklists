@@ -17,7 +17,11 @@ def api_request(
     timeout_s: float = 30.0,
 ) -> dict[str, Any]:
     url = f"{base_url.rstrip('/')}{path}"
-    data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
+    data = (
+        json.dumps(body, ensure_ascii=False).encode("utf-8")
+        if body is not None
+        else None
+    )
     headers = {
         "Authorization": f"Bearer {token}",
         "Accept": "application/json",
@@ -32,4 +36,6 @@ def api_request(
             return json.loads(raw) if raw else {}
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")[:300]
-        raise RuntimeError(f"VPS API {method} {path} returned HTTP {exc.code}: {detail}") from exc
+        raise RuntimeError(
+            f"VPS API {method} {path} returned HTTP {exc.code}: {detail}"
+        ) from exc

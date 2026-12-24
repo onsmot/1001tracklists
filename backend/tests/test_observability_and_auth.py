@@ -25,8 +25,12 @@ from backend.observability import alerts, metrics
 from backend.storage import LocalStore
 
 
-def _build_signed_init_data(bot_token: str, user: dict | str | None = None, auth_date: int | None = None) -> str:
-    params: dict[str, str] = {"auth_date": str(int(time.time()) if auth_date is None else auth_date)}
+def _build_signed_init_data(
+    bot_token: str, user: dict | str | None = None, auth_date: int | None = None
+) -> str:
+    params: dict[str, str] = {
+        "auth_date": str(int(time.time()) if auth_date is None else auth_date)
+    }
     if user is not None:
         params["user"] = json.dumps(user) if isinstance(user, dict) else user
     dcs = "\n".join(f"{k}={params[k]}" for k in sorted(params))
@@ -52,7 +56,9 @@ class AuthTests(unittest.TestCase):
         self.assertIsNone(verify_telegram_init_data("auth_date=123", token))
         self.assertIsNone(verify_telegram_init_data("auth_date=bad&hash=abc", token))
 
-        expired = _build_signed_init_data(token, user={"id": 42}, auth_date=int(time.time()) - 90000)
+        expired = _build_signed_init_data(
+            token, user={"id": 42}, auth_date=int(time.time()) - 90000
+        )
         self.assertIsNone(verify_telegram_init_data(expired, token))
 
         valid = _build_signed_init_data(token, user={"id": 42, "username": "dj"})
@@ -116,14 +122,18 @@ class ObservabilityMetricsTests(unittest.TestCase):
         self.assertTrue(metrics.is_loopback_client("127.0.0.1"))
         self.assertTrue(metrics.is_loopback_client("::1"))
         self.assertTrue(metrics.is_loopback_client("::ffff:127.0.0.1"))
-        self.assertFalse(metrics.is_loopback_client("127.0.0.1", forwarded_for="1.2.3.4"))
+        self.assertFalse(
+            metrics.is_loopback_client("127.0.0.1", forwarded_for="1.2.3.4")
+        )
         self.assertFalse(metrics.is_loopback_client("10.0.0.1"))
         self.assertEqual(metrics._prom_label('a\\"b\nc'), 'a\\\\\\"bc')
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             status = root / "status"
-            status.write_text("Name:\tpy\nPPid:\t10\nVmRSS:\t2048 kB\n", encoding="utf-8")
+            status.write_text(
+                "Name:\tpy\nPPid:\t10\nVmRSS:\t2048 kB\n", encoding="utf-8"
+            )
             self.assertEqual(metrics._parse_proc_status_rss(status), (10, 2048 * 1024))
             self.assertEqual(metrics._parse_proc_status_rss(root / "missing"), (0, 0))
 
@@ -206,31 +216,67 @@ class ObservabilityMetricsTests(unittest.TestCase):
                 self.assertIn("setcast_history_total 2", text)
                 self.assertIn("setcast_history_missing_audio 1", text)
                 self.assertIn("setcast_tracked_missing_both 1", text)
-                self.assertIn('setcast_history_by_platform{platform="soundcloud"} 1', text)
+                self.assertIn(
+                    'setcast_history_by_platform{platform="soundcloud"} 1', text
+                )
                 self.assertIn('setcast_history_by_platform{platform="direct"} 1', text)
-                self.assertIn('setcast_scraper_requests_total{role="enricher",route="proxy",outcome="ok"} 7', text)
-                self.assertIn('setcast_camoufox_total{role="enricher",outcome="resolved"} 2', text)
+                self.assertIn(
+                    'setcast_scraper_requests_total{role="enricher",route="proxy",outcome="ok"} 7',
+                    text,
+                )
+                self.assertIn(
+                    'setcast_camoufox_total{role="enricher",outcome="resolved"} 2', text
+                )
 
-                state.scraper.metrics_snapshot.return_value = {"requests": {}, "camoufox": {}}
+                state.scraper.metrics_snapshot.return_value = {
+                    "requests": {},
+                    "camoufox": {},
+                }
                 empty_text = metrics.render_prometheus_metrics(state)
-                self.assertIn('setcast_scraper_requests_total{role="enricher",route="proxy",outcome="ok"} 0', empty_text)
-                self.assertIn('setcast_camoufox_total{role="enricher",outcome="overuse"} 0', empty_text)
+                self.assertIn(
+                    'setcast_scraper_requests_total{role="enricher",route="proxy",outcome="ok"} 0',
+                    empty_text,
+                )
+                self.assertIn(
+                    'setcast_camoufox_total{role="enricher",outcome="overuse"} 0',
+                    empty_text,
+                )
             finally:
                 store.close()
 
 
 class ObservabilityAlertsTests(unittest.TestCase):
     def test_format_and_handle_grafana_alerts(self) -> None:
-        self.assertIn("🔴 <b>SetCast Alert</b>", alerts.format_grafana_alert_telegram_html({}))
-        self.assertIn("✅ <b>Recovered</b>", alerts.format_grafana_alert_telegram_html({"status": "resolved", "title": "Recovered"}))
-        self.assertEqual(alerts.format_grafana_alert_telegram_html({"alerts": ["bad"]}), "🔴 <b>SetCast Alert</b>")
+        self.assertIn(
+            "🔴 <b>SetCast Alert</b>", alerts.format_grafana_alert_telegram_html({})
+        )
+        self.assertIn(
+            "✅ <b>Recovered</b>",
+            alerts.format_grafana_alert_telegram_html(
+                {"status": "resolved", "title": "Recovered"}
+            ),
+        )
+        self.assertEqual(
+            alerts.format_grafana_alert_telegram_html({"alerts": ["bad"]}),
+            "🔴 <b>SetCast Alert</b>",
+        )
 
-        formatted = alerts.format_grafana_alert_telegram_html({
-            "alerts": [
-                {"status": "firing", "labels": {"alertname": "High <RAM>"}, "annotations": {"summary": "95% used"}},
-                {"status": "resolved", "labels": {"alertname": "API Down"}, "annotations": {"description": "Back up"}},
-            ]
-        })
+        formatted = alerts.format_grafana_alert_telegram_html(
+            {
+                "alerts": [
+                    {
+                        "status": "firing",
+                        "labels": {"alertname": "High <RAM>"},
+                        "annotations": {"summary": "95% used"},
+                    },
+                    {
+                        "status": "resolved",
+                        "labels": {"alertname": "API Down"},
+                        "annotations": {"description": "Back up"},
+                    },
+                ]
+            }
+        )
         self.assertIn("High &lt;RAM&gt;", formatted)
         self.assertIn("95% used", formatted)
         self.assertIn("✅ Восстановлено: API Down", formatted)
@@ -246,7 +292,9 @@ class ObservabilityAlertsTests(unittest.TestCase):
         state.store.get_telegram_credentials.return_value = ("bot-tok", "@chan")
         state.admin_chat_id = "111, 222"
         with patch.object(alerts, "notify_telegram_chat") as mock_notify:
-            code, body = alerts.handle_grafana_alert(state, {"status": "firing", "title": "Disk Full"})
+            code, body = alerts.handle_grafana_alert(
+                state, {"status": "firing", "title": "Disk Full"}
+            )
             self.assertEqual(code, 200)
             self.assertEqual(body, {"ok": True, "delivered": 2})
             self.assertEqual(mock_notify.call_count, 2)

@@ -25,7 +25,12 @@ DEFAULT_PROVIDERS: tuple[AudioSearchProvider, ...] = (
     HearThisProvider(),
     MixcloudProvider(),
     ApplePodcastsProvider(),
-    YtDlpSearchProvider(platform="soundcloud", label="SoundCloud", search_prefix="scsearch5", platform_bonus=4.0),
+    YtDlpSearchProvider(
+        platform="soundcloud",
+        label="SoundCloud",
+        search_prefix="scsearch5",
+        platform_bonus=4.0,
+    ),
     YtDlpSearchProvider(
         platform="youtube",
         label="YouTube",
@@ -143,7 +148,10 @@ def search_audio_candidates(
         )
 
     scored.sort(
-        key=lambda c: (c["score"] + _PLATFORM_BONUS.get(c["platform"], 0.0), c["score"]),
+        key=lambda c: (
+            c["score"] + _PLATFORM_BONUS.get(c["platform"], 0.0),
+            c["score"],
+        ),
         reverse=True,
     )
     return scored[:max_results]

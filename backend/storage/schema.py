@@ -88,10 +88,19 @@ CREATE TABLE IF NOT EXISTS tracklist_cache (
 """
 
 _JOB_COLUMN_MIGRATIONS: tuple[tuple[str, str], ...] = (
-    ("queue_order", "ALTER TABLE jobs ADD COLUMN queue_order INTEGER NOT NULL DEFAULT 0"),
+    (
+        "queue_order",
+        "ALTER TABLE jobs ADD COLUMN queue_order INTEGER NOT NULL DEFAULT 0",
+    ),
     ("batch_id", "ALTER TABLE jobs ADD COLUMN batch_id TEXT"),
-    ("retry_count", "ALTER TABLE jobs ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0"),
-    ("max_retries", "ALTER TABLE jobs ADD COLUMN max_retries INTEGER NOT NULL DEFAULT 2"),
+    (
+        "retry_count",
+        "ALTER TABLE jobs ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0",
+    ),
+    (
+        "max_retries",
+        "ALTER TABLE jobs ADD COLUMN max_retries INTEGER NOT NULL DEFAULT 2",
+    ),
     ("next_retry_at", "ALTER TABLE jobs ADD COLUMN next_retry_at TEXT"),
     ("lease_until", "ALTER TABLE jobs ADD COLUMN lease_until TEXT"),
 )
@@ -102,12 +111,15 @@ def init_schema(ctx: DatabaseContext) -> None:
     with ctx.lock:
         ctx.conn.executescript(SCHEMA_SQL)
         existing_cols = {
-            row["name"] for row in ctx.conn.execute("PRAGMA table_info(jobs)").fetchall()
+            row["name"]
+            for row in ctx.conn.execute("PRAGMA table_info(jobs)").fetchall()
         }
         for col_name, ddl in _JOB_COLUMN_MIGRATIONS:
             if col_name not in existing_cols:
                 ctx.conn.execute(ddl)
-        ctx.conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_queue ON jobs(status, queue_order ASC)")
+        ctx.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_jobs_queue ON jobs(status, queue_order ASC)"
+        )
         ctx.conn.commit()
 
 
@@ -130,9 +142,15 @@ def cleanup_ghost_history(ctx: DatabaseContext) -> None:
                 )
                 if not has_tg:
                     tid = row["tracklist_id"]
-                    ctx.conn.execute("DELETE FROM history WHERE tracklist_id = ?", (tid,))
-                    ctx.conn.execute("DELETE FROM tracked_releases WHERE tracklist_id = ?", (tid,))
-                    ctx.conn.execute("DELETE FROM seen_tracklists WHERE tracklist_id = ?", (tid,))
+                    ctx.conn.execute(
+                        "DELETE FROM history WHERE tracklist_id = ?", (tid,)
+                    )
+                    ctx.conn.execute(
+                        "DELETE FROM tracked_releases WHERE tracklist_id = ?", (tid,)
+                    )
+                    ctx.conn.execute(
+                        "DELETE FROM seen_tracklists WHERE tracklist_id = ?", (tid,)
+                    )
                     continue
                 now = row["published_at"] or utc_now_iso()
                 ctx.conn.execute(

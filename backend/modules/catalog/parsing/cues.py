@@ -75,7 +75,11 @@ def sanitize_tracklist_cues(tracks: list[TrackItem]) -> list[TrackItem]:
     """
     normalized: list[TrackItem] = []
     for t in tracks:
-        cue_sec = t.cue_seconds if t.cue_seconds is not None else parse_cue_text_to_seconds(t.cue_formatted)
+        cue_sec = (
+            t.cue_seconds
+            if t.cue_seconds is not None
+            else parse_cue_text_to_seconds(t.cue_formatted)
+        )
         normalized.append(
             TrackItem(
                 position=t.position,
@@ -85,7 +89,9 @@ def sanitize_tracklist_cues(tracks: list[TrackItem]) -> list[TrackItem]:
                 label=t.label,
             )
         )
-    has_positive = any(t.cue_seconds is not None and t.cue_seconds > 0 for t in normalized)
+    has_positive = any(
+        t.cue_seconds is not None and t.cue_seconds > 0 for t in normalized
+    )
     result: list[TrackItem] = []
     for idx, t in enumerate(normalized):
         is_placeholder_zero = t.cue_seconds == 0 and (not has_positive or idx > 0)

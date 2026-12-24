@@ -73,7 +73,9 @@ def assert_safe_tracklist_url(raw_url: str) -> str:
         raise ValueError("Разрешены только HTTP/HTTPS ссылки.")
     host = (parsed.hostname or "").lower()
     if host not in ALLOWED_TRACKLIST_HOSTS:
-        raise ValueError("Разрешены только ссылки с домена 1001tracklists.com или 1001.tl.")
+        raise ValueError(
+            "Разрешены только ссылки с домена 1001tracklists.com или 1001.tl."
+        )
     return urllib.parse.urlunsplit(parsed)
 
 
@@ -124,7 +126,9 @@ def validate_proxy_url(raw_url: str) -> str:
     try:
         parsed = urllib.parse.urlsplit(trimmed)
     except Exception as exc:
-        raise ValueError("Некорректный формат прокси. Пример: http://user:pass@ip:port") from exc
+        raise ValueError(
+            "Некорректный формат прокси. Пример: http://user:pass@ip:port"
+        ) from exc
     if parsed.scheme not in ("http", "https"):
         raise ValueError("Поддерживаются только http:// и https:// прокси.")
     host = (parsed.hostname or "").lower()

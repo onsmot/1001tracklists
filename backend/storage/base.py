@@ -131,7 +131,9 @@ class BaseRepository:
         factory: Callable[[dict[str, Any]], T],
     ) -> T | None:
         """Fetch a single JSON-serialized dataclass model from ``table`` by primary key."""
-        row = self.fetch_one(f"SELECT data FROM {table} WHERE {pk_col} = ? LIMIT 1", (pk_value,))
+        row = self.fetch_one(
+            f"SELECT data FROM {table} WHERE {pk_col} = ? LIMIT 1", (pk_value,)
+        )
         if not row:
             return None
         try:

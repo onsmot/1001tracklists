@@ -85,11 +85,17 @@ def _try_send_comment(
     if not tracklist_html or not anchor_id:
         return None
     if not linked_chat_id:
-        logger.warning("Комментарий для поста %s пропущен: у канала не привязана группа обсуждений (linked_chat_id=None)", anchor_id)
+        logger.warning(
+            "Комментарий для поста %s пропущен: у канала не привязана группа обсуждений (linked_chat_id=None)",
+            anchor_id,
+        )
         return None
     forwarded = wait_for_forward(anchor_id)
     if not forwarded:
-        logger.warning("Таймаут ожидания автопересылки Telegram для поста %s — перенос треклиста в подпись", anchor_id)
+        logger.warning(
+            "Таймаут ожидания автопересылки Telegram для поста %s — перенос треклиста в подпись",
+            anchor_id,
+        )
         return None
     d_chat, d_msg = forwarded
     try:
@@ -155,7 +161,9 @@ def _send_single_audio(
                 "Укажите TELEGRAM_API_ID и TELEGRAM_API_HASH для загрузки через MTProto до 2 ГБ."
             )
         if on_progress:
-            on_progress(f"Отправка через MTProto{part_label}: 0% (0.0 / {size_mb:.1f} МБ)...")
+            on_progress(
+                f"Отправка через MTProto{part_label}: 0% (0.0 / {size_mb:.1f} МБ)..."
+            )
         started = time.monotonic()
         last_report = [0.0]
 
@@ -279,9 +287,17 @@ def publish_to_telegram(
     tracklist_target: TelegramTracklistTarget | None = None
 
     def wait_for_forward(anchor_id: int) -> tuple[int, int] | None:
-        return forward_resolver(numeric_channel_id, anchor_id) if forward_resolver is not None else None
+        return (
+            forward_resolver(numeric_channel_id, anchor_id)
+            if forward_resolver is not None
+            else None
+        )
 
-    if publish_mode == "photo_then_audio" and cover_hq_path and Path(cover_hq_path).exists():
+    if (
+        publish_mode == "photo_then_audio"
+        and cover_hq_path
+        and Path(cover_hq_path).exists()
+    ):
         if on_progress:
             on_progress("Отправка обложки в Telegram...")
         photo_fields = {"chat_id": channel_id, "parse_mode": "HTML"}
@@ -352,7 +368,11 @@ def publish_to_telegram(
                             message_ids=[first_audio_msg_id],
                         )
                     except Exception as exc:
-                        logger.warning("Fallback editMessageCaption failed for %s: %s", first_audio_msg_id, exc)
+                        logger.warning(
+                            "Fallback editMessageCaption failed for %s: %s",
+                            first_audio_msg_id,
+                            exc,
+                        )
 
     elif publish_mode == "audio_with_tracklist":
         fits_caption = len(full_caption_html) <= 1024
@@ -364,7 +384,9 @@ def publish_to_telegram(
             set_title=details.set_title,
             performer=details.performer,
             duration_seconds=duration_seconds,
-            caption_for_part=lambda idx, pt: (full_caption_html if fits_caption else header_html) if idx == 0 else pt,
+            caption_for_part=lambda idx, pt: (
+                (full_caption_html if fits_caption else header_html) if idx == 0 else pt
+            ),
             mtproto=mtproto,
             on_session_updated=on_session_updated,
             on_progress=on_progress,
@@ -387,7 +409,9 @@ def publish_to_telegram(
                 wait_for_forward=wait_for_forward,
             )
             if tracklist_target is None:
-                tracklist_target = _send_comment_chunks(token, channel_id, first_audio_msg_id, tracklist_html)
+                tracklist_target = _send_comment_chunks(
+                    token, channel_id, first_audio_msg_id, tracklist_html
+                )
 
     else:
         first_audio_msg_id = _send_audio_parts(
@@ -398,7 +422,9 @@ def publish_to_telegram(
             set_title=details.set_title,
             performer=details.performer,
             duration_seconds=duration_seconds,
-            caption_for_part=lambda idx, pt: full_caption_html[:1024] if idx == 0 else pt,
+            caption_for_part=lambda idx, pt: (
+                full_caption_html[:1024] if idx == 0 else pt
+            ),
             mtproto=mtproto,
             on_session_updated=on_session_updated,
             on_progress=on_progress,
@@ -497,8 +523,18 @@ def attach_audio_to_published_post(
     )
     has_tc = has_tracklist_timecodes(details.tracks or record.tracks or [])
     final_tracklist = tracklist_html
-    use_caption = (not is_photo_mode) and has_tc and bool(final_tracklist) and len(final_tracklist) <= 1024
-    if (not is_photo_mode) and has_tc and final_tracklist and len(final_tracklist) > 1024:
+    use_caption = (
+        (not is_photo_mode)
+        and has_tc
+        and bool(final_tracklist)
+        and len(final_tracklist) <= 1024
+    )
+    if (
+        (not is_photo_mode)
+        and has_tc
+        and final_tracklist
+        and len(final_tracklist) > 1024
+    ):
         compacted, _ = compact_tracks_text(final_tracklist, 1010)
         if len(compacted) <= 1024:
             final_tracklist = compacted
@@ -555,7 +591,12 @@ def attach_audio_to_published_post(
             )
             if updated_header:
                 try:
-                    safe_edit_caption(token, numeric_channel_id, record.telegram_photo_message_id, updated_header)
+                    safe_edit_caption(
+                        token,
+                        numeric_channel_id,
+                        record.telegram_photo_message_id,
+                        updated_header,
+                    )
                 except Exception as exc:
                     logger.warning(
                         "Не удалось обновить подпись обложки (%s): %s",
@@ -569,9 +610,15 @@ def attach_audio_to_published_post(
             if forwarded:
                 d_chat, d_msg = forwarded
                 try:
-                    next_target = _send_comment_chunks(token, d_chat, d_msg, tracklist_html)
+                    next_target = _send_comment_chunks(
+                        token, d_chat, d_msg, tracklist_html
+                    )
                 except Exception as exc:
-                    logger.warning("Не удалось продублировать комментарий к аудио (%s): %s", d_chat, exc)
+                    logger.warning(
+                        "Не удалось продублировать комментарий к аудио (%s): %s",
+                        d_chat,
+                        exc,
+                    )
     elif use_caption and first_audio_msg_id:
         if (
             record.telegram_tracklist_target

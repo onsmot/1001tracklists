@@ -77,7 +77,9 @@ def env_bool(name: str, default: bool = False) -> bool:
     return parse_bool(raw, default=default)
 
 
-def env_int(name: str, default: int, *, lo: int | None = None, hi: int | None = None) -> int:
+def env_int(
+    name: str, default: int, *, lo: int | None = None, hi: int | None = None
+) -> int:
     """Return a parsed integer environment variable with optional inclusive clamping.
 
     Args:
