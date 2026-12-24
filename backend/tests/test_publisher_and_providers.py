@@ -191,7 +191,7 @@ class PublisherBranchTests(unittest.TestCase):
             audio.write_bytes(b"mp3")
             progress: list[str] = []
 
-            # photo_then_audio where comment fails -> editMessageCaption fallback
+            # photo_then_audio without linked_chat_id -> NEVER falls back to audio_caption
             with (
                 patch.object(
                     pub_mod, "fetch_channel_chat_info", return_value=("-1001", None)
@@ -217,35 +217,42 @@ class PublisherBranchTests(unittest.TestCase):
                     settings=AppSettings(),
                     on_progress=progress.append,
                 )
-            self.assertEqual(res["tracklistTarget"].placement, "audio_caption")
-            self.assertEqual(mock_req.call_args.args[1], "editMessageCaption")
+            self.assertIsNone(res["tracklistTarget"])
+            mock_req.assert_not_called()
 
-            # photo_then_audio fallback editMessageCaption raises -> swallowed
+            # photo_then_audio without cover image -> header on audio, tracklist ONLY in comments
             with (
                 patch.object(
-                    pub_mod, "fetch_channel_chat_info", return_value=("-1001", None)
+                    pub_mod, "fetch_channel_chat_info", return_value=("-1001", "-1002")
                 ),
                 patch.object(
                     pub_mod,
                     "telegram_multipart_upload",
-                    side_effect=[{"message_id": 1}, {"message_id": 2}],
-                ),
+                    return_value={"message_id": 5},
+                ) as mock_up,
                 patch.object(
-                    pub_mod, "telegram_request", side_effect=RuntimeError("bad caption")
-                ),
+                    pub_mod, "telegram_request", return_value={"message_id": 6}
+                ) as mock_req,
             ):
                 res = pub_mod.publish_to_telegram(
                     token="tok",
                     channel_id="@ch",
                     details=_details(2),
                     audio_paths=[str(audio)],
-                    cover_hq_path=str(cover),
+                    cover_hq_path=None,
                     thumb_path=None,
                     duration_seconds=300,
                     publish_mode="photo_then_audio",
                     settings=AppSettings(),
+                    forward_resolver=lambda _c, m: (-1002, 100 + m),
                 )
-            self.assertIsNone(res["tracklistTarget"])
+            self.assertIsNone(res["photoMessageId"])
+            self.assertEqual(res["audioMessageId"], 5)
+            self.assertEqual(res["messageId"], 5)
+            self.assertNotIn("Треклист", mock_up.call_args.args[2].get("caption", ""))
+            self.assertEqual(mock_req.call_args.args[1], "sendMessage")
+            self.assertEqual(mock_req.call_args.args[2]["reply_to_message_id"], 105)
+            self.assertEqual(res["tracklistTarget"].placement, "messages")
 
             # audio_with_tracklist fits in caption
             with (
