@@ -14,7 +14,31 @@ from .state import SetCastServerState, parse_tracks_from_payload
 
 
 def handle_update_post(state: SetCastServerState, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
-    """Update a published Telegram post's caption/comments and sync SQLite history."""
+    """Update a published Telegram post's caption/comments and sync SQLite history.
+
+    Supports migrating the tracklist between ``audio_caption`` and ``messages``
+    (discussion comments) while updating ``history.telegramTracklistTarget``.
+
+    Args:
+        state: Shared server state containing the SQLite ``LocalStore``.
+        body: Parsed JSON request body. Recognised keys: ``tracklistId``,
+            ``tracks``, ``genres``, ``date``, ``customFooter``,
+            ``includeGenresHashtags``, ``includeSourceLink``,
+            ``targetPlacement`` (``"audio_caption" | "messages"``), and
+            ``deleteOldComments``.
+
+    Returns:
+        Tuple ``(http_status, payload)`` where ``200`` contains
+        ``{"record": ..., "deletedCommentCount": int}``.
+
+    Example:
+        ```python
+        status, payload = handle_update_post(
+            state,
+            {"tracklistId": "abc123", "targetPlacement": "messages"},
+        )
+        ```
+    """
     tracklist_id = str(body.get("tracklistId") or "").strip()
     record = state.store.get_history_record(tracklist_id)
     if not record:

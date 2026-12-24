@@ -1,0 +1,133 @@
+site_name: SetCast Docs
+site_description: Единый портал документации SetCast — архитектура, API-справочник Backend/Frontend и runbooks эксплуатации.
+site_url: https://setcast.duckdns.org/docs/
+docs_dir: docs
+site_dir: site
+
+# Файлы внутри docs/, которые не должны попадать в собранный сайт
+# (включая legacy index.html, чтобы он не перезаписал index.md).
+exclude_docs: |
+  index.html
+  requirements-docs.txt
+  typedoc.json
+  architecture.mmd
+
+theme:
+  name: material
+  language: ru
+  palette:
+    - scheme: slate
+      primary: cyan
+      accent: light blue
+      toggle:
+        icon: material/brightness-7
+        name: Переключить на светлую тему
+    - scheme: default
+      primary: cyan
+      accent: light blue
+      toggle:
+        icon: material/brightness-4
+        name: Переключить на тёмную тему
+  features:
+    - navigation.instant
+    - navigation.instant.progress
+    - navigation.tracking
+    - navigation.tabs
+    - navigation.tabs.sticky
+    - navigation.sections
+    - navigation.indexes
+    - navigation.top
+    - toc.follow
+    - search.suggest
+    - search.highlight
+    - search.share
+    - content.code.copy
+    - content.code.annotate
+    - content.tabs.link
+
+extra_css:
+  - stylesheets/extra.css
+
+plugins:
+  - search:
+      lang:
+        - ru
+        - en
+      separator: '[\s\-\._/]+'
+  - mkdocstrings:
+      default_handler: python
+      handlers:
+        python:
+          paths:
+            - .
+          options:
+            docstring_style: google
+            docstring_section_style: list
+            show_root_heading: true
+            show_root_full_path: false
+            show_source: true
+            show_signature_annotations: true
+            separate_signature: true
+            merge_init_into_class: true
+            members_order: source
+            filters:
+              - "!^_"
+              - "!^BeautifulSoup$"
+            heading_level: 2
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - def_list
+  - footnotes
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+      toc_depth: 3
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
+      line_spans: __span
+      pygments_lang_class: true
+  - pymdownx.inlinehilite
+  - pymdownx.snippets
+  - pymdownx.tabbed:
+      alternate_style: true
+  - pymdownx.tasklist:
+      custom_checkbox: true
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+
+nav:
+  - Главная:
+      - index.md
+  - Архитектура:
+      - Обзор системы: ARCHITECTURE.md
+      - Карта функций и цепочек: CODE_MAP.md
+      - Схема SQLite WAL: architecture/database.md
+      - Конфигурация (.env): architecture/env-config.md
+  - Backend API:
+      - reference/backend/index.md
+      - Точка входа (main): reference/backend/main.md
+      - Core: reference/backend/core.md
+      - Storage (SQLite WAL): reference/backend/storage.md
+      - HTTP API: reference/backend/api.md
+      - Observability: reference/backend/observability.md
+      - Catalog (1001TL & GHA): reference/backend/catalog.md
+      - Audio (Поиск и загрузка): reference/backend/audio.md
+      - Delivery (Telegram): reference/backend/delivery.md
+      - Pipeline (Очередь и Tracked): reference/backend/pipeline.md
+  - Frontend API:
+      - reference/frontend/index.md
+  - Runbooks:
+      - runbooks/index.md
+      - Деплой и обновление: runbooks/deploy-and-update.md
+      - Бэкап и SQLite WAL: runbooks/sqlite-backup.md
+      - Telegram Webhook и комментарии: runbooks/telegram-webhook.md
+      - Антибот, 403 и Camoufox: runbooks/antibot-and-proxy.md
+      - Аудио, cookies и bgutil: runbooks/audio-and-bgutil.md
+      - Мониторинг и отладка: runbooks/observability-and-debug.md

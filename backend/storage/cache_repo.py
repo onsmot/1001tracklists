@@ -21,7 +21,14 @@ class CacheRepository(BaseRepository):
         discussion_chat_id: int,
         discussion_message_id: int,
     ) -> None:
-        """Record a channel-post to discussion-group forward mapping and prune entries >30d."""
+        """Record a channel-post to discussion-group forward mapping and prune entries >30d.
+
+        Args:
+            channel_id: Telegram channel ``@username`` or numeric ID.
+            channel_message_id: Message ID in the broadcast channel.
+            discussion_chat_id: Linked discussion group chat ID.
+            discussion_message_id: Automatically forwarded message ID inside the group.
+        """
         key = f"{normalize_chat_key(channel_id)}:{int(channel_message_id)}"
         now_s = int(time.time())
         cutoff = now_s - 30 * 24 * 3600
@@ -40,7 +47,15 @@ class CacheRepository(BaseRepository):
     def get_telegram_forward(
         self, channel_id: str | int, channel_message_id: int
     ) -> tuple[int, int] | None:
-        """Look up ``(discussion_chat_id, discussion_message_id)`` for a channel post."""
+        """Look up ``(discussion_chat_id, discussion_message_id)`` for a channel post.
+
+        Args:
+            channel_id: Telegram channel ``@username`` or numeric ID.
+            channel_message_id: Message ID in the broadcast channel.
+
+        Returns:
+            ``(discussion_chat_id, discussion_message_id)`` or ``None`` if absent.
+        """
         key = f"{normalize_chat_key(channel_id)}:{int(channel_message_id)}"
         row = self.fetch_one(
             "SELECT discussion_chat_id, discussion_message_id FROM telegram_forwards WHERE forward_key = ? LIMIT 1",
@@ -56,7 +71,27 @@ class CacheRepository(BaseRepository):
         channel_message_id: int,
         timeout_s: float = 20.0,
     ) -> tuple[int, int] | None:
-        """Poll SQLite briefly for an incoming Telegram automatic forward webhook."""
+        """Poll SQLite briefly for an incoming Telegram automatic forward webhook.
+
+        Polls every ``0.5s`` until the webhook handler writes the forward mapping
+        or ``timeout_s`` elapses.
+
+        Args:
+            channel_id: Telegram channel ``@username`` or numeric ID.
+            channel_message_id: Message ID in the broadcast channel.
+            timeout_s: Maximum wait duration in seconds (default ``20.0``;
+                publisher pipeline passes ``45.0``).
+
+        Returns:
+            ``(discussion_chat_id, discussion_message_id)`` or ``None`` on timeout.
+
+        Example:
+            ```python
+            fwd = store.resolve_telegram_forward("-1001234567890", 42, timeout_s=45.0)
+            if fwd:
+                discussion_chat_id, discussion_msg_id = fwd
+            ```
+        """
         deadline = time.monotonic() + max(0.0, timeout_s)
         while True:
             found = self.get_telegram_forward(channel_id, channel_message_id)

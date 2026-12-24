@@ -85,6 +85,20 @@ def update_published_telegram_post(
 
     Raises:
         RuntimeError: If no target message ID is known for the requested placement.
+
+    Example:
+        ```python
+        result = update_published_telegram_post(
+            token=token,
+            channel_id=record.telegram_channel_id,
+            record=record,
+            tracklist_html=tl_html,
+            full_caption_html=full_html,
+            header_html=hdr_html,
+            target_placement="messages",
+            reply_to_resolver=lambda ch, mid: fwd[1] if (fwd := store.get_telegram_forward(ch, mid)) else None,
+        )
+        ```
     """
     numeric_channel_id, linked_chat_id = fetch_channel_chat_info(token, channel_id)
     if not numeric_channel_id:

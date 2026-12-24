@@ -1,3 +1,4 @@
+/** Поддерживаемые аудиоплатформы, распознаваемые парсером и поисковым движком. */
 export type AudioPlatform =
   | 'soundcloud'
   | 'youtube'
@@ -8,8 +9,10 @@ export type AudioPlatform =
   | 'spotify'
   | 'direct';
 
+/** Полнота таймкодов треклиста. */
 export type CueStatus = 'none' | 'partial' | 'complete' | 'manual';
 
+/** Ссылка на источник аудио, найденная на 1001Tracklists или внешним поиском. */
 export interface MediaSource {
   platform: AudioPlatform;
   url: string;
@@ -17,6 +20,7 @@ export interface MediaSource {
   downloadable: boolean;
 }
 
+/** Ранжированный кандидат, возвращаемый `AudioSearchProvider`. */
 export interface AudioSearchCandidate {
   platform: AudioPlatform;
   label: string;
@@ -27,6 +31,7 @@ export interface AudioSearchCandidate {
   score: number;
 }
 
+/** Одна позиция треклиста с опциональным таймкодом. */
 export interface TrackItem {
   position: string;
   cueSeconds: number | null;
@@ -35,6 +40,7 @@ export interface TrackItem {
   label?: string;
 }
 
+/** Краткая карточка сета из ленты `Last Added`. */
 export interface TracklistSummary {
   id: string;
   url: string;
@@ -51,12 +57,14 @@ export interface TracklistSummary {
   published?: boolean;
 }
 
+/** Кэшированный снимок ленты релизов в SQLite `settings.feed_cache`. */
 export interface FeedCachePayload {
   updatedAt: string;
   source?: string;
   items: TracklistSummary[];
 }
 
+/** Полные распарсенные данные треклиста (хранятся в `tracklist_cache`). */
 export interface TracklistDetails {
   id: string;
   url: string;
@@ -72,8 +80,11 @@ export interface TracklistDetails {
   partialReason?: string;
 }
 
+/** Целевой формат аудиофайла для публикации. */
 export type AudioFormat = 'mp3' | 'm4a';
+/** Режим отправки сообщения в Telegram-канал. */
 export type PublishMode = 'photo_then_audio' | 'audio_with_tracklist' | 'audio_only';
+/** Жизненный цикл задачи в SQLite-таблице `jobs`. */
 export type JobStatus =
   | 'discovered'
   | 'queued'
@@ -85,6 +96,7 @@ export type JobStatus =
   | 'completed'
   | 'failed';
 
+/** Запись очереди публикаций (`queue_order ASC`). */
 export interface PublishJob {
   id: string;
   tracklistId: string;

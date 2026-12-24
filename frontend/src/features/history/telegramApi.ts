@@ -215,6 +215,16 @@ async function moveTracklistPlacement(
   };
 }
 
+/**
+ * Переносит треклист опубликованного поста из ветки комментариев (`messages`)
+ * обратно в подпись аудиофайла (`audio_caption`), удаляя старые комментарии.
+ *
+ * @param tracklistId Идентификатор сета в SQLite `history`.
+ * @example
+ * ```ts
+ * const { record, deletedCommentCount } = await extractTracklistToAudioCaption('abc123');
+ * ```
+ */
 export async function extractTracklistToAudioCaption(tracklistId: string): Promise<{
   record: PublishedRecord;
   history: PublishedRecord[];
@@ -223,6 +233,17 @@ export async function extractTracklistToAudioCaption(tracklistId: string): Promi
   return moveTracklistPlacement(tracklistId, 'audio_caption');
 }
 
+/**
+ * Переносит треклист опубликованного поста из подписи аудио (`audio_caption`)
+ * в ветку комментариев (`messages`), используя сохранённую связку `telegram_forwards`.
+ *
+ * @param tracklistId Идентификатор сета в SQLite `history`.
+ * @throws Error если запись не найдена в SQLite или сервер не смог определить ветку обсуждения.
+ * @example
+ * ```ts
+ * const { record } = await moveTracklistToComments('abc123');
+ * ```
+ */
 export async function moveTracklistToComments(tracklistId: string): Promise<{
   record: PublishedRecord;
   history: PublishedRecord[];

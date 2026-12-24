@@ -66,6 +66,9 @@ npm --prefix frontend test
 
 ## Документация
 
+- [docs/index.md](docs/index.md) — единый портал документации (`MkDocs Material + mkdocstrings + TypeDoc`, собирается через `mkdocs build`)
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — обзор архитектуры и потоков данных ([диаграмма](docs/architecture.mmd))
+- [docs/CODE_MAP.md](docs/CODE_MAP.md) — короткая шпаргалка по функциям и цепочкам
+- [docs/runbooks/index.md](docs/runbooks/index.md) — runbooks по деплою, SQLite WAL, Telegram, антиботу и отладке
 - [backend/README.md](backend/README.md) — модульный Python-бэкенд, SQLite WAL, очередь и тесты
 - [frontend/README.md](frontend/README.md) — структура React SPA, команды сборки и тесты

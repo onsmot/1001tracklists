@@ -9,8 +9,8 @@ setcast.duckdns.org {
         reverse_proxy 127.0.0.1:3001
     }
 
-    # Optional: serve generated pdoc / TypeDoc HTML from /srv/setcast-docs.
-    # Generate password hash with `caddy hash-password`, replace hash, then uncomment:
+    # Optional: serve the unified MkDocs Material portal from /srv/setcast-docs.
+    # Build into site/, copy contents to /srv/setcast-docs, generate hash with `caddy hash-password`, then uncomment:
     # redir /docs /docs/ 308
     # handle_path /docs/* {
     #     basic_auth {

@@ -19,3 +19,5 @@ __pycache__/
 .coverage.*
 docs/api-html/
 docs/frontend-html/
+docs/reference/frontend/api/
+site/

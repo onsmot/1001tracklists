@@ -70,6 +70,16 @@ def search_audio_candidates(
 
     Returns:
         Ranked list of validated candidate dictionaries.
+
+    Example:
+        ```python
+        hits = search_audio_candidates(
+            title="Essential Mix",
+            performer="Artist Name",
+            duration="02:00:00",
+            max_results=5,
+        )
+        ```
     """
     from ..download import validate_external_media_url
 

@@ -1,0 +1,32 @@
+{
+  "$schema": "https://typedoc.org/schema.json",
+  "tsconfig": "../frontend/tsconfig.json",
+  "entryPoints": [
+    "../frontend/src",
+    "../contracts/types.ts"
+  ],
+  "entryPointStrategy": "expand",
+  "exclude": [
+    "../frontend/src/**/*.css",
+    "../frontend/tests/**"
+  ],
+  "plugin": [
+    "typedoc-plugin-markdown"
+  ],
+  "out": "reference/frontend/api",
+  "readme": "none",
+  "excludePrivate": true,
+  "excludeProtected": false,
+  "excludeInternal": true,
+  "hideBreadcrumbs": false,
+  "hidePageHeader": false,
+  "useCodeBlocks": true,
+  "expandParameters": true,
+  "parametersFormat": "table",
+  "interfacePropertiesFormat": "table",
+  "typeAliasPropertiesFormat": "table",
+  "enumMembersFormat": "table",
+  "sort": [
+    "source-order"
+  ]
+}

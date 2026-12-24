@@ -8,6 +8,9 @@ import type {
   TelegramConfigStatus,
 } from '../../../../contracts/types.ts';
 
+/**
+ * Начальный снимок состояния приложения, возвращаемый `GET /api/bootstrap`.
+ */
 export interface BootstrapPayload {
   settings: Partial<AppSettings> | null;
   pipelineRuntime?: PipelineRuntimeInfo | null;
@@ -36,19 +39,40 @@ let sessionToken = '';
 let authFailureListener: (() => void) | null = null;
 let bootstrapCache: { fetchedAt: number; promise: Promise<BootstrapPayload> } | null = null;
 
+/**
+ * Сохраняет Bearer-токен сессии только в памяти и сбрасывает кэш bootstrap.
+ */
 export function setAuthToken(token: string): void {
   sessionToken = token.trim();
   bootstrapCache = null;
 }
 
+/**
+ * Регистрирует обработчик ответа `HTTP 401` (например, для возврата на экран входа).
+ */
 export function onAuthFailure(listener: (() => void) | null): void {
   authFailureListener = listener;
 }
 
+/**
+ * Принудительно сбрасывает 2-секундный кэш запроса `/api/bootstrap`.
+ */
 export function invalidateBootstrapCache(): void {
   bootstrapCache = null;
 }
 
+/**
+ * Выполняет типизированный HTTP-запрос к backend API с Bearer-авторизацией.
+ *
+ * @typeParam T Ожидаемый тип JSON-ответа сервера.
+ * @param path Относительный путь API (например, `'/api/history'`).
+ * @param init Стандартные опции `fetch` и флаг `skipAuthRedirect` для отключения сброса сессии при 401.
+ * @throws Error при сетевом сбое, некорректном JSON или статусе HTTP >= 400.
+ * @example
+ * ```ts
+ * const { history } = await apiFetch<{ history: PublishedRecord[] }>('/api/history');
+ * ```
+ */
 export async function apiFetch<T>(
   path: string,
   init?: RequestInit & { skipAuthRedirect?: boolean },
@@ -92,6 +116,11 @@ export async function apiFetch<T>(
   return data;
 }
 
+/**
+ * Загружает `/api/bootstrap` с коротким дедуплицирующим кэшем (2 секунды).
+ *
+ * @param force Если `true`, обходит кэш и выполняет свежий запрос к серверу.
+ */
 export async function fetchBootstrap(force = false): Promise<BootstrapPayload> {
   if (!force && bootstrapCache && Date.now() - bootstrapCache.fetchedAt < 2000) {
     return bootstrapCache.promise;
