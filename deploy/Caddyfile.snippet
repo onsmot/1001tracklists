@@ -9,6 +9,17 @@ setcast.duckdns.org {
         reverse_proxy 127.0.0.1:3001
     }
 
+    # Optional: serve generated pdoc / TypeDoc HTML from /srv/setcast-docs.
+    # Generate password hash with `caddy hash-password`, replace hash, then uncomment:
+    # redir /docs /docs/ 308
+    # handle_path /docs/* {
+    #     basic_auth {
+    #         admin $2a$14$REPLACE_WITH_HASH
+    #     }
+    #     root * /srv/setcast-docs
+    #     file_server
+    # }
+
     respond /metrics 403
     respond /api/internal/alerts* 403
 

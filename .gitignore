@@ -17,3 +17,5 @@ __pycache__/
 .vscode/
 .coverage
 .coverage.*
+docs/api-html/
+docs/frontend-html/
