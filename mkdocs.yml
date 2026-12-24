@@ -109,6 +109,7 @@ nav:
       - Обзор системы: ARCHITECTURE.md
       - Карта функций и цепочек: CODE_MAP.md
       - Схема SQLite WAL: architecture/database.md
+      - Графы зависимостей: architecture/dependencies.md
       - Конфигурация (.env): architecture/env-config.md
   - Backend API:
       - reference/backend/index.md

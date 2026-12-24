@@ -10,7 +10,7 @@
 
     Устройство модульного монолита, границы пакетов, 4 Mermaid-диаграммы ключевых цепочек, схема SQLite WAL и справочник `.env`.
 
-    [:octicons-arrow-right-24: Обзор архитектуры](ARCHITECTURE.md) · [Карта цепочек](CODE_MAP.md)
+    [:octicons-arrow-right-24: Обзор архитектуры](ARCHITECTURE.md) · [Карта цепочек](CODE_MAP.md) · [Графы зависимостей](architecture/dependencies.md)
 
 -   :material-language-python: **Backend API (Python)**
 
@@ -72,4 +72,5 @@ sudo mkdir -p /srv/setcast-docs && sudo rm -rf /srv/setcast-docs/* && sudo cp -r
 !!! note "Связанные разделы"
     - [Карта функций и цепочек (`CODE_MAP.md`)](CODE_MAP.md) — краткая шпаргалка «кто кого вызывает» для отладки.
     - [Схема SQLite WAL](architecture/database.md) — таблицы, индексы, миграции и транзакции.
+    - [Графы зависимостей (`pydeps`)](architecture/dependencies.md) — 15 SVG-схем импортов по всем пакетам и подпакетам `backend/`.
     - [Справочник `.env`](architecture/env-config.md) — все переменные окружения и значения по умолчанию.
