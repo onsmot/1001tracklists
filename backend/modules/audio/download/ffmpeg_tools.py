@@ -67,6 +67,10 @@ def run_cmd(
     finally:
         if proc.poll() is None:
             proc.kill()
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                logger.debug("Subprocess %s did not exit promptly after kill", cmd[0])
         if proc.stdout is not None:
             proc.stdout.close()
         if proc.stderr is not None:
