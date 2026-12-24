@@ -8,7 +8,6 @@
 
 ## Схема архитектуры
 
-Полный исходник диаграммы: [`docs/architecture.mmd`](./architecture.mmd).
 
 ```mermaid
 flowchart TD

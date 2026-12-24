@@ -7,7 +7,6 @@ site_dir: site
 # Файлы внутри docs/, которые не должны попадать в собранный сайт
 # (включая legacy index.html, чтобы он не перезаписал index.md).
 exclude_docs: |
-  index.html
   requirements-docs.txt
   typedoc.json
   architecture.mmd
