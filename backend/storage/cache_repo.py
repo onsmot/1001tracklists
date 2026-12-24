@@ -64,7 +64,7 @@ class CacheRepository(BaseRepository):
                 return found
             if time.monotonic() >= deadline:
                 return None
-            time.sleep(1.0)
+            time.sleep(0.5)
 
     def get_cue_points(self, tracklist_id: str) -> dict[str, Any] | None:
         """Return saved manual/Mini App cue points for ``tracklist_id``."""

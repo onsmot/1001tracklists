@@ -75,10 +75,14 @@ def _try_send_comment(
     tracklist_html: str,
     wait_for_forward: Callable[[int], tuple[int, int] | None],
 ) -> TelegramTracklistTarget | None:
-    if not linked_chat_id or not tracklist_html or not anchor_id:
+    if not tracklist_html or not anchor_id:
+        return None
+    if not linked_chat_id:
+        logger.warning("Комментарий для поста %s пропущен: у канала не привязана группа обсуждений (linked_chat_id=None)", anchor_id)
         return None
     forwarded = wait_for_forward(anchor_id)
     if not forwarded:
+        logger.warning("Таймаут ожидания автопересылки Telegram для поста %s — перенос треклиста в подпись", anchor_id)
         return None
     d_chat, d_msg = forwarded
     try:

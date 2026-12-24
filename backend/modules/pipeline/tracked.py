@@ -160,7 +160,7 @@ class TrackedReleasesMixin:
                             mtproto=mt_creds,
                             on_session_updated=self.store.update_mtproto_session,
                             forward_resolver=lambda ch_id, msg_id: self.store.resolve_telegram_forward(
-                                ch_id, msg_id, timeout_s=20.0
+                                ch_id, msg_id, timeout_s=45.0
                             ),
                         )
                         with self.store.transaction():
@@ -203,7 +203,7 @@ class TrackedReleasesMixin:
 
         if not next_has_tc and has_tracklist_timecodes(details.tracks):
             try:
-                _, tracklist_html, full_caption_html = build_telegram_post_texts(
+                hdr_html, tracklist_html, full_caption_html = build_telegram_post_texts(
                     url=next_record.tracklist_url,
                     date=details.date or next_record.date or "",
                     genres=details.genres or next_record.genres,
@@ -233,7 +233,11 @@ class TrackedReleasesMixin:
                         record=next_record,
                         tracklist_html=tracklist_html,
                         full_caption_html=full_caption_html,
+                        header_html=hdr_html,
                         target_placement=target_placement,
+                        reply_to_resolver=lambda ch_id, msg_id: (
+                            int(fwd[1]) if (fwd := self.store.get_telegram_forward(ch_id, msg_id)) else None
+                        ),
                     )
                     with self.store.transaction():
                         next_record = (

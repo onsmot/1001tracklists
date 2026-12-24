@@ -177,5 +177,6 @@ def fetch_channel_chat_info(token: str, channel_id: str) -> tuple[str, str | Non
         numeric_id = str(info["id"])
         linked_id = str(info["linked_chat_id"]) if info.get("linked_chat_id") else None
         return numeric_id, linked_id
-    except Exception:
+    except Exception as exc:
+        logger.warning("fetch_channel_chat_info(%s) failed: %s", channel_id, exc)
         return channel_id, None

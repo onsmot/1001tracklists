@@ -36,7 +36,7 @@ def handle_update_post(state: SetCastServerState, body: dict[str, Any]) -> tuple
     if target_placement not in ("audio_caption", "messages", None):
         target_placement = None
 
-    _, tl_html, full_html = build_telegram_post_texts(
+    hdr_html, tl_html, full_html = build_telegram_post_texts(
         url=record.tracklist_url,
         date=date,
         genres=genres,
@@ -45,13 +45,20 @@ def handle_update_post(state: SetCastServerState, body: dict[str, Any]) -> tuple
     )
     try:
         old_target = record.telegram_tracklist_target
+
+        def _resolve_reply_id(ch_id: str, msg_id: int) -> int | None:
+            fwd = state.store.get_telegram_forward(ch_id, msg_id)
+            return int(fwd[1]) if fwd else None
+
         res = update_published_telegram_post(
             token=token,
             channel_id=record.telegram_channel_id or channel_id,
             record=record,
             tracklist_html=tl_html,
             full_caption_html=full_html,
+            header_html=hdr_html,
             target_placement=target_placement,
+            reply_to_resolver=_resolve_reply_id,
         )
         deleted_cnt = (
             len(old_target.message_ids)
@@ -146,7 +153,7 @@ def handle_save_cue_points(
             token, ch_id = state.store.get_telegram_credentials()
             if token and (updated_record.telegram_channel_id or ch_id):
                 settings = state.store.get_settings()
-                _, tl_html, full_html = build_telegram_post_texts(
+                hdr_html, tl_html, full_html = build_telegram_post_texts(
                     url=updated_record.tracklist_url,
                     date=updated_record.date or "",
                     genres=updated_record.genres,
@@ -159,6 +166,10 @@ def handle_save_cue_points(
                     record=updated_record,
                     tracklist_html=tl_html,
                     full_caption_html=full_html,
+                    header_html=hdr_html,
+                    reply_to_resolver=lambda c_id, m_id: (
+                        int(fwd[1]) if (fwd := state.store.get_telegram_forward(c_id, m_id)) else None
+                    ),
                 )
         except Exception as exc:
             tg_warning = str(exc)

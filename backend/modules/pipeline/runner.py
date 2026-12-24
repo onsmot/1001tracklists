@@ -281,7 +281,7 @@ class JobRunner(JobIntakeMixin, TrackedReleasesMixin):
             mtproto=mt_creds,
             on_session_updated=self.store.update_mtproto_session,
             forward_resolver=lambda ch_id, msg_id: self.store.resolve_telegram_forward(
-                ch_id, msg_id, timeout_s=20.0
+                ch_id, msg_id, timeout_s=45.0
             ),
             on_progress=lambda txt: self._update_job(job.id, status="uploading", progress_text=txt),
         )

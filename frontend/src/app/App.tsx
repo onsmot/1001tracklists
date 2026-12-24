@@ -362,6 +362,16 @@ export default function App() {
                   showToast(msg, true);
                 }
               }}
+              onMoveToComments={async (record) => {
+                try {
+                  await workspace.moveToCommentsAction(record.tracklistId);
+                  showToast('Треклист перенесён в комментарии к посту!');
+                } catch (err) {
+                  const msg = err instanceof Error ? err.message : 'Не удалось перенести треклист в комментарии';
+                  setEditingPost({ record, initialPlacement: 'messages' });
+                  showToast(msg, true);
+                }
+              }}
               onDelete={async (tracklistId, deleteFromTelegram = false) => {
                 const res = await workspace.deleteHistoryAction(tracklistId, deleteFromTelegram);
                 feed.markReleasePublished(tracklistId, false);

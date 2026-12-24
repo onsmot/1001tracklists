@@ -32,6 +32,7 @@ export {
   deleteHistoryRecord,
   extractTracklistToAudioCaption,
   fetchHistory,
+  moveTracklistToComments,
   saveAndVerifyTelegramConfig,
   setupTelegramWebhook,
   updatePublishedTelegramPost,

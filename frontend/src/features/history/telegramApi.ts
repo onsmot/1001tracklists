@@ -170,13 +170,20 @@ export async function updatePublishedTelegramPost(
   };
 }
 
-export async function extractTracklistToAudioCaption(tracklistId: string): Promise<{
+async function moveTracklistPlacement(
+  tracklistId: string,
+  targetPlacement: 'audio_caption' | 'messages',
+): Promise<{
   record: PublishedRecord;
   history: PublishedRecord[];
   deletedCommentCount?: number;
 }> {
   const boot = await fetchBootstrap();
-  const record = (boot.history || []).find((h) => h.tracklistId === tracklistId);
+  let record = (boot.history || []).find((h) => h.tracklistId === tracklistId);
+  if (!record) {
+    const { history } = await fetchHistory();
+    record = history.find((h) => h.tracklistId === tracklistId);
+  }
   if (!record) {
     throw new Error('Запись не найдена в базе SQLite.');
   }
@@ -194,8 +201,8 @@ export async function extractTracklistToAudioCaption(tracklistId: string): Promi
       customFooter: appSettings.customFooter,
       includeGenresHashtags: appSettings.includeGenresHashtags,
       includeSourceLink: appSettings.includeSourceLink,
-      targetPlacement: 'audio_caption',
-      deleteOldComments: true,
+      targetPlacement,
+      deleteOldComments: targetPlacement === 'audio_caption',
     }),
   });
 
@@ -206,4 +213,20 @@ export async function extractTracklistToAudioCaption(tracklistId: string): Promi
     history,
     deletedCommentCount: res.deletedCommentCount,
   };
+}
+
+export async function extractTracklistToAudioCaption(tracklistId: string): Promise<{
+  record: PublishedRecord;
+  history: PublishedRecord[];
+  deletedCommentCount?: number;
+}> {
+  return moveTracklistPlacement(tracklistId, 'audio_caption');
+}
+
+export async function moveTracklistToComments(tracklistId: string): Promise<{
+  record: PublishedRecord;
+  history: PublishedRecord[];
+  deletedCommentCount?: number;
+}> {
+  return moveTracklistPlacement(tracklistId, 'messages');
 }

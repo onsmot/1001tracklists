@@ -1,4 +1,4 @@
-import { ArrowUpRight, ExternalLink, Pencil, Search, Trash2, X } from 'lucide-react';
+import { ArrowUpRight, ExternalLink, MessageSquare, Pencil, Search, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import type { PublishedRecord } from '../../../../contracts/types.ts';
 import { usePageSize } from '../../shared/hooks/usePageSize.ts';
@@ -31,6 +31,7 @@ interface HistoryViewProps {
   history: PublishedRecord[];
   onEditPost: (record: PublishedRecord, initialPlacement?: 'audio_caption' | 'messages') => void;
   onExtractToCaption?: (record: PublishedRecord) => Promise<void>;
+  onMoveToComments?: (record: PublishedRecord) => Promise<void>;
   onDelete: (tracklistId: string, deleteFromTelegram?: boolean) => Promise<void>;
   onClearAll: () => Promise<void>;
   onGoToReleases: () => void;
@@ -54,6 +55,7 @@ export function HistoryView({
   history,
   onEditPost,
   onExtractToCaption,
+  onMoveToComments,
   onDelete,
   onClearAll,
   onGoToReleases,
@@ -70,6 +72,7 @@ export function HistoryView({
   const [confirmClearAll, setConfirmClearAll] = useState(false);
   const [clearingAll, setClearingAll] = useState(false);
   const [extractingId, setExtractingId] = useState<string | null>(null);
+  const [movingToCommentsId, setMovingToCommentsId] = useState<string | null>(null);
 
   useLockBodyScroll(Boolean(deleteTarget));
 
@@ -162,13 +165,23 @@ export function HistoryView({
     }
   };
 
+  const handleMoveToComments = async (record: PublishedRecord) => {
+    if (!onMoveToComments) return;
+    setMovingToCommentsId(record.tracklistId);
+    try {
+      await onMoveToComments(record);
+    } finally {
+      setMovingToCommentsId(null);
+    }
+  };
+
   return (
     <div className="space-y-4">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">История публикаций канала</h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Опубликованные сеты защищены от повторного автопостинга. Вы можете обновить пост, перенести треклист в аннотацию или удалить запись (из истории и/или из Telegram).
+            Опубликованные сеты защищены от повторного автопостинга. Вы можете обновить пост, перенести треклист между аннотацией и комментариями или удалить запись.
           </p>
         </div>
 
@@ -373,6 +386,18 @@ export function HistoryView({
                           >
                             <ArrowUpRight className="w-3.5 h-3.5" />
                             <span>{extractingId === item.tracklistId ? 'Перенос...' : 'В аннотацию'}</span>
+                          </button>
+                        )}
+                        {isCaptionPlacement && onMoveToComments && (
+                          <button
+                            type="button"
+                            disabled={movingToCommentsId === item.tracklistId}
+                            onClick={() => void handleMoveToComments(item)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-medium text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-500/10 hover:bg-amber-100 dark:hover:bg-amber-500/20 border border-amber-200 dark:border-amber-500/25 disabled:opacity-50 transition-colors"
+                            title="Перенести треклист из аннотации аудио в комментарии к посту и очистить подпись аудио"
+                          >
+                            <MessageSquare className="w-3.5 h-3.5" />
+                            <span>{movingToCommentsId === item.tracklistId ? 'Перенос...' : 'В комментарии'}</span>
                           </button>
                         )}
                         <button

@@ -22,6 +22,7 @@ import {
   fetchBootstrap,
   fetchHistory,
   fetchJobs,
+  moveTracklistToComments,
   retryJob,
   saveAndVerifyTelegramConfig,
   saveMixcloudCookies,
@@ -179,6 +180,13 @@ export function useWorkspaceData(authenticated: boolean, activeTab: NavTab) {
     return res;
   }, []);
 
+  const moveToCommentsAction = useCallback(async (tracklistId: string) => {
+    const res = await moveTracklistToComments(tracklistId);
+    setHistory(res.history);
+    setHistoryLoaded(true);
+    return res;
+  }, []);
+
   const deleteHistoryAction = useCallback(async (tracklistId: string, deleteFromTelegram = false) => {
     const res = await deleteHistoryRecord(tracklistId, deleteFromTelegram);
     setHistory(res.history);
@@ -266,6 +274,7 @@ export function useWorkspaceData(authenticated: boolean, activeTab: NavTab) {
     deleteJobAction,
     clearFinishedJobsAction,
     extractToCaptionAction,
+    moveToCommentsAction,
     deleteHistoryAction,
     clearHistoryAction,
     saveTelegramAction,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import logging
 from typing import Any
 
@@ -58,12 +59,15 @@ def update_published_telegram_post(
     record: PublishedRecord,
     tracklist_html: str,
     full_caption_html: str,
+    header_html: str = "",
     target_placement: str | None = None,
+    reply_to_resolver: Callable[[str, int], int | None] | None = None,
 ) -> dict[str, Any]:
     """Update an already-published Telegram post's tracklist caption or comment messages.
 
     Can optionally migrate a tracklist from discussion comments to the audio
-    caption (deleting old comment messages) or vice versa.
+    caption (deleting old comment messages) or vice versa (resolving the
+    forwarded post ID in the discussion group and clearing the audio caption).
 
     Args:
         token: Telegram bot token.
@@ -71,7 +75,9 @@ def update_published_telegram_post(
         record: Existing :class:`~backend.core.models.PublishedRecord`.
         tracklist_html: Rendered HTML tracklist block.
         full_caption_html: Rendered HTML header + tracklist caption.
+        header_html: Optional HTML header caption without tracklist.
         target_placement: Optional override (``"audio_caption"`` or ``"messages"``).
+        reply_to_resolver: Optional ``(channel_id, channel_msg_id) -> discussion_msg_id``.
 
     Returns:
         Dict with updated ``channelId``, ``photoMessageId``, ``audioMessageId``,
@@ -112,7 +118,10 @@ def update_published_telegram_post(
             delete_telegram_messages(token, target.chat_id, target.message_ids)
         safe_edit_caption(token, numeric_channel_id, target_audio_id, cap)
         new_target = TelegramTracklistTarget(
-            chat_id=numeric_channel_id, placement="audio_caption", message_ids=[target_audio_id]
+            chat_id=numeric_channel_id,
+            placement="audio_caption",
+            message_ids=[target_audio_id],
+            reply_to_message_id=target.reply_to_message_id,
         )
         return {
             "channelId": numeric_channel_id,
@@ -124,8 +133,29 @@ def update_published_telegram_post(
     reply_chat = (
         target.chat_id
         if (target.placement == "messages" and target.chat_id != numeric_channel_id)
-        else (linked_chat_id or target.chat_id or numeric_channel_id)
+        else (linked_chat_id or (target.chat_id if target.chat_id != numeric_channel_id else ""))
     )
+    if not reply_chat:
+        raise RuntimeError("У канала не привязана группа обсуждений для комментариев.")
+
+    reply_to_id = target.reply_to_message_id
+    if not reply_to_id and reply_to_resolver is not None:
+        for anchor_id in (
+            audio_msg_id,
+            record.telegram_photo_message_id,
+            record.telegram_message_id,
+        ):
+            if anchor_id and int(anchor_id) > 0:
+                resolved = reply_to_resolver(numeric_channel_id, int(anchor_id))
+                if resolved:
+                    reply_to_id = int(resolved)
+                    break
+
+    if target.placement != "messages" and not reply_to_id:
+        raise RuntimeError(
+            "Не найден ID пересылки этого поста в группу обсуждений — нельзя прикрепить комментарий к посту."
+        )
+
     chunks = split_telegram_chunks(tracklist_html)
     old_ids = target.message_ids if target.placement == "messages" else []
     new_ids: list[int] = []
@@ -143,10 +173,20 @@ def update_published_telegram_post(
             "parse_mode": "HTML",
             "disable_web_page_preview": True,
         }
-        if target.reply_to_message_id:
-            payload["reply_to_message_id"] = target.reply_to_message_id
+        if reply_to_id:
+            payload["reply_to_message_id"] = reply_to_id
         sent = telegram_request(token, "sendMessage", payload)
         new_ids.append(int(sent["message_id"]))
+
+    if target.placement == "audio_caption":
+        target_audio_id = (
+            audio_msg_id
+            or (target.message_ids[0] if target.message_ids else None)
+            or record.telegram_message_id
+        )
+        if target_audio_id:
+            cleaned_caption = "" if record.publish_mode == "photo_then_audio" else header_html
+            safe_edit_caption(token, numeric_channel_id, int(target_audio_id), cleaned_caption)
 
     return {
         "channelId": numeric_channel_id,
@@ -156,7 +196,7 @@ def update_published_telegram_post(
             chat_id=reply_chat,
             placement="messages",
             message_ids=new_ids,
-            reply_to_message_id=target.reply_to_message_id,
+            reply_to_message_id=reply_to_id,
         ),
     }
 

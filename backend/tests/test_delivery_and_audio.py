@@ -190,6 +190,38 @@ class PostManagerTests(unittest.TestCase):
             )
             self.assertEqual(res2["tracklistTarget"].message_ids, [99])
 
+        # Migrate audio_caption -> messages (resolves reply_to_message_id & clears audio caption)
+        cap_rec = _sample_record("audio_caption", [11])
+        cap_rec.telegram_tracklist_target.chat_id = "-100123"  # type: ignore[union-attr]
+        cap_rec.telegram_tracklist_target.reply_to_message_id = None  # type: ignore[union-attr]
+        with (
+            patch.object(post_manager, "fetch_channel_chat_info", return_value=("-100123", "-100999")),
+            patch.object(post_manager, "telegram_request", return_value={"message_id": 120}) as mock_req,
+            patch.object(post_manager, "safe_edit_caption") as mock_edit_cap,
+        ):
+            res3 = post_manager.update_published_telegram_post(
+                token="tok", channel_id="@c", record=cap_rec,
+                tracklist_html="<b>tl</b>", full_caption_html="<b>full</b>",
+                header_html="<b>hdr</b>", target_placement="messages",
+                reply_to_resolver=lambda ch, mid: 77 if (ch, mid) == ("-100123", 11) else None,
+            )
+            self.assertEqual(mock_req.call_args.args[2]["reply_to_message_id"], 77)
+            mock_edit_cap.assert_called_once_with("tok", "-100123", 11, "")
+            self.assertEqual(res3["tracklistTarget"].placement, "messages")
+            self.assertEqual(res3["tracklistTarget"].reply_to_message_id, 77)
+
+        # audio_caption -> messages fails clearly if forward reply ID is unknown
+        with (
+            patch.object(post_manager, "fetch_channel_chat_info", return_value=("-100123", "-100999")),
+            self.assertRaises(RuntimeError),
+        ):
+            post_manager.update_published_telegram_post(
+                token="tok", channel_id="@c", record=cap_rec,
+                tracklist_html="<b>tl</b>", full_caption_html="<b>full</b>",
+                target_placement="messages",
+                reply_to_resolver=lambda _ch, _mid: None,
+            )
+
 
 class AudioStrategiesAndFfmpegTests(unittest.TestCase):
     def test_build_download_strategies_and_cookie_inspection(self) -> None:
