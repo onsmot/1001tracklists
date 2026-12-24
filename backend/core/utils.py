@@ -6,18 +6,18 @@ masking in one place (DRY) with zero external dependencies.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 
 
 def utc_now_iso() -> str:
     """Return the current UTC timestamp in ISO-8601 format with trailing ``Z``."""
-    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    return datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 def iso_after_seconds(seconds: int) -> str:
     """Return a UTC ISO-8601 timestamp ``seconds`` in the future."""
     return (
-        (datetime.now(timezone.utc) + timedelta(seconds=max(0, seconds)))
+        (datetime.now(UTC) + timedelta(seconds=max(0, seconds)))
         .isoformat(timespec="milliseconds")
         .replace("+00:00", "Z")
     )

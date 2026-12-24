@@ -15,6 +15,7 @@ from backend.core import TracklistSummary
 from backend.modules.catalog import ScraperClient
 from backend.modules.pipeline import JobRunner, build_last_added_chronological_batch
 from backend.storage import LocalStore
+from datetime import UTC
 
 
 def _sum(tid: str, title: str | None = None) -> TracklistSummary:
@@ -238,7 +239,7 @@ class LastAddedPipelineTests(unittest.TestCase):
             try:
                 # Seed a history record + stale tracked release (> 6h old)
                 stale_ts = (
-                    (datetime.now(timezone.utc) - timedelta(hours=7))
+                    (datetime.now(UTC) - timedelta(hours=7))
                     .isoformat(timespec="milliseconds")
                     .replace("+00:00", "Z")
                 )

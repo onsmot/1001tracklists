@@ -6,7 +6,8 @@ import sqlite3
 import threading
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
+from collections.abc import Iterator
 
 from .base import BaseRepository, DatabaseContext
 from .cache_repo import CacheRepository

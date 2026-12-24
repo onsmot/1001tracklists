@@ -8,7 +8,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
+from collections.abc import Callable
 
 from .ffmpeg_tools import run_cmd
 from .hearthis import download_direct_audio_stream

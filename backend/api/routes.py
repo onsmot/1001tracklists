@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import re
 import urllib.parse
-from typing import Any, Callable
+from typing import Any
+from collections.abc import Callable
 
 from backend.core import GENRE_OPTIONS, parse_bool
 from backend.modules.pipeline import compute_cue_status
