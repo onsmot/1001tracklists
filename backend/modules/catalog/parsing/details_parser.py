@@ -9,6 +9,7 @@ import urllib.parse
 from typing import Any
 
 from backend.core import MediaSource, TrackItem, TracklistDetails
+
 from .cues import format_cue_seconds, parse_cue_text_to_seconds, sanitize_tracklist_cues
 from .listing_parser import make_soup
 from .mixcloud import normalize_mixcloud_url

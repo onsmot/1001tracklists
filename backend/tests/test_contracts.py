@@ -6,10 +6,15 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from backend.core import env_bool, env_int, env_str, parse_bool
 from backend.api.routes import _parse_int_query
-from backend.core import configure_logging
-from backend.core import GENRE_OPTIONS
+from backend.core import (
+    GENRE_OPTIONS,
+    configure_logging,
+    env_bool,
+    env_int,
+    env_str,
+    parse_bool,
+)
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 

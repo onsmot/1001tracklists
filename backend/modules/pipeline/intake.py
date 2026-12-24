@@ -8,14 +8,18 @@ import re
 import time
 from typing import Any
 
-from .helpers import build_last_added_chronological_batch
-from backend.modules.audio import validate_external_media_url
-from backend.core import PublishJob, TracklistDetails, TracklistSummary
-from backend.modules.catalog import RateLimitError, ScraperClient, assert_safe_tracklist_url
-from backend.storage import LocalStore
-from backend.modules.delivery import format_network_error
+from backend.core import PublishJob, TracklistDetails, TracklistSummary, utc_now_iso
 from backend.core import iso_after_seconds as _iso_after_seconds
-from backend.core import utc_now_iso
+from backend.modules.audio import validate_external_media_url
+from backend.modules.catalog import (
+    RateLimitError,
+    ScraperClient,
+    assert_safe_tracklist_url,
+)
+from backend.modules.delivery import format_network_error
+from backend.storage import LocalStore
+
+from .helpers import build_last_added_chronological_batch
 
 logger = logging.getLogger("enricher")
 
@@ -448,7 +452,10 @@ class JobIntakeMixin:
 
         Returns ``{"mode": "gha" | "local" | "skipped_external", "maxEnqueue": int, ...}``.
         """
-        from backend.modules.pipeline import get_gha_dispatch_config, trigger_gha_collector
+        from backend.modules.pipeline import (
+            get_gha_dispatch_config,
+            trigger_gha_collector,
+        )
 
         settings = self.store.get_settings()
         max_enq = max(1, min(100, int(settings.collector_max_enqueue or fallback_max_per_run or 100)))

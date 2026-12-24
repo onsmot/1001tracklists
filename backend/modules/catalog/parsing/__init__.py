@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 from .cues import format_cue_seconds, parse_cue_text_to_seconds, sanitize_tracklist_cues
-from .details_parser import _extract_media_sources, extract_media_sources, parse_tracklist_details_html
+from .details_parser import (
+    _extract_media_sources,
+    extract_media_sources,
+    parse_tracklist_details_html,
+)
 from .listing_parser import (
     BeautifulSoup,
     _infer_audio_status,
@@ -20,16 +24,16 @@ from .listing_parser import (
     parse_rss_tracklists_xml,
 )
 from .mixcloud import (
-    MIXCLOUD_RESERVED_SEGMENTS,
     _MIXCLOUD_RESERVED_SEGMENTS,
+    MIXCLOUD_RESERVED_SEGMENTS,
     _normalize_mixcloud_url,
     normalize_mixcloud_url,
 )
 from .url_utils import (
+    _DISCOVER_GENRE_SLUGS,
     ALLOWED_TRACKLIST_HOSTS,
     MIN_REQUEST_GAP_S,
     USER_AGENT,
-    _DISCOVER_GENRE_SLUGS,
     RateLimitError,
     _clean_text,
     assert_safe_tracklist_url,

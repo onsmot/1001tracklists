@@ -2,7 +2,14 @@
 
 from __future__ import annotations
 
-from .auth import SessionManager, hash_password, mask_secret, parse_cookies_payload, verify_password, verify_telegram_init_data
+from .auth import (
+    SessionManager,
+    hash_password,
+    mask_secret,
+    parse_cookies_payload,
+    verify_password,
+    verify_telegram_init_data,
+)
 from .config import env_bool, env_int, env_str, parse_bool
 from .logging_setup import configure_logging
 from .models import (

@@ -9,6 +9,8 @@ import types
 import unittest
 from unittest.mock import MagicMock, patch
 
+from backend.core import TracklistDetails
+from backend.modules.catalog import RateLimitError
 from backend.modules.catalog.scraping.browser_fetcher import (
     _has_resolved_tracklist,
     _import_camoufox,
@@ -18,8 +20,6 @@ from backend.modules.catalog.scraping.browser_fetcher import (
     is_browser_fallback_available,
     parse_proxy_for_playwright,
 )
-from backend.core import TracklistDetails
-from backend.modules.catalog import RateLimitError
 from backend.modules.catalog.scraping.scraper import ScraperClient
 
 
@@ -206,8 +206,13 @@ class BrowserFallbackTests(unittest.TestCase):
             self.assertIn("HTTP 206, Cloudflare Turnstile → Camoufox:", cd_msg)
 
     def test_classify_and_diagnose_managed_challenge_vs_turnstile(self) -> None:
-        from backend.modules.catalog.scraping.browser_fetcher import diagnose_challenge_html
-        from backend.modules.catalog import classify_challenge_type, describe_anti_bot_reason
+        from backend.modules.catalog import (
+            classify_challenge_type,
+            describe_anti_bot_reason,
+        )
+        from backend.modules.catalog.scraping.browser_fetcher import (
+            diagnose_challenge_html,
+        )
 
         mc_html = "<html><head><title>Just a moment...</title></head><script>window.__cf_chl_opt={};</script></html>"
         self.assertEqual(classify_challenge_type(403, mc_html), "managed_challenge")
@@ -225,7 +230,9 @@ class BrowserFallbackTests(unittest.TestCase):
         self.assertTrue(diag["has_turnstile_iframe"])
 
     def test_try_click_turnstile_uses_left_checkbox_offset(self) -> None:
-        from backend.modules.catalog.scraping.browser_fetcher import _try_click_turnstile
+        from backend.modules.catalog.scraping.browser_fetcher import (
+            _try_click_turnstile,
+        )
 
         page = MagicMock()
         page.frame_locator.side_effect = RuntimeError("cross-origin")
@@ -238,7 +245,9 @@ class BrowserFallbackTests(unittest.TestCase):
         page.mouse.click.assert_called_once_with(132.0, 232.5)
 
     def test_scraper_triggers_browser_on_managed_challenge_and_reuses_cookies(self) -> None:
-        from backend.modules.catalog.scraping.browser_fetcher import _save_browser_session_cookies
+        from backend.modules.catalog.scraping.browser_fetcher import (
+            _save_browser_session_cookies,
+        )
 
         url = "https://www.1001tracklists.com/tracklist/svjxzb9/test-set.html"
         mc_html = "<html><title>Just a moment...</title><script>__cf_chl_opt={}</script></html>"

@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
-from .gha_trigger import get_gha_dispatch_config, trigger_gha_collector, trigger_gha_enricher
+from .gha_trigger import (
+    get_gha_dispatch_config,
+    trigger_gha_collector,
+    trigger_gha_enricher,
+)
 from .helpers import build_last_added_chronological_batch, compute_cue_status
 from .intake import JobIntakeMixin
 from .runner import JobRunner

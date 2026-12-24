@@ -23,6 +23,7 @@ import urllib.parse
 from typing import Any
 
 from backend.core import env_bool
+
 from ..parsing import classify_challenge_type, is_anti_bot_response
 
 logger = logging.getLogger("browser_fetcher")

@@ -14,8 +14,8 @@ import argparse
 import logging
 from typing import Any
 
-from backend.core import env_str
-from backend.core import configure_logging
+from backend.core import configure_logging, env_str
+
 from ..scraping import ScraperClient
 from .client import api_request
 from .collect import run_collector

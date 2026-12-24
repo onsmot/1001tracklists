@@ -20,7 +20,8 @@ from backend.core import (
     TracklistDetails,
 )
 from backend.modules.delivery import bot_api, mtproto_client
-from backend.modules.pipeline import JobRunner, tracked as tracked_mod
+from backend.modules.pipeline import JobRunner
+from backend.modules.pipeline import tracked as tracked_mod
 from backend.storage import LocalStore
 
 

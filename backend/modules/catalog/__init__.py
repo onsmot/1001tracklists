@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 from .parsing import (
+    _DISCOVER_GENRE_SLUGS,
+    _MIXCLOUD_RESERVED_SEGMENTS,
     ALLOWED_TRACKLIST_HOSTS,
-    BeautifulSoup,
     MIN_REQUEST_GAP_S,
     MIXCLOUD_RESERVED_SEGMENTS,
     USER_AGENT,
+    BeautifulSoup,
     RateLimitError,
-    _DISCOVER_GENRE_SLUGS,
-    _MIXCLOUD_RESERVED_SEGMENTS,
     _clean_text,
     _extract_media_sources,
     _infer_audio_status,

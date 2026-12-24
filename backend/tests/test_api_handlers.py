@@ -16,7 +16,6 @@ from backend.core import (
     TrackItem,
     TracklistDetails,
     TracklistSummary,
-    hash_password,
     verify_password,
 )
 from backend.modules.pipeline import JobRunner

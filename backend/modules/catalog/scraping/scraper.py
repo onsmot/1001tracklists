@@ -34,14 +34,15 @@ except ImportError:  # pragma: no cover
     httpx = None  # type: ignore
 
 from backend.core import TracklistDetails, TracklistSummary
+
 from ..parsing import (  # noqa: F401 - re-exported for compatibility
+    _DISCOVER_GENRE_SLUGS,
+    _MIXCLOUD_RESERVED_SEGMENTS,
     ALLOWED_TRACKLIST_HOSTS,
     MIN_REQUEST_GAP_S,
     USER_AGENT,
     BeautifulSoup,
     RateLimitError,
-    _DISCOVER_GENRE_SLUGS,
-    _MIXCLOUD_RESERVED_SEGMENTS,
     _clean_text,
     _extract_media_sources,
     _infer_audio_status,
@@ -602,7 +603,10 @@ class ScraperClient:
                     "partial_206",
                 )
                 if is_browser_challenge and not is_overuse:
-                    from .browser_fetcher import fetch_html_with_browser, is_browser_fallback_available
+                    from .browser_fetcher import (
+                        fetch_html_with_browser,
+                        is_browser_fallback_available,
+                    )
 
                     if is_browser_fallback_available():
                         logger.info(

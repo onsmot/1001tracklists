@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import tempfile
 import unittest
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -15,7 +14,8 @@ from backend.core import (
     TracklistSummary,
 )
 from backend.modules.catalog import RateLimitError
-from backend.modules.pipeline import JobRunner, intake as intake_mod, runner as runner_mod
+from backend.modules.pipeline import JobRunner
+from backend.modules.pipeline import runner as runner_mod
 from backend.storage import LocalStore
 
 

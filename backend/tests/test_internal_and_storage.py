@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 
 from backend.api import internal_handlers as ih
 from backend.api.state import SetCastServerState
-from backend.core import AppSettings, CookiesPayload, PublishedRecord, TrackedRelease
+from backend.core import AppSettings, CookiesPayload, TrackedRelease
 from backend.storage import LocalStore
 from backend.storage.schema import cleanup_ghost_history, init_schema
 

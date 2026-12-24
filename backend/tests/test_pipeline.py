@@ -11,9 +11,9 @@ import urllib.request
 from pathlib import Path
 
 from backend.api import SetCastServerState, create_http_server
-from backend.modules.pipeline import JobRunner, build_last_added_chronological_batch
 from backend.core import TracklistSummary
 from backend.modules.catalog import ScraperClient
+from backend.modules.pipeline import JobRunner, build_last_added_chronological_batch
 from backend.storage import LocalStore
 
 
@@ -197,6 +197,7 @@ class LastAddedPipelineTests(unittest.TestCase):
         import os
         from datetime import datetime, timedelta, timezone
         from unittest.mock import patch
+
         from backend.core import PublishedRecord, TrackedRelease
 
         with tempfile.TemporaryDirectory() as tmpdir:

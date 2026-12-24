@@ -6,9 +6,14 @@ import re
 import urllib.parse
 from typing import Any, Callable
 
-from backend.core import parse_bool
+from backend.core import GENRE_OPTIONS, parse_bool
 from backend.modules.pipeline import compute_cue_status
-from backend.core import GENRE_OPTIONS
+from backend.observability import (
+    handle_grafana_alert,
+    is_loopback_client,
+    render_prometheus_metrics,
+)
+
 from .admin_handlers import (
     dispatch_telegram_webhook,
     handle_auth_post,
@@ -39,8 +44,6 @@ from .post_handlers import (
     handle_save_settings,
     handle_update_post,
 )
-from backend.observability import handle_grafana_alert
-from backend.observability import is_loopback_client, render_prometheus_metrics
 from .responses import SAFE_TRACKLIST_ID_RE, BaseApiHandler
 
 _INTERNAL_POST_ROUTES: dict[str, Callable[..., tuple[int, dict[str, Any]]]] = {

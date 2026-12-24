@@ -7,6 +7,13 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from backend.core import (
+    AppSettings,
+    PublishedRecord,
+    TelegramTracklistTarget,
+    TrackItem,
+    TracklistDetails,
+)
 from backend.modules.audio import (
     build_download_strategies,
     normalize_bbc_url,
@@ -14,13 +21,6 @@ from backend.modules.audio import (
     resolve_safe_download_path,
     select_bitrate_kbps,
     validate_external_media_url,
-)
-from backend.core import (
-    AppSettings,
-    PublishedRecord,
-    TelegramTracklistTarget,
-    TrackItem,
-    TracklistDetails,
 )
 from backend.modules.delivery import (
     attach_audio_to_published_post,

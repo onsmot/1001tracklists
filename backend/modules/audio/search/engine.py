@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, Sequence
 
 from backend.core import MediaSource
+
 from .base import (
     AudioSearchProvider,
     SearchContext,

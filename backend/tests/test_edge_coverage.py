@@ -12,7 +12,12 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from backend.api.state import SetCastServerState, parse_tracks_from_payload
-from backend.core import TracklistDetails, hash_password, mask_secret, normalize_chat_key
+from backend.core import (
+    TracklistDetails,
+    hash_password,
+    mask_secret,
+    normalize_chat_key,
+)
 from backend.modules.audio.download import ffmpeg_tools, security
 from backend.modules.audio.search import base as search_base
 from backend.modules.catalog.parsing import cues, mixcloud, url_utils

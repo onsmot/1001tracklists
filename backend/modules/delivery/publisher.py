@@ -7,8 +7,13 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from backend.core import AppSettings, PublishedRecord, TelegramTracklistTarget, TracklistDetails
-from .mtproto_client import send_audio_via_mtproto
+from backend.core import (
+    AppSettings,
+    PublishedRecord,
+    TelegramTracklistTarget,
+    TracklistDetails,
+)
+
 from .bot_api import (
     BOT_API_SAFE_LIMIT_BYTES,
     delete_telegram_messages,
@@ -23,6 +28,7 @@ from .formatting import (
     has_tracklist_timecodes,
     split_telegram_chunks,
 )
+from .mtproto_client import send_audio_via_mtproto
 from .post_manager import safe_edit_caption
 
 logger = logging.getLogger("telegram")

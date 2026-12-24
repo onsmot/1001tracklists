@@ -10,10 +10,19 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from backend.core import env_str
-from backend.core import MediaSource
-from .bbc import download_bbc_stream_fallback, normalize_bbc_url, resolve_bbc_audio_stream
-from .ffmpeg_tools import prepare_artwork_files, probe_duration_seconds, run_cmd, select_bitrate_kbps
+from backend.core import MediaSource, env_str
+
+from .bbc import (
+    download_bbc_stream_fallback,
+    normalize_bbc_url,
+    resolve_bbc_audio_stream,
+)
+from .ffmpeg_tools import (
+    prepare_artwork_files,
+    probe_duration_seconds,
+    run_cmd,
+    select_bitrate_kbps,
+)
 from .hearthis import download_direct_audio_stream, resolve_hearthis_audio_candidates
 from .security import (
     BROWSER_USER_AGENT,
@@ -21,7 +30,11 @@ from .security import (
     sanitize_job_file_id,
     validate_external_media_url,
 )
-from .strategies import build_download_strategies, find_yt_dlp_cmd, inspect_youtube_cookies_file
+from .strategies import (
+    build_download_strategies,
+    find_yt_dlp_cmd,
+    inspect_youtube_cookies_file,
+)
 
 logger = logging.getLogger("audioPipeline")
 

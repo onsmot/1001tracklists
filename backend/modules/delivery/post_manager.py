@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 import logging
+from collections.abc import Callable
 from typing import Any
 
 from backend.core import PublishedRecord, TelegramTracklistTarget
+
 from .bot_api import delete_telegram_messages, fetch_channel_chat_info, telegram_request
 from .formatting import compact_tracks_text, split_telegram_chunks
 

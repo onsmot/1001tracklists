@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from backend.core import verify_telegram_init_data
+
 from .state import SetCastServerState
 
 logger = logging.getLogger("api")

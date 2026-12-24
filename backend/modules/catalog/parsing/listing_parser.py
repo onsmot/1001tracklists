@@ -12,6 +12,7 @@ except ImportError:  # pragma: no cover
     BeautifulSoup = None  # type: ignore
 
 from backend.core import GENRE_OPTIONS, TracklistSummary
+
 from .url_utils import clean_text, normalize_artwork_url
 
 

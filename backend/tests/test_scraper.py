@@ -12,7 +12,8 @@ from unittest.mock import MagicMock, patch
 
 from backend.core import TrackItem, TracklistDetails, TracklistSummary
 from backend.modules.catalog import RateLimitError
-from backend.modules.catalog.scraping import browser_fetcher, scraper as scraper_mod
+from backend.modules.catalog.scraping import browser_fetcher
+from backend.modules.catalog.scraping import scraper as scraper_mod
 from backend.modules.catalog.scraping.scraper import ScraperClient
 
 

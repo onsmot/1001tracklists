@@ -5,8 +5,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from backend.core import PublishedRecord, TrackedRelease
-from backend.core import utc_now_iso
+from backend.core import PublishedRecord, TrackedRelease, utc_now_iso
+
 from .base import BaseRepository
 
 
