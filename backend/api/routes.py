@@ -174,14 +174,14 @@ class SetCastHandler(BaseApiHandler):
         code, payload = handler()
         self.send_json(code, payload)
 
-    def do_OPTIONS(self) -> None:  # noqa: N802
+    def do_OPTIONS(self) -> None:
         """Respond to CORS preflight requests."""
         self.send_response(204)
         self.send_common_headers()
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    def do_GET(self) -> None:  # noqa: N802
+    def do_GET(self) -> None:
         """Route GET requests for health, auth, cue points, tracklists, jobs, history, and SPA assets."""
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
@@ -241,7 +241,7 @@ class SetCastHandler(BaseApiHandler):
 
         self.serve_static(path)
 
-    def do_POST(self) -> None:  # noqa: N802
+    def do_POST(self) -> None:
         """Route POST requests for Telegram webhook, auth, inspect, search, jobs, and polling."""
         path = urllib.parse.urlsplit(self.path).path
 
@@ -331,7 +331,7 @@ class SetCastHandler(BaseApiHandler):
         code, payload = handler(self.state, body)
         self.send_json(code, payload)
 
-    def do_PUT(self) -> None:  # noqa: N802
+    def do_PUT(self) -> None:
         """Route PUT requests for cue-point updates and settings."""
         path = urllib.parse.urlsplit(self.path).path
 
@@ -364,7 +364,7 @@ class SetCastHandler(BaseApiHandler):
 
         self.send_json(404, {"error": "API endpoint not found"})
 
-    def do_DELETE(self) -> None:  # noqa: N802
+    def do_DELETE(self) -> None:
         """Route DELETE requests for clearing or removing jobs and history."""
         path = urllib.parse.urlsplit(self.path).path
         ok, _ = self.require_admin()

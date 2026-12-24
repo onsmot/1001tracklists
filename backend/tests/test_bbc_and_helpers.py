@@ -79,9 +79,8 @@ class BbcDownloadTests(unittest.TestCase):
                 {"media": "bad"},
                 {"media": []},
             ],
-        ):
-            with self.assertRaisesRegex(RuntimeError, "не вернул аудиопотоков"):
-                bbc_mod.resolve_bbc_audio_stream("m0012345")
+        ), self.assertRaisesRegex(RuntimeError, "не вернул аудиопотоков"):
+            bbc_mod.resolve_bbc_audio_stream("m0012345")
 
         # Candidate selection prefers direct https > hls > dash, filters video, handles bad bitrate/m4a/ogg
         def _fake_ms(url: str, proxy_url: str = "") -> dict:

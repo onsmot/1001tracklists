@@ -6,7 +6,7 @@ masking in one place (DRY) with zero external dependencies.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone, UTC
+from datetime import datetime, timedelta, UTC
 
 
 def utc_now_iso() -> str:

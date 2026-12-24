@@ -32,7 +32,7 @@ class BaseApiHandler(BaseHTTPRequestHandler):
     state: SetCastServerState
     dist_root: Path
 
-    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+    def log_message(self, format: str, *args: Any) -> None:
         """Log concise request lines while skipping noisy polling paths and query strings."""
         path = (self.path or "").split("?")[0]
         if path in ("/api/health", "/api/jobs", "/metrics"):

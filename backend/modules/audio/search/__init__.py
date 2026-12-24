@@ -22,9 +22,9 @@ from .providers import (
 )
 
 __all__ = [
+    "DEFAULT_PROVIDERS",
     "ApplePodcastsProvider",
     "AudioSearchProvider",
-    "DEFAULT_PROVIDERS",
     "HearThisProvider",
     "MixcloudProvider",
     "SearchContext",

@@ -196,7 +196,7 @@ class LastAddedPipelineTests(unittest.TestCase):
 
     def test_tracked_internal_endpoints_and_no_remote_scrape(self) -> None:
         import os
-        from datetime import datetime, timedelta, timezone
+        from datetime import datetime, timedelta
         from unittest.mock import patch
 
         from backend.core import PublishedRecord, TrackedRelease
