@@ -133,7 +133,12 @@ def cleanup_ghost_history(ctx: DatabaseContext) -> None:
             for row in rows:
                 try:
                     parsed = json.loads(row["data"])
-                except Exception:
+                except Exception as exc:
+                    logging.getLogger("storage.schema").warning(
+                        "Skipping corrupt history row %s during ghost cleanup: %s",
+                        row["tracklist_id"],
+                        exc,
+                    )
                     continue
                 has_tg = bool(
                     (parsed.get("telegramMessageId") or 0) > 0

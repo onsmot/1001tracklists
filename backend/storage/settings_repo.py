@@ -206,7 +206,10 @@ class SettingsRepository(BaseRepository):
                 target_path.write_text(payload.content, encoding="utf-8")
                 os.chmod(target_path, 0o600)
             return str(target_path)
-        except Exception:
+        except Exception as exc:
+            logging.getLogger("storage.settings").warning(
+                "Failed to materialize cookies file %s: %s", target_path, exc
+            )
             return None
 
     def get_youtube_cookies(self) -> CookiesPayload | None:

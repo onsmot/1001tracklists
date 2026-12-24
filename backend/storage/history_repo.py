@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any
 
 from backend.core import PublishedRecord, TrackedRelease, utc_now_iso
 
 from .base import BaseRepository
+
+logger = logging.getLogger("storage.history")
 
 
 class HistoryRepository(BaseRepository):
@@ -15,12 +18,17 @@ class HistoryRepository(BaseRepository):
 
     def load_history(self) -> list[PublishedRecord]:
         """Return all published records ordered newest first."""
-        rows = self.fetch_all("SELECT data FROM history ORDER BY published_at DESC")
+        rows = self.fetch_all(
+            "SELECT tracklist_id, data FROM history ORDER BY published_at DESC"
+        )
         out: list[PublishedRecord] = []
         for row in rows:
             try:
                 out.append(PublishedRecord.from_dict(json.loads(row["data"])))
-            except Exception:
+            except Exception as exc:
+                logger.warning(
+                    "Skipping corrupt history row %s: %s", row["tracklist_id"], exc
+                )
                 continue
         return out
 
@@ -33,7 +41,7 @@ class HistoryRepository(BaseRepository):
         )
         if direct:
             return direct
-        for row in self.fetch_all("SELECT data FROM history"):
+        for row in self.fetch_all("SELECT tracklist_id, data FROM history"):
             try:
                 parsed = json.loads(row["data"])
                 if (
@@ -41,7 +49,13 @@ class HistoryRepository(BaseRepository):
                     or parsed.get("tracklistId") == tracklist_id
                 ):
                     return PublishedRecord.from_dict(parsed)
-            except Exception:
+            except Exception as exc:
+                logger.warning(
+                    "Skipping corrupt history row %s during lookup for %s: %s",
+                    row["tracklist_id"],
+                    tracklist_id,
+                    exc,
+                )
                 continue
         return None
 
@@ -173,13 +187,18 @@ class HistoryRepository(BaseRepository):
     def get_tracked_releases(self) -> list[TrackedRelease]:
         """Return releases awaiting missing audio or timecodes, oldest checked first."""
         rows = self.fetch_all(
-            "SELECT data FROM tracked_releases ORDER BY updated_at ASC"
+            "SELECT tracklist_id, data FROM tracked_releases ORDER BY updated_at ASC"
         )
         res: list[TrackedRelease] = []
         for row in rows:
             try:
                 res.append(TrackedRelease.from_dict(json.loads(row["data"])))
-            except Exception:
+            except Exception as exc:
+                logger.warning(
+                    "Skipping corrupt tracked_releases row %s: %s",
+                    row["tracklist_id"],
+                    exc,
+                )
                 continue
         return res
 

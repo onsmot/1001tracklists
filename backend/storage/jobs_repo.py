@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
+import logging
 
 from backend.core import PublishJob, iso_after_seconds, utc_now_iso
 
 from .base import BaseRepository
+
+logger = logging.getLogger("storage.jobs")
 
 _ACTIVE_STATUSES = ("scraping", "downloading", "transcoding", "uploading")
 _WAITING_STATUSES = ("discovered", "queued", "ready")
@@ -22,7 +25,12 @@ def _parse_job_row(row: object) -> PublishJob | None:
         return None
     try:
         return PublishJob.from_dict(json.loads(row["data"]))  # type: ignore[index]
-    except Exception:
+    except Exception as exc:
+        try:
+            job_id = row["id"]  # type: ignore[index]
+        except Exception:
+            job_id = "unknown"
+        logger.warning("Skipping corrupt jobs row %s: %s", job_id, exc)
         return None
 
 

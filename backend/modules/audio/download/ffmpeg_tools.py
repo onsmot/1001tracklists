@@ -207,7 +207,11 @@ def prepare_artwork_files(
             str(cover_hq_path) if cover_hq_path.exists() else None,
             str(thumb_path) if thumb_path.exists() else None,
         )
-    except Exception:
+    except Exception as exc:
+        art_label = "<data-uri>" if artwork_url.startswith("data:") else artwork_url
+        logger.warning(
+            "Artwork preparation failed for %s (%s): %s", safe_id, art_label, exc
+        )
         return None, None
     finally:
         if raw_path.exists():

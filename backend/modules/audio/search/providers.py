@@ -40,7 +40,8 @@ class HearThisProvider(AudioSearchProvider):
         url = f"https://api-v2.hearthis.at/search/?t={urllib.parse.quote_plus(ctx.query)}&count=6"
         try:
             data = fetch_json(url, timeout_s=self.timeout_s)
-        except Exception:
+        except Exception as exc:
+            logger.warning("hearthis search error for %r: %s", ctx.query, exc)
             return []
         if not isinstance(data, list):
             return []
@@ -143,7 +144,8 @@ class ApplePodcastsProvider(AudioSearchProvider):
         url = f"https://itunes.apple.com/search?media=podcast&entity=podcastEpisode&limit=6&term={urllib.parse.quote_plus(ctx.query)}"
         try:
             data = fetch_json(url, timeout_s=self.timeout_s)
-        except Exception:
+        except Exception as exc:
+            logger.warning("apple podcasts search error for %r: %s", ctx.query, exc)
             return []
         rows = data.get("results") if isinstance(data, dict) else None
         if not isinstance(rows, list):
@@ -222,9 +224,19 @@ class YtDlpSearchProvider(AudioSearchProvider):
                 cmd, capture_output=True, text=True, timeout=self.timeout_s, check=False
             )
             if proc.returncode != 0 or not proc.stdout.strip():
+                stderr_tail = (getattr(proc, "stderr", None) or "").strip().splitlines()
+                if proc.returncode != 0:
+                    logger.warning(
+                        "%s search exited with code %s for %r: %s",
+                        self.platform,
+                        proc.returncode,
+                        ctx.query,
+                        stderr_tail[-1] if stderr_tail else "no stderr",
+                    )
                 return []
             data = json.loads(proc.stdout)
-        except Exception:
+        except Exception as exc:
+            logger.warning("%s search error for %r: %s", self.platform, ctx.query, exc)
             return []
         entries = data.get("entries") if isinstance(data, dict) else None
         if not isinstance(entries, list):
