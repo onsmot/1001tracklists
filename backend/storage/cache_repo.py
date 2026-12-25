@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+import logging
 import time
 from typing import Any
 
 from backend.core import TrackItem, TracklistDetails, normalize_chat_key, utc_now_iso
 
 from .base import BaseRepository
+
+logger = logging.getLogger("store")
 
 
 class CacheRepository(BaseRepository):
@@ -116,7 +119,10 @@ class CacheRepository(BaseRepository):
             return None
         try:
             tracks = json.loads(row["tracks_json"])
-        except Exception:
+        except Exception as exc:
+            logger.warning(
+                "Corrupt cue_points tracks_json tracklist=%s: %s", tracklist_id, exc
+            )
             tracks = []
         return {
             "tracklistId": row["tracklist_id"],

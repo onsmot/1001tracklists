@@ -113,11 +113,23 @@ class TrackedReleasesMixin:
                         rel.url, force_refresh=not next_has_tc
                     )
                 self.store.save_tracklist_details(details)
-            except RateLimitError:
+            except RateLimitError as exc:
+                logger.warning(
+                    "Tracked release rate-limited tracklist=%s cached=%s: %s",
+                    rel.tracklist_id,
+                    cached_details is not None,
+                    exc,
+                )
                 if cached_details is None:
                     return "rate_limited"
                 details = cached_details
-            except Exception:
+            except Exception as exc:
+                logger.warning(
+                    "Tracked release scrape failed tracklist=%s cached=%s: %s",
+                    rel.tracklist_id,
+                    cached_details is not None,
+                    exc,
+                )
                 if cached_details is None:
                     return "skipped"
                 details = cached_details
@@ -338,12 +350,15 @@ class TrackedReleasesMixin:
             min_age_seconds=max(3600, int(min_age_seconds)),
             touch_updated_at=False,
         )
+        from backend.core import inc_tracked_check
+
         for idx, rel in enumerate(due):
             if should_stop is not None and should_stop():
                 break
             outcome = self.process_tracked_release(
                 rel, allow_remote_scrape=allow_remote_scrape
             )
+            inc_tracked_check(outcome)
             if outcome == "rate_limited":
                 break
             if idx + 1 < len(due):

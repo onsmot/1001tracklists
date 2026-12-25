@@ -40,7 +40,8 @@ class SettingsRepository(BaseRepository):
         raw = self.get_setting_json("app_settings")
         try:
             return AppSettings.from_dict(raw) if raw is not None else AppSettings()
-        except Exception:
+        except Exception as exc:
+            logger.warning("Corrupt app_settings payload, resetting to defaults: %s", exc)
             return AppSettings()
 
     def save_settings(self, settings: AppSettings) -> None:
@@ -52,7 +53,8 @@ class SettingsRepository(BaseRepository):
         raw = self.get_setting_json("autopoll_state")
         try:
             return AutoPollState.from_dict(raw) if raw is not None else AutoPollState()
-        except Exception:
+        except Exception as exc:
+            logger.warning("Corrupt autopoll_state payload, resetting to defaults: %s", exc)
             return AutoPollState()
 
     def save_auto_poll_state(self, state: AutoPollState) -> None:
@@ -207,7 +209,7 @@ class SettingsRepository(BaseRepository):
                 os.chmod(target_path, 0o600)
             return str(target_path)
         except Exception as exc:
-            logging.getLogger("storage.settings").warning(
+            logger.warning(
                 "Failed to materialize cookies file %s: %s", target_path, exc
             )
             return None

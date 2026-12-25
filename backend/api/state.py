@@ -184,15 +184,24 @@ class SetCastServerState:
                 wh = telegram_request(token, "getWebhookInfo", {}, timeout_s=10.0)
                 if isinstance(wh, dict):
                     status["webhookUrl"] = str(wh.get("url") or "")
-                    status["webhookPendingCount"] = int(
-                        wh.get("pending_update_count") or 0
-                    )
+                    pending_cnt = int(wh.get("pending_update_count") or 0)
+                    status["webhookPendingCount"] = pending_cnt
                     if wh.get("last_error_message"):
                         status["webhookLastError"] = str(wh["last_error_message"])
+                    from backend.core import set_telegram_webhook_health
+
+                    expected_base = self.public_base_url.rstrip("/")
+                    if expected_base.startswith("https://"):
+                        set_telegram_webhook_health(
+                            status["webhookUrl"].strip()
+                            == f"{expected_base}/webhook/telegram",
+                            pending_cnt,
+                        )
             except Exception as wh_exc:
-                logger.debug("Failed to read Telegram webhook info: %s", wh_exc)
+                logger.warning("Failed to read Telegram webhook info: %s", wh_exc)
         except Exception as exc:
             status["connectionError"] = str(exc)
+            logger.warning("Telegram status check failed channel=%s: %s", channel_id, exc)
         with self.telegram_cache_lock:
             self.telegram_meta_cache = dict(status)
             self.telegram_meta_checked_at = now

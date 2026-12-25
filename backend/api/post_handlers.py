@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import replace
 from typing import Any
 
@@ -15,6 +16,8 @@ from backend.modules.delivery import (
 from backend.modules.pipeline import compute_cue_status
 
 from .state import SetCastServerState, parse_tracks_from_payload
+
+logger = logging.getLogger("api.posts")
 
 
 def handle_update_post(
@@ -128,6 +131,7 @@ def handle_update_post(
             "deletedCommentCount": deleted_cnt,
         }
     except Exception as exc:
+        logger.exception("handle_update_post failed tracklist=%s: %s", tracklist_id, exc)
         return 500, {"error": str(exc)}
 
 
@@ -169,6 +173,11 @@ def handle_delete_post(
                     )
             except Exception as exc:
                 tg_warning = str(exc)
+                logger.warning(
+                    "handle_delete_post Telegram cleanup failed tracklist=%s: %s",
+                    tracklist_id,
+                    exc,
+                )
     state.store.delete_history_record(tracklist_id)
     return 200, {
         "ok": True,
@@ -249,6 +258,11 @@ def handle_save_cue_points(
                     )
         except Exception as exc:
             tg_warning = str(exc)
+            logger.warning(
+                "handle_save_cue_points Telegram sync failed tracklist=%s: %s",
+                tracklist_id,
+                exc,
+            )
     return 200, {"cuePoints": saved, "telegramWarning": tg_warning}
 
 
@@ -298,4 +312,5 @@ def handle_save_settings(
             }
         return 400, {"error": "Unknown settings key"}
     except Exception as exc:
+        logger.warning("handle_save_settings failed key=%s: %s", key, exc)
         return 400, {"error": str(exc)}

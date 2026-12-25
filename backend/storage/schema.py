@@ -134,7 +134,7 @@ def cleanup_ghost_history(ctx: DatabaseContext) -> None:
                 try:
                     parsed = json.loads(row["data"])
                 except Exception as exc:
-                    logging.getLogger("storage.schema").warning(
+                    logger.warning(
                         "Skipping corrupt history row %s during ghost cleanup: %s",
                         row["tracklist_id"],
                         exc,

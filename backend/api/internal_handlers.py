@@ -74,7 +74,13 @@ def _sanitize_details_payload(
                 continue
             try:
                 safe_src = validate_external_media_url(src_url)
-            except ValueError:
+            except ValueError as exc:
+                logger.debug(
+                    "Skipping invalid media source url=%s tid=%s: %s",
+                    src_url,
+                    tid,
+                    exc,
+                )
                 continue
             media_sources.append(
                 MediaSource(
@@ -172,13 +178,20 @@ def handle_internal_feed_ingest(
     for entry in raw_items:
         try:
             parsed = _sanitize_summary_item(entry)
-        except ValueError:
+        except ValueError as exc:
             skipped += 1
+            logger.debug("Skipping invalid ingest item: %s", exc)
             continue
         if parsed is None:
             skipped += 1
             continue
         items.append(parsed)
+    if skipped > 0:
+        logger.warning(
+            "Internal feed ingest skipped %d/%d invalid item(s)",
+            skipped,
+            len(raw_items),
+        )
 
     raw_source = str(body.get("source") or "gha").strip().lower()
     source = raw_source if raw_source in ("gha", "cf", "vps", "external") else "gha"
