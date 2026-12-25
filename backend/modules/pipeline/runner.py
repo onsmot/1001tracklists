@@ -231,6 +231,9 @@ class JobRunner(JobIntakeMixin, TrackedReleasesMixin):
                 raise
             warning = str(audio_exc)
             result["audio_warning"] = warning
+            from backend.core import inc_audio_fallback_no_audio
+
+            inc_audio_fallback_no_audio()
             logger.warning(
                 "Audio unavailable for %s, publishing post without audio and continuing queue: %s",
                 details.id,
@@ -534,6 +537,9 @@ class JobRunner(JobIntakeMixin, TrackedReleasesMixin):
                 telegram_message_id=tg_msg_id,
                 telegram_message_url=tg_msg_url,
             )
+            from backend.core import record_publish_success
+
+            record_publish_success()
             logger.info(
                 "Completed job %s (%s): %s%s",
                 job.id,

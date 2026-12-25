@@ -58,18 +58,25 @@ def _ensure_webhook_registered(state: SetCastServerState) -> bool:
     if not token:
         return False
     expected_url = f"{base}/webhook/telegram"
+    from backend.core import set_telegram_webhook_health
+
     try:
         info = telegram_request(token, "getWebhookInfo", {}, timeout_s=15.0)
     except Exception as exc:
         logger.warning("Webhook watchdog getWebhookInfo failed: %s", exc)
+        set_telegram_webhook_health(False, 0)
         return False
     current_url = str((info or {}).get("url") or "").strip()
+    pending_updates = int((info or {}).get("pending_update_count") or 0)
     if current_url == expected_url:
+        set_telegram_webhook_health(True, pending_updates)
         return False
+    set_telegram_webhook_health(False, pending_updates)
     logger.warning(
-        "Telegram webhook URL mismatch (got=%r, expected=%r) — re-registering",
+        "Telegram webhook URL mismatch (got=%r, expected=%r, pending=%d) — re-registering",
         current_url,
         expected_url,
+        pending_updates,
     )
     _auto_register_webhook(state)
     return True
