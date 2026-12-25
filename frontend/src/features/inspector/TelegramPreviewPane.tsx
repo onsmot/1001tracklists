@@ -167,13 +167,12 @@ export function TelegramPreviewPane({
 					)}
 					{(genreTags ||
 						details.date ||
-						settings.includeSourceLink ||
 						settings.customFooter.trim()) && (
 						<div className="p-3.5">
 							<PostMetaLine
 								genreTags={genreTags}
 								date={details.date}
-								includeSourceLink={settings.includeSourceLink}
+								includeSourceLink={false}
 								customFooter={settings.customFooter}
 							/>
 						</div>
@@ -225,6 +224,11 @@ export function TelegramPreviewPane({
 							</div>
 							<div className="p-2.5 rounded-lg bg-slate-50 dark:bg-[#1E2A38] border border-slate-200/80 dark:border-transparent space-y-1 text-xs leading-relaxed">
 								<TracklistLines tracks={displayTracks} />
+								{settings.includeSourceLink && details.url && (
+									<div className="pt-1.5 text-sky-600 dark:text-sky-400">
+										1001Tracklists
+									</div>
+								)}
 							</div>
 						</div>
 					)}

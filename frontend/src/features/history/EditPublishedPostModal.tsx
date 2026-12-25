@@ -20,6 +20,10 @@ import {
 } from "../../shared/api/index.ts";
 import { ArtworkImage } from "../../shared/components/ArtworkImage.tsx";
 import { readImageFileAsDataUrl } from "../../shared/utils/imageFile.ts";
+import {
+	compactTracksTextClient,
+	estimateTracklistHtmlLength,
+} from "../../shared/utils/telegramFormatting.ts";
 import { HtmlImportForm } from "../inspector/HtmlImportForm.tsx";
 import {
 	formatTrackPrefixClient,
@@ -43,116 +47,6 @@ function tracksToEditableText(tracks: TrackItem[]): string {
 				`${tr.cueFormatted || formatTrackPrefixClient(tr, idx)} ${tr.title}`,
 		)
 		.join("\n");
-}
-
-function parseClientTracksText(
-	tracksText: string,
-): Array<{ prefix: string; title: string }> {
-	const lines = tracksText
-		.split(/\r?\n/)
-		.map((l) => l.trim())
-		.filter(Boolean);
-
-	return lines.map((line, idx) => {
-		const cueMatch = line.match(
-			/^[[(]?(\d{1,3}:\d{2}(?::\d{2})?)[\])]?\s+(.+)$/,
-		);
-		if (cueMatch) {
-			return { prefix: cueMatch[1], title: cueMatch[2].trim() };
-		}
-		const numMatch = line.match(/^(\d{1,3}[.)])\s+(.+)$/);
-		if (numMatch) {
-			return { prefix: numMatch[1], title: numMatch[2].trim() };
-		}
-		return { prefix: `${String(idx + 1).padStart(2, "0")}.`, title: line };
-	});
-}
-
-function compactTracksTextClient(
-	text: string,
-	maxHtmlLen = 1010,
-): {
-	compactedText: string;
-	savedChars: number;
-	omittedCount: number;
-} {
-	const lines = text
-		.split(/\r?\n/)
-		.map((l) => l.trim())
-		.filter(Boolean);
-
-	if (lines.length === 0)
-		return { compactedText: text, savedChars: 0, omittedCount: 0 };
-
-	const cleanedLines = lines.map((line) => {
-		const cueMatch = line.match(
-			/^([[(]?\d{1,3}:\d{2}(?::\d{2})?[\])]?)\s+(.+)$/,
-		);
-		const numMatch = line.match(/^(\d{1,3}[.)])\s+(.+)$/);
-		const prefix = cueMatch ? cueMatch[1] : numMatch ? numMatch[1] : "";
-		let title = cueMatch
-			? cueMatch[2].trim()
-			: numMatch
-				? numMatch[2].trim()
-				: line;
-
-		title = title
-			.replace(
-				/\s*\((?:Original|Extended|Club|Vocal|Dub|Radio|Album|Remastered|12")\s+Mix\)/gi,
-				"",
-			)
-			.replace(
-				/\s*-\s*(?:Original|Extended|Club|Vocal|Dub|Radio|Album)\s+Mix$/gi,
-				"",
-			)
-			.replace(
-				/\s*\[(?:1001Tracklists|Exclusive|World Premiere|Free Download)\]/gi,
-				"",
-			)
-			.replace(/\s*\((?:feat\.|ft\.)\s*([^)]+)\)/gi, " ft. $1")
-			.replace(/\s{2,}/g, " ")
-			.trim();
-
-		return prefix ? `${prefix} ${title}` : title;
-	});
-
-	const getHtmlLen = (trackLines: string[]) => {
-		const hasHeader = trackLines.some((l) => l.includes("Треклист:"));
-		return hasHeader
-			? trackLines.join("\n").length
-			: ["<b>Треклист:</b>", ...trackLines].join("\n").length;
-	};
-
-	if (getHtmlLen(cleanedLines) <= maxHtmlLen) {
-		const finalText = cleanedLines.join("\n");
-		return {
-			compactedText: finalText,
-			savedChars: Math.max(0, text.length - finalText.length),
-			omittedCount: 0,
-		};
-	}
-
-	let bestK = cleanedLines.length;
-	for (let k = cleanedLines.length - 1; k >= 1; k--) {
-		const omitted = cleanedLines.length - k;
-		const suffix = `...и ещё ${omitted} ${omitted === 1 ? "трек" : omitted < 5 ? "трека" : "треков"}`;
-		const candidateLines = [...cleanedLines.slice(0, k), suffix];
-		if (getHtmlLen(candidateLines) <= maxHtmlLen) {
-			bestK = k;
-			break;
-		}
-	}
-
-	const omitted = cleanedLines.length - bestK;
-	const suffix = `...и ещё ${omitted} ${omitted === 1 ? "трек" : omitted < 5 ? "трека" : "треков"}`;
-	const finalLines = [...cleanedLines.slice(0, bestK), suffix];
-	const finalText = finalLines.join("\n");
-
-	return {
-		compactedText: finalText,
-		savedChars: Math.max(0, text.length - finalText.length),
-		omittedCount: omitted,
-	};
 }
 
 export function EditPublishedPostModal({
@@ -238,8 +132,13 @@ export function EditPublishedPostModal({
 
 	const [compactFeedback, setCompactFeedback] = useState<string | null>(null);
 
+	const formattingOptions = {
+		sourceUrl: record.tracklistUrl,
+		includeSourceLink: settings.includeSourceLink,
+	};
+
 	const handleAutoCompact = () => {
-		const res = compactTracksTextClient(tracksText, 1010);
+		const res = compactTracksTextClient(tracksText, 1010, formattingOptions);
 		setTracksText(res.compactedText);
 		const note =
 			res.savedChars > 0
@@ -250,14 +149,10 @@ export function EditPublishedPostModal({
 		setTimeout(() => setCompactFeedback(null), 6000);
 	};
 
-	const parsedPreviewTracks = parseClientTracksText(tracksText);
-	const tracklistHtmlLength =
-		parsedPreviewTracks.length > 0
-			? [
-					"<b>Треклист:</b>",
-					...parsedPreviewTracks.map((tr) => `${tr.prefix} ${tr.title}`),
-				].join("\n").length
-			: 0;
+	const tracklistHtmlLength = estimateTracklistHtmlLength(
+		tracksText,
+		formattingOptions,
+	);
 
 	const handleSubmit = async (e: React.FormEvent) => {
 		e.preventDefault();
@@ -266,16 +161,20 @@ export function EditPublishedPostModal({
 		try {
 			let textToSend = tracksText;
 			if (targetPlacement === "audio_caption" && tracklistHtmlLength > 1024) {
-				const compacted = compactTracksTextClient(tracksText, 1010);
+				const compacted = compactTracksTextClient(
+					tracksText,
+					1010,
+					formattingOptions,
+				);
 				textToSend = compacted.compactedText;
 				setTracksText(compacted.compactedText);
 			}
 			const trimmedCover = customArtworkUrl.trim();
 			const res = await updatePublishedTelegramPost(record.tracklistId, {
 				tracksText: textToSend,
-				genres,
-				date,
-				customFooter,
+				genres: updateHeader ? genres : undefined,
+				date: updateHeader ? date : undefined,
+				customFooter: updateHeader ? customFooter : undefined,
 				includeGenresHashtags: settings.includeGenresHashtags,
 				includeSourceLink: settings.includeSourceLink,
 				updateHeader,
@@ -284,7 +183,11 @@ export function EditPublishedPostModal({
 						? trimmedCover
 						: undefined,
 				targetPlacement,
-				deleteOldComments,
+				deleteOldComments:
+					targetPlacement === "audio_caption" &&
+					record.telegramTracklistTarget?.placement === "messages"
+						? deleteOldComments
+						: undefined,
 			});
 			onUpdated(res.history, res.record);
 			onClose();
