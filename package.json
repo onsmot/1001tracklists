@@ -1,0 +1,19 @@
+{
+  "name": "setcast-workspace",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "frontend"
+  ],
+  "scripts": {
+    "dev": "tsx server.ts",
+    "build": "npm --workspace=frontend run build",
+    "start": "node server.ts",
+    "lint": "npm --workspace=frontend run lint",
+    "test": "npm --workspace=frontend run test"
+  },
+  "dependencies": {
+    "@types/express": "^5.0.6",
+    "express": "^5.3.0"
+  }
+}
