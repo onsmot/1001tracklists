@@ -106,7 +106,7 @@ def verify_telegram_webhook_secret(
     state: SetCastServerState, secret_header: str
 ) -> bool:
     if not state.webhook_secret:
-        return True
+        return False
     return hmac.compare_digest((secret_header or "").strip(), state.webhook_secret)
 
 

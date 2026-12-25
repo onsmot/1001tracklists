@@ -91,7 +91,8 @@ def verify_telegram_init_data(
         auth_date = int(params.get("auth_date", ""))
     except ValueError:
         return None
-    if auth_date <= 0 or (time.time() - auth_date) > max_age_s:
+    now_s = time.time()
+    if auth_date <= 0 or (now_s - auth_date) > max_age_s or auth_date > (now_s + 300):
         return None
 
     data_check_string = "\n".join(f"{k}={params[k]}" for k in sorted(params.keys()))

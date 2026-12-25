@@ -11,7 +11,12 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any
 
-from backend.core import env_bool, inc_http_request, verify_telegram_init_data
+from backend.core import (
+    env_bool,
+    inc_http_request,
+    normalize_chat_key,
+    verify_telegram_init_data,
+)
 
 from .state import SetCastServerState
 
@@ -187,8 +192,24 @@ class BaseApiHandler(BaseHTTPRequestHandler):
         bot_token, _ = self.state.store.get_telegram_credentials()
         tg_user = verify_telegram_init_data(init_data, bot_token)
         if tg_user is not None:
-            user_obj = tg_user.get("user") if isinstance(tg_user.get("user"), dict) else {}
+            user_obj = (
+                tg_user.get("user") if isinstance(tg_user.get("user"), dict) else {}
+            )
             uid = user_obj.get("id")
+            allowed_keys = {
+                normalize_chat_key(x)
+                for x in (self.state.admin_chat_id or "").split(",")
+                if x.strip()
+            }
+            if (
+                not allowed_keys
+                or uid is None
+                or normalize_chat_key(uid) not in allowed_keys
+            ):
+                self.send_json(
+                    403, {"error": "Пользователь Telegram не входит в список администраторов"}
+                )
+                return None
             uname = user_obj.get("username") or str(uid or "tg")
             return {
                 "authType": "telegram_webapp",

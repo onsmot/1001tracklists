@@ -218,9 +218,19 @@ def delete_telegram_messages(
         except Exception as exc:
             err_lower = str(exc).lower()
             if "message to delete not found" in err_lower or "message_id_invalid" in err_lower:
-                logger.debug("deleteMessage(%s, %s) already gone: %s", chat_id, mid, exc)
+                logger.debug(
+                    "deleteMessage(%s, %s) already gone: %s",
+                    chat_id,
+                    mid,
+                    _redact_token(str(exc), token),
+                )
             else:
-                logger.warning("deleteMessage(%s, %s) failed: %s", chat_id, mid, exc)
+                logger.warning(
+                    "deleteMessage(%s, %s) failed: %s",
+                    chat_id,
+                    mid,
+                    _redact_token(str(exc), token),
+                )
     return deleted
 
 
@@ -271,5 +281,9 @@ def fetch_channel_chat_info(token: str, channel_id: str) -> tuple[str, str | Non
         linked_id = str(info["linked_chat_id"]) if info.get("linked_chat_id") else None
         return numeric_id, linked_id
     except Exception as exc:
-        logger.warning("fetch_channel_chat_info(%s) failed: %s", channel_id, exc)
+        logger.warning(
+            "fetch_channel_chat_info(%s) failed: %s",
+            channel_id,
+            _redact_token(str(exc), token),
+        )
         return channel_id, None

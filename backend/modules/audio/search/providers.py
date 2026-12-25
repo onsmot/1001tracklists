@@ -8,6 +8,8 @@ import subprocess
 import urllib.parse
 from typing import Any
 
+from backend.core import redact_secrets
+
 from .base import (
     AudioSearchProvider,
     SearchContext,
@@ -231,12 +233,17 @@ class YtDlpSearchProvider(AudioSearchProvider):
                         self.platform,
                         proc.returncode,
                         ctx.query,
-                        stderr_tail[-1] if stderr_tail else "no stderr",
+                        redact_secrets(stderr_tail[-1]) if stderr_tail else "no stderr",
                     )
                 return []
             data = json.loads(proc.stdout)
         except Exception as exc:
-            logger.warning("%s search error for %r: %s", self.platform, ctx.query, exc)
+            logger.warning(
+                "%s search error for %r: %s",
+                self.platform,
+                ctx.query,
+                redact_secrets(str(exc)),
+            )
             return []
         entries = data.get("entries") if isinstance(data, dict) else None
         if not isinstance(entries, list):

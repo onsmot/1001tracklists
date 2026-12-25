@@ -11,7 +11,7 @@ from .auth import (
     verify_telegram_init_data,
 )
 from .config import env_bool, env_int, env_str, parse_bool
-from .logging_setup import configure_logging
+from .logging_setup import configure_logging, redact_secrets
 from .models import (
     GENRE_OPTIONS,
     AppSettings,
@@ -82,6 +82,7 @@ __all__ = [
     "parse_cookies_payload",
     "parse_iso_timestamp",
     "record_publish_success",
+    "redact_secrets",
     "set_telegram_webhook_health",
     "telemetry_snapshot",
     "utc_now_iso",
