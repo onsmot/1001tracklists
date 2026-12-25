@@ -19,7 +19,7 @@ backend/
 ├── main.py                      # точка входа VPS (цикл очереди, вебхук, SIGINT/SIGTERM)
 ├── entrypoint.sh                # запуск контейнера (exec python -m backend.main)
 ├── requirements.txt             # зависимости Python
-├── core/                        # config, models, auth, logging_setup, utils
+├── core/                        # config, models, auth, logging_setup, telemetry, utils
 ├── storage/                     # SQLite WAL, schema, transaction(), репозитории
 ├── api/                         # REST API, webhook Telegram, раздача SPA (BaseApiHandler)
 ├── observability/               # /metrics (Prometheus) и алерты Grafana → Telegram
@@ -33,13 +33,13 @@ backend/
 
 ## Документация кода (`docstrings`)
 
-Docstrings оформлены в формате Google style (`Args:`, `Returns:`, `Raises:`). Для локального просмотра через **pdoc**:
+Docstrings оформлены в формате Google style (`Args:`, `Returns:`, `Raises:`) и публикуются через **MkDocs + mkdocstrings** (`mkdocs.yml`):
 
 ```bash
-pip install pdoc
-pdoc backend
-# или выгрузка HTML:
-pdoc backend -o docs/api
+pip install -r docs/requirements-docs.txt
+mkdocs serve
+# или сборка статического сайта:
+mkdocs build
 ```
 
 ## Очередь, кэш и защита от антибота

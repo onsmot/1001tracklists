@@ -30,7 +30,7 @@ flowchart TD
     subgraph MON["Наблюдаемость (deploy/monitoring/, 127.0.0.1)"]
         PROM["Prometheus + node-exporter<br/>скрейп /metrics и VPS"]
         LOKI["Promtail + Loki<br/>логи setcast и bgutil"]
-        GRAF["Grafana (/logs/)<br/>3 дашборда + 5 алертов"]
+        GRAF["Grafana (/logs/)<br/>3 дашборда + 12 алертов"]
     end
 
     subgraph GHA["GitHub Actions (stateless)"]
@@ -81,7 +81,7 @@ flowchart TD
 
 - **Единый процесс без лишних брокеров (KISS):** один Python-сервис раздаёт `dist/`, REST API, метрики и вебхук Telegram, читает/пишет в SQLite WAL и выполняет фоновую очередь последовательно.
 - **Строгие границы пакетов (`backend/tests/test_architecture_boundaries.py`):**
-  - Чистый слой `backend/core/` (`config`, `models`, `auth`, `logging_setup`, `utils`) не зависит от сети, БД и доменных модулей.
+  - Чистый слой `backend/core/` (`config`, `models`, `auth`, `logging_setup`, `telemetry`, `utils`) не зависит от сети, БД и доменных модулей.
   - Инфраструктурные слои (`storage/`, `observability/`, `api/`) и доменные модули (`modules/catalog/`, `modules/audio/`, `modules/delivery/`, `modules/pipeline/`) общаются строго по ацикличному графу и только через публичные `__init__.py`.
   - Внутри `modules/`: `catalog` и `audio` независимы; `delivery` может использовать только `catalog`; оркестрация (`pipeline`) связывает `catalog`, `audio`, `delivery` и `storage`.
 - **Атомарность записи (`store.transaction()`):** многотабличные обновления после публикации (история, `seen_tracklists`, `tracked_releases`) выполняются в единой SQLite-транзакции с откатом при сбое.
@@ -134,7 +134,7 @@ flowchart TD
   - `setcast-metrics.json` — состояние воркера, живая очередь, круговые таймеры антибот-пауз, запросы на 1001Tracklists по ролям и Camoufox, RAM/БД/Caddy, железо VPS;
   - `setcast-logs.json` — сводка капч (без ложных `overuse`), сбои прокси, ошибки, фильтр по компонентам и этапы пайплайна;
   - `setcast-audio-timecodes.json` — источники аудио, объём, статусы таймкодов, логи `bgutil` и доотслеживания.
-- **5 правил алертинга** (`deploy/monitoring/grafana/provisioning/alerting/`) отправляют уведомления в Telegram через `POST /api/internal/alerts/grafana` (падение API/воркера, `failed`-задачи, частый `overuse`, перегрев диска/RAM, ошибки `setcast`).
+- **12 правил алертинга** (`deploy/monitoring/grafana/provisioning/alerting/`) отправляют уведомления в Telegram через `POST /api/internal/alerts/grafana` (падение API/воркера, `failed`-задачи, зависшая очередь > 2 ч, частый `overuse`, диск > 85%, ошибки Telegram webhook и доставки алертов, `http_403` при загрузке аудио).
 
 ### 7. Фронтенд (`frontend/`, `contracts/types.ts`)
 - React + Vite + Tailwind SPA, организованный по вертикальным слайсам (`app/`, `features/{feed,inspector,queue,history,settings}/`, `shared/`), с собственными `package.json`, `index.html`, `vite.config.ts`, `tsconfig.json` и `tests/`.

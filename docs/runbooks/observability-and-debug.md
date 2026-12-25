@@ -18,7 +18,7 @@ curl -fsS http://127.0.0.1:8000/metrics | head -n 20 && curl -fsS http://127.0.0
 | `setcast-logs.json` | Сводка капч (без ложных `overuse`), сбои прокси, ошибки, фильтр по компонентам и этапам пайплайна. |
 | `setcast-audio-timecodes.json` | Источники аудио, объём, статусы таймкодов, логи `bgutil` и доотслеживания. |
 
-## 3. Проверка 5 правил алертинга
+## 3. Проверка 12 правил алертинга
 
 Алерты отправляются Grafana в `POST http://127.0.0.1:8000/api/internal/alerts/grafana` (снаружи закрыто Caddy с `403`), затем уходят в `TELEGRAM_ADMIN_CHAT_ID`.
 

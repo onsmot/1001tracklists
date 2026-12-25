@@ -48,7 +48,7 @@ docker logs --tail 100 setcast | grep -i "secret"
 - **Диагностика логов:**
 
 ```bash
-docker logs --tail 200 setcast | grep -iE "mtproto|telethon|48|upload"
+docker logs --tail 200 setcast | grep -iE "mtproto|telethon|48 МБ|48MB|BOT_API|upload"
 ```
 
 ## 4. Команды бота-администратора

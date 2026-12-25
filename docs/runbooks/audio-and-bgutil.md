@@ -37,7 +37,7 @@ docker exec setcast sh -c "yt-dlp --version && ffmpeg -version | head -n 1"
 Посмотреть, сколько релизов ждут аудио или таймкоды (TTL 7 дней):
 
 ```bash
-docker exec setcast python3 -c "import sqlite3, json; c=sqlite3.connect('file:/app/data/setcast.db?mode=ro', uri=True); rows=c.execute('SELECT tracklist_id, updated_at, data FROM tracked_releases ORDER BY updated_at DESC LIMIT 10').fetchall(); print('total:', len(rows)); [print(r[0], r[1], json.loads(r[2]).get('missingAudio'), json.loads(r[2]).get('missingTimecodes')) for r in rows]; c.close()"
+docker exec setcast python3 -c "import sqlite3, json; c=sqlite3.connect('file:/app/data/setcast.db?mode=ro', uri=True); total=c.execute('SELECT COUNT(*) FROM tracked_releases').fetchone()[0]; rows=c.execute('SELECT tracklist_id, updated_at, data FROM tracked_releases ORDER BY updated_at DESC LIMIT 10').fetchall(); print('total:', total); [print(r[0], r[1], 'hasAudio=' + str(json.loads(r[2]).get('hasAudio')), 'hasTimecodes=' + str(json.loads(r[2]).get('hasTimecodes'))) for r in rows]; c.close()"
 ```
 
 ## 4. Быстрая проверка ошибок аудио и таймкодов в логах

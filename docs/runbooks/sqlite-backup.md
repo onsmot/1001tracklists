@@ -13,8 +13,10 @@ docker exec setcast python3 -c "import sqlite3, pathlib, datetime; src=sqlite3.c
 Скопировать последний бэкап из контейнера на хост:
 
 ```bash
-docker exec setcast sh -c "ls -1t /app/data/backup-*.db | head -n 1" | xargs -I{} docker cp setcast:{} ./backups/
+docker exec setcast sh -c "ls -1t /app/data/backup-*.db | head -n 1" | xargs -I{} sh -c "docker cp setcast:{} ./backups/ && docker exec setcast rm -f {}"
 ```
+
+*(При разрастании `setcast.db-wal` можно вручную сбросить его в основной файл: `docker exec setcast python3 -c "import sqlite3; c=sqlite3.connect('/app/data/setcast.db'); print(c.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchall()); c.close()"`.)*
 
 **Проверка целостности:**
 

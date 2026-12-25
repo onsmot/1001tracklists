@@ -13,10 +13,11 @@
 | `PORT` | `8000` | Порт HTTP-сервера (`1..65535`). |
 | `DATA_DIR` | `/app/data` | Директория с SQLite WAL базой, cookies и временными файлами. |
 | `DIST_DIR` | `/app/dist` | Путь к собранному фронтенду (`frontend/dist`). |
-| `LOG_LEVEL` | `INFO` | Уровень логирования (`DEBUG`, `INFO`, `WARNING`, `ERROR`). Не указан в `.env.example`, задаётся при отладке. |
+| `LOG_LEVEL` | `INFO` | Уровень логирования (`DEBUG`, `INFO`, `WARNING`, `ERROR`). |
 | `ADMIN_SECRET` | `""` | Секрет администратора для входа в панель управления и подписи сессий. |
 | `INGEST_SECRET` | `""` | Bearer-токен для внутренних эндпоинтов `/api/internal/*` (GitHub Actions и внутренние интеграции). |
 | `ALLOWED_ORIGIN` | `""` | Разрешённый CORS origin (например, `https://setcast.duckdns.org`). |
+| `ALLOW_IFRAME` | `false` | Разрешить встраивание панели управления в `<iframe>` (по умолчанию отправляется `X-Frame-Options: DENY`). |
 | `PUBLIC_BASE_URL` | `""` | Публичный HTTPS-адрес сервиса (используется при авторегистрации Telegram webhook). |
 | `DISABLE_HMR` | `""` | Служебный флаг окружения разработки для отключения HMR. |
 
@@ -24,7 +25,7 @@
 
 | Переменная | По умолчанию | Описание |
 | --- | --- | --- |
-| `ENRICH_MODE` | `local` | Режим сбора и обогащения: `local` (только VPS), `hybrid` (GHA с fallback на VPS при антиботе), `external` (только GHA). |
+| `ENRICH_MODE` | `local` | Режим сбора и обогащения: `local` (только VPS), `hybrid` (GHA с fallback на VPS при антиботе), `external` (только GHA; ручной retry переводит задачу в `discovered`). |
 | `MAX_PER_RUN` | `8` | Лимит задач за один проход (`1..30`). |
 | `TRACKLISTS_PROXY_URL` | `""` | HTTP/SOCKS-прокси для запросов к 1001Tracklists (включая Tailscale `100.64.0.0/10`). |
 | `ALLOW_DIRECT_PROXY_FALLBACK` | `false` | Разрешить ли прямой запрос без прокси при его недоступности. |

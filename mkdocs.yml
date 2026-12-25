@@ -9,7 +9,6 @@ site_dir: site
 exclude_docs: |
   requirements-docs.txt
   typedoc.json
-  architecture.mmd
 
 theme:
   name: material

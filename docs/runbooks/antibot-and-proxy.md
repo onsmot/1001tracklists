@@ -9,7 +9,7 @@
 **Диагностика:**
 
 ```bash
-docker logs --tail 200 setcast | grep -iE "403|overuse|ratelimit|cooldown|turnstile|camoufox"
+docker logs --tail 200 setcast | grep -iE "403|overuse|ratelimit|cooldown|turnstile|camoufox|cf_clearance|lease"
 ```
 
 Проверить состояние `enrich_cooldown_state` в SQLite (read-only):

@@ -17,7 +17,7 @@ sequenceDiagram
     participant DB as SQLite (jobs / tracklist_cache)
 
     MainLoop->>Intake: run_auto_poll_once(max_enqueue)
-    Intake->>Scraper: fetch_last_added(...)
+    Intake->>Scraper: fetch_latest_tracklists(...)
     Scraper-->>Intake: TracklistSummary[]
     Intake->>DB: save_job(status='discovered') + mark_tracklist_seen
 
