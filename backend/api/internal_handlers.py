@@ -242,10 +242,12 @@ def handle_internal_enrich_next(
     settings = state.store.get_settings()
     try:
         safe_limit = int(limit)
+        # Budget ~2 min per leased job so large batches do not expire mid-run.
         lease_s = max(120, min(1800, safe_limit * 120))
     except Exception:
         safe_limit = 8
         lease_s = 900
+    # Exclude jobs handed off to the local VPS enricher so GHA does not keep hitting blocks.
     leased = state.store.lease_jobs_for_enrich(
         limit=safe_limit,
         lease_seconds=max(600, lease_s),
@@ -322,6 +324,8 @@ def handle_internal_enrich_result(
         except (TypeError, ValueError):
             cooldown_s = default_cd
         eff_mode = state.effective_enrich_mode()
+        # In hybrid mode, hand off to the local VPS after the first GHA block;
+        # in external mode, retry on GHA up to 3 times before giving up.
         updated = state.runner.apply_enrich_result(
             job_id,
             rate_limited=True,
@@ -429,6 +433,7 @@ def handle_internal_tracked_result(
 
     state.store.save_tracklist_details(details)
     sync_exec = bool(body.get("sync", False))
+    # Never scrape 1001Tracklists from the VPS here; GHA already fetched these details.
     if sync_exec:
         outcome = state.runner.process_tracked_release(
             rel, details_override=details, allow_remote_scrape=False
@@ -440,6 +445,7 @@ def handle_internal_tracked_result(
             "mediaSourceCount": len(details.media_sources),
         }
 
+    # Run audio/Telegram updates off the HTTP thread so the GHA callback returns promptly.
     def _run_bg() -> None:
         try:
             outcome = state.runner.process_tracked_release(

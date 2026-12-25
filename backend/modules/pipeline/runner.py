@@ -307,6 +307,8 @@ class JobRunner(JobIntakeMixin, TrackedReleasesMixin):
 
             has_audio = len(audio_paths) > 0
             has_tc = has_tracklist_timecodes(details.tracks)
+            # Commit history, seen-state, and tracked follow-up atomically so a crash
+            # cannot leave a published post unrecorded or spuriously re-queued.
             with self.store.transaction():
                 self.store.save_history_record(
                     PublishedRecord(
@@ -363,6 +365,7 @@ class JobRunner(JobIntakeMixin, TrackedReleasesMixin):
                     self.store.remove_tracked_release(details.id)
             return tg_msg_id, tg_msg_url
         finally:
+            # Always clean up transcoded media and artwork, even if upload or DB commit fails.
             for temp_f in (*audio_paths, media["cover_hq_path"], media["thumb_path"]):
                 if temp_f:
                     Path(temp_f).unlink(missing_ok=True)
@@ -382,6 +385,8 @@ class JobRunner(JobIntakeMixin, TrackedReleasesMixin):
             job.retry_count,
             cooldown_min,
         )
+        # Anti-bot blocks are global, not job defects: keep retry_count unchanged
+        # and revert to origin_status so the queue pauses without losing order.
         self._update_job(
             job.id,
             status=origin_status,
@@ -409,6 +414,7 @@ class JobRunner(JobIntakeMixin, TrackedReleasesMixin):
                 backoff_s,
                 msg,
             )
+            # Hold the head-of-line slot on transient errors so later sets cannot overtake it.
             self._update_job(
                 job.id,
                 status=origin_status,
@@ -450,6 +456,8 @@ class JobRunner(JobIntakeMixin, TrackedReleasesMixin):
         if not job:
             return False
         cached_details = self.store.get_cached_tracklist_details(job.tracklist_id)
+        # Only pause for 1001Tracklists cooldown if this job still needs a remote scrape.
+        # Cached, ready, or custom-audio jobs can finish without hitting 1001Tracklists.
         if (
             not job.custom_audio_url
             and cached_details is None

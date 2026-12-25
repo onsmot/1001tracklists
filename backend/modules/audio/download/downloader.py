@@ -138,6 +138,8 @@ def _build_yt_dlp_args(
     args.extend(
         [
             "-f",
+            # Cap source bitrate when uploading via Bot API to avoid pulling huge files
+            # that will immediately be re-encoded below 47 MB anyway.
             "bestaudio/best"
             if allow_large_mtproto
             else "bestaudio[abr<=128]/bestaudio/best",
@@ -265,6 +267,7 @@ def _run_yt_dlp_strategies(
     for s_idx, strat in enumerate(strategies):
         isolated_ck: Path | None = None
         if strat["cookies"] and Path(strat["cookies"]).exists():
+            # Copy cookies per attempt because yt-dlp mutates the jar on exit.
             tag = "mc" if is_mixcloud else "yt"
             isolated_ck = resolve_safe_download_path(
                 dl_dir, f"{safe_id}_{tag}_cookies_{s_idx}.txt"
@@ -354,6 +357,7 @@ def _try_bbc_fallback(
     on_stage: Callable[[str, str], None] | None,
 ) -> tuple[Path | None, str]:
     last_err = ""
+    # Try direct BBC API before consuming proxy bandwidth.
     proxy_attempts = [""] + ([eff_proxy] if eff_proxy else [])
     for fb_proxy in proxy_attempts:
         fb_tag = "proxy+bbc-api" if fb_proxy else "bbc-api"
@@ -584,6 +588,7 @@ def _transcode_audio(
 
         raw_size = downloaded_raw.stat().st_size
         raw_mb = raw_size / (1024 * 1024)
+        # Leave headroom below Telegram's hard upload limits (2 GB MTProto, 50 MB Bot API).
         target_max_bytes = (
             1950 * 1024 * 1024 if allow_large_mtproto else 47 * 1024 * 1024
         )
@@ -600,6 +605,7 @@ def _transcode_audio(
             bitrate_kbps,
         )
 
+        # Stream-copy M4A when already within the target limit to skip lossy re-encoding.
         is_copy_m4a = (
             audio_format == "m4a"
             and downloaded_raw.name.lower().endswith(".m4a")
@@ -713,6 +719,7 @@ def _transcode_audio(
             source_platform=used_platform,
         )
     finally:
+        # Remove raw source regardless of outcome; drop partial outputs only on failure.
         downloaded_raw.unlink(missing_ok=True)
         if not transcode_ok:
             for p_str in (str(out_path), cover_hq_path, thumb_path):
@@ -748,6 +755,7 @@ def download_and_prepare_audio(
     plugins_dir = root_dir / "bin" / "ytdlp-plugins"
     has_plugins_dir = plugins_dir.exists()
 
+    # Try explicitly downloadable sources first; keep non-downloadable ones as fallback.
     ordered = [s for s in media_sources if s.downloadable] + [
         s for s in media_sources if not s.downloadable
     ]

@@ -73,6 +73,8 @@ class JobsRepository(BaseRepository):
         if head_window_ids is not None and not head_window_ids:
             return []
 
+        # Skip rows already present in tracklist_cache, and allow reclaiming expired
+        # scraping leases so crashed enricher workers cannot permanently stall the queue.
         sql = """
             SELECT j.id, j.data FROM jobs j
             LEFT JOIN tracklist_cache c ON c.tracklist_id = j.tracklist_id
@@ -140,6 +142,8 @@ class JobsRepository(BaseRepository):
         """
         now_iso = utc_now_iso()
         if strict_head_of_line:
+            # Inspect only the earliest unfinished job; if it is still waiting on enrich
+            # or retry backoff, later ready jobs must wait to preserve strict order.
             head = self.get_head_unfinished_job()
             if not head or head.status not in ("ready", "queued"):
                 return None
@@ -213,6 +217,8 @@ class JobsRepository(BaseRepository):
         now_iso = utc_now_iso()
         lease_iso = iso_after_seconds(max(60, int(lease_seconds)))
         leased: list[PublishJob] = []
+        # Hold the DB lock across query + lease updates so concurrent callers cannot
+        # lease the same job twice.
         with self.ctx.lock:
             candidates = self._query_enrich_candidates(
                 now_iso,
@@ -221,6 +227,7 @@ class JobsRepository(BaseRepository):
                 max_ahead=max_ahead,
             )
             if include_local_preferred and not prefer_local_only:
+                # Prioritize jobs already handed off from GHA before newer unattempted ones.
                 candidates.sort(
                     key=lambda j: (
                         0 if j.enrich_prefer_local else 1,
@@ -374,6 +381,8 @@ class JobsRepository(BaseRepository):
                 ),
             )
             if job.status in ("completed", "failed"):
+                # Bound SQLite growth by retaining only the latest 120 finished jobs;
+                # active and queued rows are never pruned.
                 self.ctx.conn.execute(
                     """
                     DELETE FROM jobs

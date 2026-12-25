@@ -148,6 +148,8 @@ def _refresh_tracked_releases(
         url = str(rel.get("url") or "")
         if not tid or not url:
             continue
+        # Pace requests with jitter (including after job enrichment when delay_first=True)
+        # to avoid triggering 1001Tracklists anti-bot burst detection.
         if delay_first or idx > 0:
             time.sleep(random.uniform(7.0, 12.0))
         if not _refresh_single_tracked(
@@ -202,6 +204,7 @@ def _enrich_single_job(
             int(job.get("enrichRateLimitHits") or 0) + 1
         )
         handed_off = bool(rl_res.get("handedOffToLocal"))
+        # Release unattempted jobs immediately instead of waiting for lease_until to expire.
         released_cnt = _release_remaining_jobs(base_url, token, remaining_jobs)
         handoff_note = "; handed off to VPS local enricher" if handed_off else ""
         enricher_log.warning(
@@ -250,6 +253,7 @@ def run_enricher(
         if not job.get("id") or not job.get("tracklistUrl"):
             continue
         if idx > 0:
+            # Jittered gap between consecutive tracklist pages reduces anti-bot blocks.
             time.sleep(random.uniform(7.0, 12.0))
         if not _enrich_single_job(
             scraper, base_url, token, job, jobs[idx + 1 :], cooldown_seconds

@@ -107,6 +107,7 @@ export function useWorkspaceData(authenticated: boolean, activeTab: NavTab) {
 	}, []);
 
 	const refreshJobs = useCallback(() => {
+		// Background polling swallows transient network errors to avoid flashing UI errors.
 		void fetchJobs()
 			.then((res) => {
 				setJobs(res.jobs);
@@ -137,6 +138,8 @@ export function useWorkspaceData(authenticated: boolean, activeTab: NavTab) {
 	);
 	const hasActiveJobs = activeJobsCount > 0;
 
+	// Track active job IDs across polls so history only refetches on active -> completed
+	// transitions instead of every poll tick.
 	const prevActiveIdsRef = useRef<Set<string>>(new Set());
 
 	useEffect(() => {
@@ -166,6 +169,7 @@ export function useWorkspaceData(authenticated: boolean, activeTab: NavTab) {
 	}, [authenticated, activeTab, refreshHistory]);
 
 	useEffect(() => {
+		// Poll only while work is in flight or the jobs tab is visible.
 		if (!authenticated || (!hasActiveJobs && activeTab !== "jobs")) return;
 		const timer = setInterval(() => {
 			refreshJobs();

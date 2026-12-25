@@ -23,6 +23,8 @@ export function useFeed(authenticated: boolean) {
 
 	const loadFeed = useCallback(
 		async (genre: string, audioFilter: boolean, forceRefresh = false) => {
+			// Guard against out-of-order responses when filters change quickly:
+			// abort cancels network work, and the monotonic key ignores stale resolves.
 			abortControllerRef.current?.abort();
 			const controller = new AbortController();
 			abortControllerRef.current = controller;
@@ -86,6 +88,7 @@ export function useFeed(authenticated: boolean) {
 		);
 	}, [releases, searchQuery]);
 
+	// Update the matching feed card in place after inspecting details to avoid refetching the feed.
 	const patchReleaseFromDetails = useCallback((details: TracklistDetails) => {
 		const platforms = Array.from(
 			new Set(details.mediaSources.map((s) => s.platform)),
