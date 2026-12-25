@@ -30,24 +30,47 @@ if httpx is not None:
     _RETRYABLE_NET_ERRORS = (*_RETRYABLE_NET_ERRORS, httpx.TransportError)
 
 
+_IDEMPOTENT_METHODS = frozenset(
+    {
+        "getMe",
+        "getChat",
+        "getWebhookInfo",
+        "getChatMember",
+        "getChatAdministrators",
+        "getUpdates",
+    }
+)
+
+
+def _redact_token(message: str, token: str) -> str:
+    if not token or not message:
+        return message
+    return message.replace(f"bot{token}", "bot<token>").replace(token, "<token>")
+
+
 def telegram_request(
     token: str, method: str, body: dict[str, Any], timeout_s: float = 45.0
 ) -> Any:
     """Call a JSON method on the Telegram Bot API and return its ``result`` field.
 
     Uses ``httpx`` when installed, falling back to stdlib ``urllib``.
-    Retries transient network resets (such as ``[Errno 104] Connection reset by peer``)
-    up to 2 times before raising.
+    Retries transient network resets up to 2 times for idempotent methods only
+    so non-idempotent calls such as ``sendMessage`` never duplicate posts.
     """
     url = f"https://api.telegram.org/bot{token}/{method}"
-    backoffs = (0.4, 1.0)
+    backoffs = (0.4, 1.0) if method in _IDEMPOTENT_METHODS else ()
     data: dict[str, Any] = {}
     for attempt in range(len(backoffs) + 1):
         try:
             if httpx is not None:
                 with httpx.Client(timeout=timeout_s) as client:
                     resp = client.post(url, json=body)
-                    data = resp.json()
+                    try:
+                        data = resp.json()
+                    except Exception as exc:
+                        raise RuntimeError(
+                            f"Telegram API ({method}): HTTP {resp.status_code}"
+                        ) from exc
             else:
                 raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
                 req = urllib.request.Request(
@@ -68,17 +91,20 @@ def telegram_request(
                             f"Telegram API ({method}): HTTP {http_err.code}"
                         ) from exc
             break
-        except urllib.error.HTTPError:
-            raise
-        except _RETRYABLE_NET_ERRORS:
+        except urllib.error.HTTPError as exc:
+            raise RuntimeError(
+                f"Telegram API ({method}): HTTP {exc.code}"
+            ) from exc
+        except _RETRYABLE_NET_ERRORS as exc:
             if attempt >= len(backoffs):
-                raise
+                raise RuntimeError(
+                    f"Telegram API ({method}): {_redact_token(str(exc), token)}"
+                ) from exc
             time.sleep(backoffs[attempt])
 
     if not data.get("ok"):
-        raise RuntimeError(
-            f"Telegram API ({method}): {data.get('description') or 'error'}"
-        )
+        desc = _redact_token(str(data.get("description") or "error"), token)
+        raise RuntimeError(f"Telegram API ({method}): {desc}")
     return data.get("result")
 
 
