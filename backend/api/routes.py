@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import urllib.parse
 from typing import Any
@@ -14,6 +15,8 @@ from backend.observability import (
     is_loopback_client,
     render_prometheus_metrics,
 )
+
+logger = logging.getLogger("api")
 
 from .admin_handlers import (
     dispatch_telegram_webhook,
@@ -270,6 +273,10 @@ class SetCastHandler(BaseApiHandler):
             if not verify_telegram_webhook_secret(
                 self.state, self.headers.get("X-Telegram-Bot-Api-Secret-Token") or ""
             ):
+                client_ip = self.client_address[0] if self.client_address else ""
+                logger.warning(
+                    "Rejected /webhook/telegram: invalid secret token ip=%s", client_ip
+                )
                 self.send_json(401, {"error": "Invalid webhook secret"})
                 return
             update = self._read_json_or_respond()
@@ -294,6 +301,10 @@ class SetCastHandler(BaseApiHandler):
             if not is_loopback_client(
                 client_ip, self.headers.get("X-Forwarded-For") or ""
             ):
+                logger.warning(
+                    "Rejected /api/internal/alerts/grafana: non-loopback client ip=%s",
+                    client_ip,
+                )
                 self.send_json(
                     403, {"error": "Alerts webhook is restricted to localhost"}
                 )

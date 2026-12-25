@@ -6,7 +6,7 @@ import html
 import logging
 from typing import TYPE_CHECKING, Any
 
-from backend.core import env_str
+from backend.core import env_str, inc_alerts_delivery_failed
 from backend.modules.delivery import notify_telegram_chat
 
 if TYPE_CHECKING:
@@ -64,15 +64,33 @@ def handle_grafana_alert(
         logger.warning(
             "Grafana alert received, but TELEGRAM_BOT_TOKEN or TELEGRAM_ADMIN_CHAT_ID is empty."
         )
+        inc_alerts_delivery_failed()
         return 200, {"ok": True, "skipped": "telegram_admin_unconfigured"}
 
     text_html = format_grafana_alert_telegram_html(payload)
+    delivered = 0
+    failed = 0
     for cid in chat_ids:
-        notify_telegram_chat(token, cid, text_html)
+        if notify_telegram_chat(token, cid, text_html):
+            delivered += 1
+        else:
+            failed += 1
 
+    alert_status = str(payload.get("status") or "firing")
+    if failed > 0:
+        inc_alerts_delivery_failed(failed)
+        logger.warning(
+            "Grafana alert (%s) delivery incomplete delivered=%d failed=%d total=%d",
+            alert_status,
+            delivered,
+            failed,
+            len(chat_ids),
+        )
+        return 200, {"ok": False, "delivered": delivered, "failed": failed}
     logger.info(
-        "Forwarded Grafana alert (%s) to %d admin chat(s).",
-        payload.get("status") or "firing",
+        "Forwarded Grafana alert (%s) delivered=%d total=%d",
+        alert_status,
+        delivered,
         len(chat_ids),
     )
-    return 200, {"ok": True, "delivered": len(chat_ids)}
+    return 200, {"ok": True, "delivered": delivered}

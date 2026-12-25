@@ -15,6 +15,8 @@ try:
 except ImportError:  # pragma: no cover
     httpx = None  # type: ignore
 
+from backend.core import inc_telegram_request
+
 from .formatting import format_network_error
 
 logger = logging.getLogger("telegram")
@@ -48,6 +50,16 @@ def _redact_token(message: str, token: str) -> str:
     return message.replace(f"bot{token}", "bot<token>").replace(token, "<token>")
 
 
+def _classify_http_status(status_code: int) -> str:
+    if status_code == 429:
+        return "http_429"
+    if 400 <= status_code < 500:
+        return "http_4xx"
+    if status_code >= 500:
+        return "http_5xx"
+    return "error"
+
+
 def telegram_request(
     token: str, method: str, body: dict[str, Any], timeout_s: float = 45.0
 ) -> Any:
@@ -60,14 +72,17 @@ def telegram_request(
     url = f"https://api.telegram.org/bot{token}/{method}"
     backoffs = (0.4, 1.0) if method in _IDEMPOTENT_METHODS else ()
     data: dict[str, Any] = {}
+    status_code = 0
     for attempt in range(len(backoffs) + 1):
         try:
             if httpx is not None:
                 with httpx.Client(timeout=timeout_s) as client:
                     resp = client.post(url, json=body)
+                    status_code = int(resp.status_code)
                     try:
                         data = resp.json()
                     except Exception as exc:
+                        inc_telegram_request(method, _classify_http_status(status_code))
                         raise RuntimeError(
                             f"Telegram API ({method}): HTTP {resp.status_code}"
                         ) from exc
@@ -81,30 +96,38 @@ def telegram_request(
                 )
                 try:
                     with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                        status_code = int(resp.status)
                         data = json.loads(resp.read().decode("utf-8"))
                 except urllib.error.HTTPError as http_err:
+                    status_code = int(http_err.code)
                     err_raw = http_err.read().decode("utf-8", errors="replace")
                     try:
                         data = json.loads(err_raw)
                     except Exception as exc:
+                        inc_telegram_request(method, _classify_http_status(status_code))
                         raise RuntimeError(
                             f"Telegram API ({method}): HTTP {http_err.code}"
                         ) from exc
             break
         except urllib.error.HTTPError as exc:
+            inc_telegram_request(method, _classify_http_status(int(exc.code)))
             raise RuntimeError(
                 f"Telegram API ({method}): HTTP {exc.code}"
             ) from exc
         except _RETRYABLE_NET_ERRORS as exc:
             if attempt >= len(backoffs):
+                inc_telegram_request(method, "network")
                 raise RuntimeError(
                     f"Telegram API ({method}): {_redact_token(str(exc), token)}"
                 ) from exc
             time.sleep(backoffs[attempt])
 
     if not data.get("ok"):
+        err_code = int(data.get("error_code") or status_code or 400)
+        inc_telegram_request(method, _classify_http_status(err_code))
         desc = _redact_token(str(data.get("description") or "error"), token)
         raise RuntimeError(f"Telegram API ({method}): {desc}")
+    inc_telegram_request(method, "ok")
     return data.get("result")
 
 
@@ -142,13 +165,32 @@ def telegram_multipart_upload(
             opened_files.append(fh)
             file_tuples[field_name] = (filename, fh, mime)
 
-        with httpx.Client(timeout=httpx.Timeout(timeout_s, connect=30.0)) as client:
-            resp = client.post(url, data=fields, files=file_tuples)
-            data = resp.json()
-        if not data.get("ok"):
-            raise RuntimeError(
-                f"Telegram API ({method}): {data.get('description') or f'HTTP {resp.status_code}'}"
+        try:
+            with httpx.Client(timeout=httpx.Timeout(timeout_s, connect=30.0)) as client:
+                resp = client.post(url, data=fields, files=file_tuples)
+        except Exception as exc:
+            inc_telegram_request(method, "network")
+            safe_msg = _redact_token(
+                format_network_error(exc, f"https://api.telegram.org/bot<token>/{method}"),
+                token,
             )
+            raise RuntimeError(f"Telegram API ({method}): {safe_msg}") from exc
+        status_code = int(resp.status_code)
+        try:
+            data = resp.json()
+        except Exception as exc:
+            inc_telegram_request(method, _classify_http_status(status_code))
+            raise RuntimeError(
+                f"Telegram API ({method}): HTTP {resp.status_code}"
+            ) from exc
+        if not data.get("ok"):
+            err_code = int(data.get("error_code") or status_code or 400)
+            inc_telegram_request(method, _classify_http_status(err_code))
+            desc = _redact_token(
+                str(data.get("description") or f"HTTP {resp.status_code}"), token
+            )
+            raise RuntimeError(f"Telegram API ({method}): {desc}")
+        inc_telegram_request(method, "ok")
         return data.get("result")
     finally:
         for fh in opened_files:
@@ -174,14 +216,18 @@ def delete_telegram_messages(
             )
             deleted += 1
         except Exception as exc:
-            logger.debug("deleteMessage(%s, %s) failed: %s", chat_id, mid, exc)
+            err_lower = str(exc).lower()
+            if "message to delete not found" in err_lower or "message_id_invalid" in err_lower:
+                logger.debug("deleteMessage(%s, %s) already gone: %s", chat_id, mid, exc)
+            else:
+                logger.warning("deleteMessage(%s, %s) failed: %s", chat_id, mid, exc)
     return deleted
 
 
-def notify_telegram_chat(token: str, chat_id: str, html_text: str) -> None:
-    """Send a best-effort HTML notification message to a chat (errors are logged)."""
+def notify_telegram_chat(token: str, chat_id: str, html_text: str) -> bool:
+    """Send a best-effort HTML notification message to a chat. Returns ``True`` on success."""
     if not token or not chat_id:
-        return
+        return False
     try:
         telegram_request(
             token,
@@ -193,13 +239,19 @@ def notify_telegram_chat(token: str, chat_id: str, html_text: str) -> None:
                 "disable_web_page_preview": True,
             },
         )
+        return True
     except Exception as exc:
         logger.warning(
-            "notify_telegram_chat failed: %s",
-            format_network_error(
-                exc, "https://api.telegram.org/bot<token>/sendMessage"
+            "notify_telegram_chat failed chat=%s: %s",
+            chat_id,
+            _redact_token(
+                format_network_error(
+                    exc, "https://api.telegram.org/bot<token>/sendMessage"
+                ),
+                token,
             ),
         )
+        return False
 
 
 def fetch_channel_chat_info(token: str, channel_id: str) -> tuple[str, str | None]:
