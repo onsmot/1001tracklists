@@ -28,6 +28,7 @@ from .formatting import (
     compact_tracks_text,
     has_tracklist_timecodes,
     split_telegram_chunks,
+    truncate_telegram_html,
 )
 from .mtproto_client import send_audio_via_mtproto
 from .post_manager import safe_edit_caption
@@ -212,7 +213,7 @@ def _send_single_audio(
         "parse_mode": "HTML",
     }
     if caption:
-        fields["caption"] = caption[:1024]
+        fields["caption"] = truncate_telegram_html(caption, 1024)
     if reply_to_id:
         fields["reply_to_message_id"] = str(reply_to_id)
 
@@ -300,7 +301,7 @@ def publish_to_telegram(
                 on_progress("Отправка обложки в Telegram...")
             photo_fields = {"chat_id": channel_id, "parse_mode": "HTML"}
             if header_html:
-                photo_fields["caption"] = header_html[:1024]
+                photo_fields["caption"] = truncate_telegram_html(header_html, 1024)
             photo_res = telegram_multipart_upload(
                 token,
                 "sendPhoto",
@@ -314,7 +315,7 @@ def publish_to_telegram(
         audio_caption_fn: Callable[[int, str], str] = (
             (lambda _idx, _title: "")
             if has_cover
-            else (lambda idx, pt: header_html[:1024] if idx == 0 else pt)
+            else (lambda idx, pt: truncate_telegram_html(header_html, 1024) if idx == 0 else pt)
         )
         first_audio_msg_id = _send_audio_parts(
             token=token,
@@ -386,7 +387,10 @@ def publish_to_telegram(
             )
             if tracklist_target is None:
                 tracklist_target = _send_comment_chunks(
-                    token, channel_id, first_audio_msg_id, tracklist_html
+                    token,
+                    numeric_channel_id or channel_id,
+                    first_audio_msg_id,
+                    tracklist_html,
                 )
 
     else:
@@ -399,7 +403,7 @@ def publish_to_telegram(
             performer=details.performer,
             duration_seconds=duration_seconds,
             caption_for_part=lambda idx, pt: (
-                header_html[:1024] if idx == 0 else pt
+                truncate_telegram_html(header_html, 1024) if idx == 0 else pt
             ),
             mtproto=mtproto,
             on_session_updated=on_session_updated,
@@ -530,7 +534,11 @@ def attach_audio_to_published_post(
             cap = (
                 ""
                 if is_photo_mode
-                else (final_tracklist if use_caption else full_caption_html[:1024])
+                else (
+                    final_tracklist
+                    if use_caption
+                    else truncate_telegram_html(full_caption_html, 1024)
+                )
             )
         else:
             cap = part_title
@@ -557,6 +565,7 @@ def attach_audio_to_published_post(
         if idx == 0:
             first_audio_msg_id = msg_id
 
+    warnings: list[str] = []
     next_target = record.telegram_tracklist_target
     if is_photo_mode and first_audio_msg_id:
         # 1) Update original cover caption: replace "Аудио пока нет..." with clickable link to the new audio.
@@ -581,11 +590,9 @@ def attach_audio_to_published_post(
                         updated_header,
                     )
                 except Exception as exc:
-                    logger.warning(
-                        "Не удалось обновить подпись обложки (%s): %s",
-                        record.telegram_photo_message_id,
-                        exc,
-                    )
+                    msg = f"Не удалось обновить подпись обложки ({record.telegram_photo_message_id}): {exc}"
+                    warnings.append(msg)
+                    logger.warning("%s", msg)
 
         # 2) Duplicate tracklist + 1001Tracklists link into the new audio's comments WITHOUT deleting cover comment.
         if tracklist_html and linked_chat_id and forward_resolver is not None:
@@ -597,11 +604,9 @@ def attach_audio_to_published_post(
                         token, d_chat, d_msg, tracklist_html
                     )
                 except Exception as exc:
-                    logger.warning(
-                        "Не удалось продублировать комментарий к аудио (%s): %s",
-                        d_chat,
-                        exc,
-                    )
+                    msg = f"Не удалось продублировать комментарий к аудио ({d_chat}): {exc}"
+                    warnings.append(msg)
+                    logger.warning("%s", msg)
     elif use_caption and first_audio_msg_id:
         if (
             record.telegram_tracklist_target
@@ -614,7 +619,7 @@ def attach_audio_to_published_post(
                 record.telegram_tracklist_target.message_ids,
             )
         next_target = TelegramTracklistTarget(
-            chat_id=target_channel,
+            chat_id=numeric_channel_id,
             placement="audio_caption",
             message_ids=[first_audio_msg_id],
         )
@@ -623,4 +628,5 @@ def attach_audio_to_published_post(
         "channelId": numeric_channel_id,
         "audioMessageId": first_audio_msg_id or record.telegram_audio_message_id,
         "tracklistTarget": next_target,
+        "warnings": warnings,
     }

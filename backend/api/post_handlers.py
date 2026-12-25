@@ -88,10 +88,10 @@ def handle_update_post(
         genres=genres,
         tracks=tracks,
         settings=eff_settings,
+        title=record.title,
     )
+    delete_old_comments = bool(body.get("deleteOldComments", True))
     try:
-        old_target = record.telegram_tracklist_target
-
         def _resolve_reply_id(ch_id: str, msg_id: int) -> int | None:
             fwd = state.store.get_telegram_forward(ch_id, msg_id)
             return int(fwd[1]) if fwd else None
@@ -104,18 +104,11 @@ def handle_update_post(
             full_caption_html=full_html,
             header_html=hdr_html,
             target_placement=target_placement,
+            delete_old_comments=delete_old_comments,
             reply_to_resolver=_resolve_reply_id,
         )
-        deleted_cnt = (
-            len(old_target.message_ids)
-            if (
-                body.get("deleteOldComments")
-                and target_placement == "audio_caption"
-                and old_target
-                and old_target.placement == "messages"
-            )
-            else 0
-        )
+        raw_deleted = res.get("deletedCommentCount", 0)
+        deleted_cnt = raw_deleted if isinstance(raw_deleted, int) else 0
         updated = state.store.update_history_record(
             record.tracklist_id,
             genres=genres,
@@ -226,8 +219,9 @@ def handle_save_cue_points(
                     genres=updated_record.genres,
                     tracks=tracks,
                     settings=settings,
+                    title=updated_record.title,
                 )
-                update_published_telegram_post(
+                tg_res = update_published_telegram_post(
                     token=token,
                     channel_id=updated_record.telegram_channel_id or ch_id,
                     record=updated_record,
@@ -240,6 +234,19 @@ def handle_save_cue_points(
                         else None
                     ),
                 )
+                if isinstance(tg_res, dict):
+                    state.store.update_history_record(
+                        tracklist_id,
+                        telegramChannelId=tg_res.get("channelId")
+                        or updated_record.telegram_channel_id,
+                        telegramPhotoMessageId=tg_res.get("photoMessageId"),
+                        telegramAudioMessageId=tg_res.get("audioMessageId"),
+                        telegramTracklistTarget=(
+                            tg_res["tracklistTarget"].to_dict()
+                            if tg_res.get("tracklistTarget")
+                            else None
+                        ),
+                    )
         except Exception as exc:
             tg_warning = str(exc)
     return 200, {"cuePoints": saved, "telegramWarning": tg_warning}

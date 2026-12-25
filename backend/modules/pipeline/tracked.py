@@ -247,12 +247,12 @@ class TrackedReleasesMixin:
                 if next_record.publish_mode == "photo_then_audio":
                     target_placement = "messages"
                 elif has_audio_msg and tracklist_html:
-                    if len(tracklist_html) <= 1024:
+                    if len(full_caption_html) <= 1024:
                         target_placement = "audio_caption"
                     else:
-                        compacted, _ = compact_tracks_text(tracklist_html, 1010)
+                        compacted, _ = compact_tracks_text(full_caption_html, 1010)
                         if len(compacted) <= 1024:
-                            tracklist_html = compacted
+                            full_caption_html = compacted
                             target_placement = "audio_caption"
                         else:
                             target_placement = "messages"

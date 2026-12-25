@@ -9,7 +9,7 @@ from typing import Any
 from backend.core import PublishedRecord, TelegramTracklistTarget
 
 from .bot_api import delete_telegram_messages, fetch_channel_chat_info, telegram_request
-from .formatting import compact_tracks_text, split_telegram_chunks
+from .formatting import compact_tracks_text, split_telegram_chunks, truncate_telegram_html
 
 logger = logging.getLogger("telegram")
 
@@ -23,7 +23,7 @@ def safe_edit_caption(token: str, chat_id: str, msg_id: int, caption: str) -> No
             {
                 "chat_id": chat_id,
                 "message_id": msg_id,
-                "caption": caption[:1024],
+                "caption": truncate_telegram_html(caption, 1024),
                 "parse_mode": "HTML",
             },
         )
@@ -62,6 +62,7 @@ def update_published_telegram_post(
     full_caption_html: str,
     header_html: str = "",
     target_placement: str | None = None,
+    delete_old_comments: bool = True,
     reply_to_resolver: Callable[[str, int], int | None] | None = None,
 ) -> dict[str, Any]:
     """Update an already-published Telegram post's tracklist caption or comment messages.
@@ -123,10 +124,23 @@ def update_published_telegram_post(
 
     desired = target_placement or target.placement
     if desired == "audio_caption":
+        legacy_audio_id = (
+            record.telegram_message_id
+            if (
+                record.publish_mode == "audio_with_tracklist"
+                and record.telegram_message_id
+                and record.telegram_message_id != record.telegram_photo_message_id
+            )
+            else None
+        )
         target_audio_id = (
             audio_msg_id
-            or (target.message_ids[0] if target.message_ids else None)
-            or record.telegram_message_id
+            or (
+                target.message_ids[0]
+                if target.placement == "audio_caption" and target.message_ids
+                else None
+            )
+            or legacy_audio_id
         )
         if not target_audio_id:
             raise RuntimeError("Не найден ID аудиосообщения для аннотации.")
@@ -137,9 +151,18 @@ def update_published_telegram_post(
         )
         if len(cap) > 1024:
             cap, _ = compact_tracks_text(cap, 1010)
-        if target.placement == "messages" and target.message_ids:
-            delete_telegram_messages(token, target.chat_id, target.message_ids)
+        # Edit caption BEFORE deleting old comments so a failed edit never destroys the tracklist.
         safe_edit_caption(token, numeric_channel_id, target_audio_id, cap)
+        deleted_cnt = 0
+        if (
+            delete_old_comments
+            and target.placement == "messages"
+            and target.message_ids
+        ):
+            raw_deleted = delete_telegram_messages(
+                token, target.chat_id, target.message_ids
+            )
+            deleted_cnt = raw_deleted if isinstance(raw_deleted, int) else 0
         new_target = TelegramTracklistTarget(
             chat_id=numeric_channel_id,
             placement="audio_caption",
@@ -151,6 +174,7 @@ def update_published_telegram_post(
             "photoMessageId": record.telegram_photo_message_id,
             "audioMessageId": target_audio_id,
             "tracklistTarget": new_target,
+            "deletedCommentCount": deleted_cnt,
         }
 
     reply_chat = (
@@ -208,6 +232,12 @@ def update_published_telegram_post(
         sent = telegram_request(token, "sendMessage", payload)
         new_ids.append(int(sent["message_id"]))
 
+    deleted_cnt = 0
+    if len(old_ids) > len(chunks):
+        stale_ids = old_ids[len(chunks) :]
+        raw_deleted = delete_telegram_messages(token, reply_chat, stale_ids)
+        deleted_cnt = raw_deleted if isinstance(raw_deleted, int) else 0
+
     if target.placement == "audio_caption":
         target_audio_id = (
             audio_msg_id
@@ -232,6 +262,7 @@ def update_published_telegram_post(
             message_ids=new_ids,
             reply_to_message_id=reply_to_id,
         ),
+        "deletedCommentCount": deleted_cnt,
     }
 
 
