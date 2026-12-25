@@ -1,6 +1,6 @@
 # Observability (`backend.observability`)
 
-Сбор и экспорт метрик Prometheus (`/metrics`, только loopback) и доставка алертов Grafana в Telegram (`POST /api/internal/alerts/grafana`).
+Prometheus metrics collection and export (`/metrics`, loopback only) and Grafana-to-Telegram alert delivery (`POST /api/internal/alerts/grafana`).
 
 ::: backend.observability.metrics
 

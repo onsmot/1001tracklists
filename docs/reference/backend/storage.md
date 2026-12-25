@@ -1,6 +1,6 @@
 # Storage (`backend.storage`)
 
-Единый слой персистентности поверх SQLite WAL (`BaseRepository`, `LocalStore.transaction()`, аддитивные миграции и 4 репозитория).
+Unified persistence layer over SQLite WAL (`BaseRepository`, `LocalStore.transaction()`, additive migrations, and 4 repositories).
 
 ::: backend.storage.base
 

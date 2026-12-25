@@ -709,7 +709,7 @@ class WebhookAndLoggingHardeningTests(unittest.TestCase):
                     forward_resolver=lambda ch, mid: None,
                 )
             self.assertTrue(
-                any("автопересылки" in w.lower() for w in res["warnings"]),
+                any("auto-forward" in w.lower() for w in res["warnings"]),
                 f"Expected forward timeout warning, got: {res['warnings']}",
             )
 

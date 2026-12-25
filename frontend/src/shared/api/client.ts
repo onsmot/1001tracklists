@@ -9,7 +9,7 @@ import type {
 } from "../../../../contracts/types.ts";
 
 /**
- * Начальный снимок состояния приложения, возвращаемый `GET /api/bootstrap`.
+ * Initial application state snapshot returned by `GET /api/bootstrap`.
  */
 export interface BootstrapPayload {
 	settings: Partial<AppSettings> | null;
@@ -43,7 +43,7 @@ let bootstrapCache: {
 } | null = null;
 
 /**
- * Сохраняет Bearer-токен сессии только в памяти и сбрасывает кэш bootstrap.
+ * Stores the session Bearer token strictly in memory and invalidates the bootstrap cache.
  */
 export function setAuthToken(token: string): void {
 	sessionToken = token.trim();
@@ -51,26 +51,26 @@ export function setAuthToken(token: string): void {
 }
 
 /**
- * Регистрирует обработчик ответа `HTTP 401` (например, для возврата на экран входа).
+ * Registers a handler for `HTTP 401` responses (for example, to return to the login screen).
  */
 export function onAuthFailure(listener: (() => void) | null): void {
 	authFailureListener = listener;
 }
 
 /**
- * Принудительно сбрасывает 2-секундный кэш запроса `/api/bootstrap`.
+ * Forces invalidation of the 2-second `/api/bootstrap` deduplication cache.
  */
 export function invalidateBootstrapCache(): void {
 	bootstrapCache = null;
 }
 
 /**
- * Выполняет типизированный HTTP-запрос к backend API с Bearer-авторизацией.
+ * Performs a typed HTTP request to the backend API with Bearer authentication.
  *
- * @typeParam T Ожидаемый тип JSON-ответа сервера.
- * @param path Относительный путь API (например, `'/api/history'`).
- * @param init Стандартные опции `fetch` и флаг `skipAuthRedirect` для отключения сброса сессии при 401.
- * @throws Error при сетевом сбое, некорректном JSON или статусе HTTP >= 400.
+ * @typeParam T Expected JSON response type from the server.
+ * @param path Relative API path (for example, `'/api/history'`).
+ * @param init Standard `fetch` options plus `skipAuthRedirect` to disable session reset on 401.
+ * @throws Error on network failure, invalid JSON, or HTTP status >= 400.
  * @example
  * ```ts
  * const { history } = await apiFetch<{ history: PublishedRecord[] }>('/api/history');
@@ -122,9 +122,9 @@ export async function apiFetch<T>(
 }
 
 /**
- * Загружает `/api/bootstrap` с коротким дедуплицирующим кэшем (2 секунды).
+ * Fetches `/api/bootstrap` with a short deduplicating cache (2 seconds).
  *
- * @param force Если `true`, обходит кэш и выполняет свежий запрос к серверу.
+ * @param force When `true`, bypasses the cache and issues a fresh server request.
  */
 export async function fetchBootstrap(force = false): Promise<BootstrapPayload> {
 	if (

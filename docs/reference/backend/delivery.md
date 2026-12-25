@@ -1,6 +1,6 @@
 # Delivery (`backend.modules.delivery`)
 
-Доставка аудио и треклистов в Telegram: Bot API (`<= 48 МБ`), MTProto/Telethon (`<= 2 ГБ`), форматирование HTML-сообщений, перенос «аннотация ↔ комментарии» и обработка webhook.
+Telegram delivery for audio and tracklists: Bot API (`<= 48 MB`), MTProto/Telethon (`<= 2 GB`), HTML formatting, caption <-> comments placement moves, and webhook handling.
 
 ::: backend.modules.delivery.bot_api
 

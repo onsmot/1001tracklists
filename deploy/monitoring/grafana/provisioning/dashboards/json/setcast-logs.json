@@ -1,6 +1,6 @@
 {
   "uid": "setcast-logs",
-  "title": "SetCast — Логи (прокси, антибот, очередь)",
+  "title": "SetCast — Logs (proxy, anti-bot, queue)",
   "tags": ["setcast", "loki", "logs"],
   "timezone": "browser",
   "schemaVersion": 39,
@@ -14,7 +14,7 @@
     "list": [
       {
         "name": "container",
-        "label": "Контейнер",
+        "label": "Container",
         "type": "custom",
         "query": "setcast,setcast-bgutil",
         "current": {
@@ -33,7 +33,7 @@
       },
       {
         "name": "component",
-        "label": "Компонент",
+        "label": "Component",
         "type": "custom",
         "query": "alerts,api,api.posts,audioPipeline,audio_search,browser_fetcher,catalog.parser,enricher,ffmpeg,ghaCollector,ghaEnricher,ghaTrigger,hearthis,internal,jobRunner,main,mtproto,scraper,storage.history,storage.jobs,store,telegram,telegram.webhook,tracked",
         "current": {
@@ -74,7 +74,7 @@
       },
       {
         "name": "search",
-        "label": "Поиск",
+        "label": "Search",
         "type": "textbox",
         "query": "",
         "current": {
@@ -88,7 +88,7 @@
     {
       "id": 100,
       "type": "row",
-      "title": "Сводка за выбранный период",
+      "title": "Summary for selected range",
       "collapsed": false,
       "gridPos": { "x": 0, "y": 0, "w": 24, "h": 1 },
       "panels": []
@@ -96,8 +96,8 @@
     {
       "id": 11,
       "type": "stat",
-      "title": "HTTP 200 (прокси)",
-      "description": "Успешные скачивания страниц 1001Tracklists через прокси.",
+      "title": "HTTP 200 (proxy)",
+      "description": "Successful 1001Tracklists page fetches through proxy.",
       "datasource": { "type": "loki", "uid": "loki-setcast" },
       "gridPos": { "x": 0, "y": 1, "w": 3, "h": 4 },
       "targets": [
@@ -124,8 +124,8 @@
     {
       "id": 1,
       "type": "stat",
-      "title": "Turnstile (капча)",
-      "description": "Реальные капчи Cloudflare Turnstile (без случаев, когда за капчей сразу оказался лимит IP overuse).",
+      "title": "Turnstile (captcha)",
+      "description": "Genuine Cloudflare Turnstile captchas (excluding cases that immediately turned out to be IP overuse limits).",
       "datasource": { "type": "loki", "uid": "loki-setcast" },
       "gridPos": { "x": 3, "y": 1, "w": 3, "h": 4 },
       "targets": [
@@ -161,7 +161,7 @@
       "id": 2,
       "type": "stat",
       "title": "Camoufox OK",
-      "description": "Сколько раз браузер Camoufox успешно прошёл Cloudflare.",
+      "description": "Number of times Camoufox successfully bypassed Cloudflare.",
       "datasource": { "type": "loki", "uid": "loki-setcast" },
       "gridPos": { "x": 6, "y": 1, "w": 3, "h": 4 },
       "targets": [
@@ -188,8 +188,8 @@
     {
       "id": 17,
       "type": "stat",
-      "title": "Overuse (лимит IP)",
-      "description": "Временная блокировка IP прокси сайтом 1001Tracklists (limited due to overuse).",
+      "title": "Overuse (IP limit)",
+      "description": "Temporary proxy IP block by 1001Tracklists (limited due to overuse).",
       "datasource": { "type": "loki", "uid": "loki-setcast" },
       "gridPos": { "x": 9, "y": 1, "w": 4, "h": 4 },
       "targets": [
@@ -224,8 +224,8 @@
     {
       "id": 3,
       "type": "stat",
-      "title": "Сбои прокси",
-      "description": "Сетевые обрывы или таймауты при подключении к прокси.",
+      "title": "Proxy failures",
+      "description": "Network drops or timeouts when connecting to the proxy.",
       "datasource": { "type": "loki", "uid": "loki-setcast" },
       "gridPos": { "x": 13, "y": 1, "w": 3, "h": 4 },
       "targets": [
@@ -260,8 +260,8 @@
     {
       "id": 4,
       "type": "stat",
-      "title": "Завершено задач",
-      "description": "Сколько сетов успешно прошло скачивание/публикацию за период.",
+      "title": "Completed jobs",
+      "description": "Number of sets successfully downloaded and published in the selected range.",
       "datasource": { "type": "loki", "uid": "loki-setcast" },
       "gridPos": { "x": 16, "y": 1, "w": 4, "h": 4 },
       "targets": [
@@ -288,8 +288,8 @@
     {
       "id": 5,
       "type": "stat",
-      "title": "Ошибки (ERROR)",
-      "description": "Критичные ошибки в логах контейнера setcast.",
+      "title": "Errors (ERROR)",
+      "description": "Critical errors in setcast container logs.",
       "datasource": { "type": "loki", "uid": "loki-setcast" },
       "gridPos": { "x": 20, "y": 1, "w": 4, "h": 4 },
       "targets": [
@@ -323,19 +323,19 @@
     {
       "id": 6,
       "type": "timeseries",
-      "title": "Хронология событий (запросы, капча, overuse, ошибки)",
+      "title": "Event timeline (requests, captcha, overuse, errors)",
       "datasource": { "type": "loki", "uid": "loki-setcast" },
       "gridPos": { "x": 0, "y": 5, "w": 24, "h": 6 },
       "targets": [
         {
           "refId": "E",
           "expr": "sum(count_over_time({container=\"setcast\", component=\"scraper\"} |= \"-> HTTP 200\" != \"via=direct\" [$__interval]))",
-          "legendFormat": "HTTP 200 (прокси)"
+          "legendFormat": "HTTP 200 (proxy)"
         },
         {
           "refId": "A",
           "expr": "sum(count_over_time({container=\"setcast\", component=\"scraper\"} |~ \"Camoufox (resolved|still blocked|fallback error)|Camoufox fallback unavailable\" != \"overuse\" [$__interval]))",
-          "legendFormat": "Turnstile (капча)"
+          "legendFormat": "Turnstile (captcha)"
         },
         {
           "refId": "B",
@@ -345,17 +345,17 @@
         {
           "refId": "F",
           "expr": "sum(count_over_time({container=\"setcast\", component=\"scraper\"} |~ \"Camoufox still blocked.*overuse|Anti-bot on.*overuse\" [$__interval]))",
-          "legendFormat": "Overuse (лимит IP)"
+          "legendFormat": "Overuse (IP limit)"
         },
         {
           "refId": "C",
           "expr": "sum(count_over_time({container=\"setcast\"} |= \"Proxy \" |= \"failed\" [$__interval]))",
-          "legendFormat": "Сбои прокси"
+          "legendFormat": "Proxy failures"
         },
         {
           "refId": "D",
           "expr": "sum(count_over_time({container=\"setcast\", level=\"ERROR\"} [$__interval]))",
-          "legendFormat": "Ошибки (ERROR)"
+          "legendFormat": "Errors (ERROR)"
         }
       ],
       "fieldConfig": {
@@ -371,11 +371,11 @@
         },
         "overrides": [
           {
-            "matcher": { "id": "byName", "options": "HTTP 200 (прокси)" },
+            "matcher": { "id": "byName", "options": "HTTP 200 (proxy)" },
             "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "green" } }]
           },
           {
-            "matcher": { "id": "byName", "options": "Turnstile (капча)" },
+            "matcher": { "id": "byName", "options": "Turnstile (captcha)" },
             "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "orange" } }]
           },
           {
@@ -383,15 +383,15 @@
             "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "blue" } }]
           },
           {
-            "matcher": { "id": "byName", "options": "Overuse (лимит IP)" },
+            "matcher": { "id": "byName", "options": "Overuse (IP limit)" },
             "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "dark-red" } }]
           },
           {
-            "matcher": { "id": "byName", "options": "Сбои прокси" },
+            "matcher": { "id": "byName", "options": "Proxy failures" },
             "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "purple" } }]
           },
           {
-            "matcher": { "id": "byName", "options": "Ошибки (ERROR)" },
+            "matcher": { "id": "byName", "options": "Errors (ERROR)" },
             "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "red" } }]
           }
         ]
@@ -404,7 +404,7 @@
     {
       "id": 101,
       "type": "row",
-      "title": "Главное: ошибки и живая лента логов",
+      "title": "Overview: errors and live log stream",
       "collapsed": false,
       "gridPos": { "x": 0, "y": 11, "w": 24, "h": 1 },
       "panels": []
@@ -412,8 +412,8 @@
     {
       "id": 9,
       "type": "logs",
-      "title": "Ошибки и предупреждения (WARNING / ERROR)",
-      "description": "Показывает проблемы с учётом выбранных фильтров Контейнер, Компонент и Поиск.",
+      "title": "Errors and warnings (WARNING / ERROR)",
+      "description": "Shows issues matching the selected Container, Component, and Search filters.",
       "datasource": { "type": "loki", "uid": "loki-setcast" },
       "gridPos": { "x": 0, "y": 12, "w": 12, "h": 11 },
       "targets": [
@@ -436,8 +436,8 @@
     {
       "id": 10,
       "type": "logs",
-      "title": "Живая лента логов (по фильтрам сверху)",
-      "description": "Все логи выбранного контейнера и компонента.",
+      "title": "Live log stream (filtered above)",
+      "description": "All logs for the selected container and component.",
       "datasource": { "type": "loki", "uid": "loki-setcast" },
       "gridPos": { "x": 12, "y": 12, "w": 12, "h": 11 },
       "targets": [
@@ -460,7 +460,7 @@
     {
       "id": 102,
       "type": "row",
-      "title": "Этапы пайплайна SetCast (кто что делает)",
+      "title": "SetCast pipeline stages",
       "collapsed": false,
       "gridPos": { "x": 0, "y": 23, "w": 24, "h": 1 },
       "panels": []
@@ -468,8 +468,8 @@
     {
       "id": 7,
       "type": "logs",
-      "title": "1. Сборщик — список новых сетов (collector)",
-      "description": "Скачивание страницы Last Added и постановка новых релизов в очередь.",
+      "title": "1. Collector — new sets list (collector)",
+      "description": "Fetching the Last Added page and enqueueing new releases.",
       "datasource": { "type": "loki", "uid": "loki-setcast" },
       "gridPos": { "x": 0, "y": 24, "w": 12, "h": 9 },
       "targets": [
@@ -492,8 +492,8 @@
     {
       "id": 8,
       "type": "logs",
-      "title": "2. Обогатитель — страницы сетов (enricher)",
-      "description": "Загрузка страницы каждого сета: треклист, таймкоды и ссылки на аудио.",
+      "title": "2. Enricher — set pages (enricher)",
+      "description": "Loading each set page: tracklist, timecodes, and audio links.",
       "datasource": { "type": "loki", "uid": "loki-setcast" },
       "gridPos": { "x": 12, "y": 24, "w": 12, "h": 9 },
       "targets": [
@@ -516,8 +516,8 @@
     {
       "id": 14,
       "type": "logs",
-      "title": "3. Доотслеживание — проверка старых постов (tracked)",
-      "description": "Повторная проверка уже опубликованных постов, где пока не было аудио или таймкодов.",
+      "title": "3. Tracked — re-checking published posts (tracked)",
+      "description": "Re-checking published posts that were still missing audio or timecodes.",
       "datasource": { "type": "loki", "uid": "loki-setcast" },
       "gridPos": { "x": 0, "y": 33, "w": 12, "h": 9 },
       "targets": [
@@ -540,8 +540,8 @@
     {
       "id": 15,
       "type": "logs",
-      "title": "4. Паблишер и скачивание аудио (jobRunner / audioPipeline)",
-      "description": "Скачивание аудио с YouTube/SoundCloud/Mixcloud/HearThis/BBC и отправка поста в Telegram.",
+      "title": "4. Publisher and audio download (jobRunner / audioPipeline)",
+      "description": "Downloading audio from YouTube/SoundCloud/Mixcloud/HearThis/BBC and publishing to Telegram.",
       "datasource": { "type": "loki", "uid": "loki-setcast" },
       "gridPos": { "x": 12, "y": 33, "w": 12, "h": 9 },
       "targets": [
@@ -564,14 +564,14 @@
     {
       "id": 103,
       "type": "row",
-      "title": "Технические детали (прокси, Telegram, GHA и API)",
+      "title": "Technical details (proxy, Telegram, GHA, and API)",
       "collapsed": true,
       "gridPos": { "x": 0, "y": 42, "w": 24, "h": 1 },
       "panels": [
         {
           "id": 16,
           "type": "logs",
-          "title": "Прокси и Camoufox (детали HTTP и браузера)",
+          "title": "Proxy and Camoufox (HTTP and browser details)",
           "datasource": { "type": "loki", "uid": "loki-setcast" },
           "gridPos": { "x": 0, "y": 43, "w": 12, "h": 9 },
           "targets": [
@@ -594,7 +594,7 @@
         {
           "id": 12,
           "type": "logs",
-          "title": "Telegram и MTProto (публикации и файлы >48 МБ)",
+          "title": "Telegram and MTProto (publishing and files >48 MB)",
           "datasource": { "type": "loki", "uid": "loki-setcast" },
           "gridPos": { "x": 12, "y": 43, "w": 12, "h": 9 },
           "targets": [
@@ -617,7 +617,7 @@
         {
           "id": 13,
           "type": "logs",
-          "title": "API, внутренние вызовы, GHA и алерты",
+          "title": "API, internal calls, GHA, and alerts",
           "datasource": { "type": "loki", "uid": "loki-setcast" },
           "gridPos": { "x": 0, "y": 52, "w": 24, "h": 8 },
           "targets": [

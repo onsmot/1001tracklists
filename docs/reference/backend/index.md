@@ -1,13 +1,13 @@
 # Backend API Reference
 
-Автоматически генерируемый справочник Python-бэкенда (`backend/`) через `mkdocstrings` (Google style docstrings, аннотации типов, раскрываемый исходный код).
+Auto-generated reference for the Python backend (`backend/`) powered by `mkdocstrings` (Google-style docstrings, type annotations, expandable source code).
 
-## Граф зависимостей модульного монолита
+## Modular Monolith Dependency Graph
 
 ```mermaid
 flowchart TD
     CORE["core/<br/>(config · models · auth · logging · utils)"]
-    STOR["storage/<br/>(SQLite WAL · репозитории)"]
+    STOR["storage/<br/>(SQLite WAL · repositories)"]
     OBS["observability/<br/>(metrics · alerts)"]
     CAT["modules/catalog/<br/>(parsing · scraping · gha)"]
     AUD["modules/audio/<br/>(search · download)"]
@@ -40,14 +40,14 @@ flowchart TD
     MAIN --> STOR
 ```
 
-!!! note "Контроль границ"
-    Ацикличность и запрет обходных импортов проверяются тестом `backend/tests/test_architecture_boundaries.py`.
+!!! note "Boundary enforcement"
+    Acyclicity and prohibition of deep/bypass imports are verified by `backend/tests/test_architecture_boundaries.py`.
 
-## Разделы
+## Sections
 
-- [Точка входа (`main`)](main.md)
+- [Entry point (`main`)](main.md)
 - [Core (`config`, `models`, `auth`, `logging_setup`, `utils`)](core.md)
-- [Storage (`base`, `schema`, репозитории SQLite WAL)](storage.md)
+- [Storage (`base`, `schema`, SQLite WAL repositories)](storage.md)
 - [HTTP API (`server`, `state`, `responses`, `routes`, handlers)](api.md)
 - [Observability (`metrics`, `alerts`)](observability.md)
 - [Catalog (`parsing`, `scraping`, `gha`)](catalog.md)

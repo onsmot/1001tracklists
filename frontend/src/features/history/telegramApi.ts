@@ -231,10 +231,10 @@ async function moveTracklistPlacement(
 }
 
 /**
- * Переносит треклист опубликованного поста из ветки комментариев (`messages`)
- * обратно в подпись аудиофайла (`audio_caption`), удаляя старые комментарии.
+ * Moves the tracklist of a published post from discussion comments (`messages`)
+ * back into the audio caption (`audio_caption`), deleting the old comments.
  *
- * @param tracklistId Идентификатор сета в SQLite `history`.
+ * @param tracklistId Set identifier in SQLite `history`.
  * @example
  * ```ts
  * const { record, deletedCommentCount } = await extractTracklistToAudioCaption('abc123');
@@ -251,11 +251,11 @@ export async function extractTracklistToAudioCaption(
 }
 
 /**
- * Переносит треклист опубликованного поста из подписи аудио (`audio_caption`)
- * в ветку комментариев (`messages`), используя сохранённую связку `telegram_forwards`.
+ * Moves the tracklist of a published post from the audio caption (`audio_caption`)
+ * into discussion comments (`messages`), using the stored `telegram_forwards` mapping.
  *
- * @param tracklistId Идентификатор сета в SQLite `history`.
- * @throws Error если запись не найдена в SQLite или сервер не смог определить ветку обсуждения.
+ * @param tracklistId Set identifier in SQLite `history`.
+ * @throws Error if the record is missing from SQLite or the server could not resolve the discussion thread.
  * @example
  * ```ts
  * const { record } = await moveTracklistToComments('abc123');

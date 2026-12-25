@@ -67,14 +67,14 @@ def assert_safe_tracklist_url(raw_url: str) -> str:
         parsed = urllib.parse.urlsplit(raw_url.strip())
     except Exception as exc:
         raise ValueError(
-            "Некорректный URL. Укажите ссылку вида https://www.1001tracklists.com/tracklist/..."
+            "Invalid URL. Specify a link like https://www.1001tracklists.com/tracklist/..."
         ) from exc
     if parsed.scheme not in ("http", "https"):
-        raise ValueError("Разрешены только HTTP/HTTPS ссылки.")
+        raise ValueError("Only HTTP/HTTPS links are allowed.")
     host = (parsed.hostname or "").lower()
     if host not in ALLOWED_TRACKLIST_HOSTS:
         raise ValueError(
-            "Разрешены только ссылки с домена 1001tracklists.com или 1001.tl."
+            "Only links from 1001tracklists.com or 1001.tl are allowed."
         )
     return urllib.parse.urlunsplit(parsed)
 
@@ -127,13 +127,13 @@ def validate_proxy_url(raw_url: str) -> str:
         parsed = urllib.parse.urlsplit(trimmed)
     except Exception as exc:
         raise ValueError(
-            "Некорректный формат прокси. Пример: http://user:pass@ip:port"
+            "Invalid proxy format. Example: http://user:pass@ip:port"
         ) from exc
     if parsed.scheme not in ("http", "https"):
-        raise ValueError("Поддерживаются только http:// и https:// прокси.")
+        raise ValueError("Only http:// and https:// proxies are supported.")
     host = (parsed.hostname or "").lower()
     if not host:
-        raise ValueError("Некорректный адрес прокси.")
+        raise ValueError("Invalid proxy address.")
     is_local = (
         host in ("localhost", "127.0.0.1", "::1", "0.0.0.0")
         or host.startswith("10.")
@@ -142,7 +142,7 @@ def validate_proxy_url(raw_url: str) -> str:
         or bool(re.match(r"^172\.(1[6-9]|2\d|3[01])\.", host))
     )
     if is_local and not is_tailscale_cgnat_host(trimmed):
-        raise ValueError("Локальные и внутренние IP-адреса прокси запрещены.")
+        raise ValueError("Local and internal proxy IP addresses are not allowed.")
     return urllib.parse.urlunsplit(parsed)
 
 

@@ -35,7 +35,7 @@ def handle_get_tracklists(
                 feed_cache = state.store.save_feed_cache(raw_items[:60], source="vps")
         except Exception as exc:
             if not feed_cache:
-                return 502, {"error": f"Не удалось загрузить 1001Tracklists: {exc}"}
+                return 502, {"error": f"Failed to load 1001Tracklists: {exc}"}
     if not raw_items and feed_cache and isinstance(feed_cache.get("items"), list):
         raw_items = [
             TracklistSummary.from_dict(it)
@@ -95,7 +95,7 @@ def handle_search_audio(
     title = str(body.get("title") or "").strip()
     performer = str(body.get("performer") or "").strip()
     if not title and not performer:
-        return 400, {"error": "Укажите название или исполнителя для поиска."}
+        return 400, {"error": "Specify a title or performer to search."}
     candidates = search_audio_candidates(
         title=title,
         performer=performer,
@@ -151,10 +151,10 @@ def handle_submit_job_details(
     """Save manually imported tracklist details on an existing job without changing queue_order."""
     job = state.store.get_job(job_id)
     if not job:
-        return 404, {"error": "Задача не найдена"}
+        return 404, {"error": "Job not found"}
     raw_details = body.get("details")
     if not isinstance(raw_details, dict):
-        return 400, {"error": "Поле details должно быть объектом."}
+        return 400, {"error": "Field details must be an object."}
     try:
         details = _sanitize_details_payload(
             raw_details, job.tracklist_id, job.tracklist_url
@@ -164,13 +164,13 @@ def handle_submit_job_details(
     if details.id != job.tracklist_id:
         return 400, {
             "error": (
-                f"HTML относится к другому треклисту: получен {details.id}, "
-                f"ожидался {job.tracklist_id}."
+                f"HTML belongs to a different tracklist: got {details.id}, "
+                f"expected {job.tracklist_id}."
             )
         }
     updated = state.runner.apply_enrich_result(job_id, details=details, source="manual")
     if not updated:
-        return 404, {"error": "Задача не найдена"}
+        return 404, {"error": "Job not found"}
     state.wake_event.set()
     return 200, {
         "job": updated.to_dict(),

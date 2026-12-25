@@ -1,44 +1,44 @@
 # SetCast Docs
 
-Единый портал технической документации **SetCast** — self-hosted системы мониторинга DJ-сетов с `1001Tracklists`, загрузки аудио (до 2 ГБ через MTProto) и публикации в Telegram-канал с кликабельными таймкодами.
+Unified technical documentation portal for **SetCast** — a self-hosted system for monitoring DJ sets on `1001Tracklists`, downloading audio (up to 2 GB via MTProto), and publishing to a Telegram channel with clickable timecodes.
 
 <div class="grid cards" markdown>
 
--   :material-sitemap: **Архитектура и потоки**
+-   :material-sitemap: **Architecture & Flows**
 
     ---
 
-    Устройство модульного монолита, границы пакетов, 4 Mermaid-диаграммы ключевых цепочек, схема SQLite WAL и справочник `.env`.
+    Modular monolith design, package boundaries, 4 Mermaid sequence diagrams for key flows, SQLite WAL schema, and `.env` reference.
 
-    [:octicons-arrow-right-24: Обзор архитектуры](ARCHITECTURE.md) · [Карта цепочек](CODE_MAP.md) · [Графы зависимостей](architecture/dependencies.md)
+    [:octicons-arrow-right-24: Architecture overview](ARCHITECTURE.md) · [Flow map](CODE_MAP.md) · [Dependency graphs](architecture/dependencies.md)
 
 -   :material-language-python: **Backend API (Python)**
 
     ---
 
-    Автогенерируемый справочник через `mkdocstrings`: сигнатуры, типы, Google-style `Args/Returns/Raises`, примеры и исходный код.
+    Auto-generated reference via `mkdocstrings`: signatures, types, Google-style `Args/Returns/Raises`, examples, and source code.
 
-    [:octicons-arrow-right-24: Открыть справочник](reference/backend/index.md)
+    [:octicons-arrow-right-24: Open reference](reference/backend/index.md)
 
 -   :material-language-typescript: **Frontend API (TypeScript)**
 
     ---
 
-    Справочник React SPA, хуков состояния, API-клиентов и общих контрактов (`contracts/types.ts`), экспортируемый через TypeDoc.
+    React SPA, state hooks, API clients, and shared contracts (`contracts/types.ts`) exported via TypeDoc.
 
-    [:octicons-arrow-right-24: Открыть справочник](reference/frontend/index.md)
+    [:octicons-arrow-right-24: Open reference](reference/frontend/index.md)
 
--   :material-book-open-variant: **Runbooks эксплуатации**
+-   :material-book-open-variant: **Operational Runbooks**
 
     ---
 
-    Пошаговые инструкции формата «симптом → диагностика → однострочная команда → проверка» для деплоя, SQLite, Telegram, антибота и мониторинга.
+    Step-by-step guides in "symptom -> diagnostics -> one-liner -> verification" format for deployment, SQLite, Telegram, anti-bot, and monitoring.
 
-    [:octicons-arrow-right-24: Открыть runbooks](runbooks/index.md)
+    [:octicons-arrow-right-24: Open runbooks](runbooks/index.md)
 
 </div>
 
-## Карта контуров
+## System Context
 
 ```mermaid
 flowchart LR
@@ -46,31 +46,31 @@ flowchart LR
     TG["Telegram<br/>Bot API / MTProto"] <-->|"webhook + send"| API
     API <--> DB[("SQLite WAL<br/>data/setcast.db")]
     API <--> SCR["1001Tracklists<br/>HTTP / Camoufox"]
-    API <--> AUD["Аудио-источники<br/>+ bgutil (4416)"]
+    API <--> AUD["Audio sources<br/>+ bgutil (4416)"]
     GHA["GitHub Actions<br/>Collector / Enricher"] -.->|"/api/internal/*"| API
     OBS["Prometheus + Loki<br/>+ Grafana (/logs/)"] <-->|"metrics / alerts"| API
 ```
 
-## Быстрая пересборка портала
+## Quick Portal Rebuild
 
-Документация собирается вручную без утяжеления боевого Docker-образа:
+Documentation is built manually without bloating the production Docker image:
 
 ```bash
-# 1. Установка инструментов документации (один раз в .venv)
+# 1. Install docs tooling (once inside .venv)
 .venv/bin/pip install -r docs/requirements-docs.txt
 
-# 2. Генерация Frontend API (TypeDoc -> Markdown) и сборка единого сайта (MkDocs Material)
+# 2. Generate Frontend API (TypeDoc -> Markdown) and build the unified site (MkDocs Material)
 npx --yes --package=typedoc --package=typedoc-plugin-markdown --package=typescript@5.8 typedoc --options docs/typedoc.json && .venv/bin/mkdocs build --strict
 
-# 3. Публикация в /srv/setcast-docs (однострочно для VPS)
+# 3. Publish to /srv/setcast-docs (one-liner for VPS)
 sudo mkdir -p /srv/setcast-docs && sudo rm -rf /srv/setcast-docs/* && sudo cp -r site/. /srv/setcast-docs/ && sudo chmod -R a+rX /srv/setcast-docs
 ```
 
-!!! tip "Поиск работает по всему порталу"
-    Используйте строку поиска сверху (клавиши ++slash++ или ++s++), чтобы мгновенно находить функции Python/TypeScript, таблицы SQLite, переменные `.env` и инструкции runbooks на русском и английском языках.
+!!! tip "Global search across the portal"
+    Use the top search bar (++slash++ or ++s++) to instantly find Python/TypeScript functions, SQLite tables, `.env` variables, and runbook commands.
 
-!!! note "Связанные разделы"
-    - [Карта функций и цепочек (`CODE_MAP.md`)](CODE_MAP.md) — краткая шпаргалка «кто кого вызывает» для отладки.
-    - [Схема SQLite WAL](architecture/database.md) — таблицы, индексы, миграции и транзакции.
-    - [Графы зависимостей (`pydeps`)](architecture/dependencies.md) — 15 SVG-схем импортов по всем пакетам и подпакетам `backend/`.
-    - [Справочник `.env`](architecture/env-config.md) — все переменные окружения и значения по умолчанию.
+!!! note "Related sections"
+    - [Function and flow map (`CODE_MAP.md`)](CODE_MAP.md) — quick "who calls whom" cheat sheet for debugging.
+    - [SQLite WAL schema](architecture/database.md) — tables, indexes, migrations, and transactions.
+    - [Dependency graphs (`pydeps`)](architecture/dependencies.md) — 15 SVG import diagrams covering `backend/` packages and subpackages.
+    - [`.env` reference](architecture/env-config.md) — all environment variables and defaults.

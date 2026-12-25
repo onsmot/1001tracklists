@@ -1,45 +1,45 @@
-# Деплой и обновление
+# Deploy & Update
 
-Инструкция для первичного запуска, штатного обновления контейнеров на VPS и публикации портала документации на `https://setcast.duckdns.org/docs`.
+Guide for initial startup, routine container updates on the VPS, and publishing the documentation portal at `https://setcast.duckdns.org/docs`.
 
-## 1. Первичный запуск на VPS
+## 1. Initial Launch on VPS
 
-- **Шаг 1 (конфиг):** создайте `.env` из шаблона и заполните обязательные переменные (см. [Справочник `.env`](../architecture/env-config.md)):
+- **Step 1 (config):** create `.env` from the template and fill in required variables (see [`.env` Reference](../architecture/env-config.md)):
 
 ```bash
 cp .env.example .env && nano .env
 ```
 
-- **Шаг 2 (проверка и запуск стека):**
+- **Step 2 (validate and start the stack):**
 
 ```bash
 docker compose -f deploy/docker-compose.yml config && docker compose -f deploy/docker-compose.yml up -d --build
 ```
 
-- **Проверка:**
+- **Verification:**
 
 ```bash
 docker ps --format "table {{.Names}}\t{{.Status}}" && curl -fsS http://127.0.0.1:8000/api/health
 ```
 
-## 2. Штатное обновление после `git pull`
+## 2. Routine Update After `git pull`
 
-1. Перед крупным обновлением сделайте онлайн-бэкап SQLite WAL (см. [Бэкап SQLite WAL](sqlite-backup.md)).
-2. Подтяните изменения и пересоберите только нужный сервис (обычно `setcast`):
+1. Before a major update, take an online SQLite WAL backup (see [Backup & SQLite WAL](sqlite-backup.md)).
+2. Pull changes and rebuild only the required service (usually `setcast`):
 
 ```bash
 git pull --ff-only && docker compose -f deploy/docker-compose.yml up -d --build setcast
 ```
 
-3. Проверьте последние логи и healthcheck:
+3. Check recent logs and healthcheck:
 
 ```bash
 docker logs --tail 60 setcast && curl -fsS http://127.0.0.1:8000/api/health
 ```
 
-## 3. Публикация портала документации (`/docs`)
+## 3. Publishing the Documentation Portal (`/docs`)
 
-Портал собирается локально на VPS (или в dev-окружении) без изменения боевого Docker-образа:
+The portal is built locally on the VPS (or in dev) without changing the production Docker image:
 
 ```bash
 .venv/bin/pip install -r docs/requirements-docs.txt
@@ -53,22 +53,22 @@ npx --yes --package=typedoc --package=typedoc-plugin-markdown --package=typescri
 sudo mkdir -p /srv/setcast-docs && sudo rm -rf /srv/setcast-docs/* && sudo cp -r site/. /srv/setcast-docs/ && sudo chmod -R a+rX /srv/setcast-docs
 ```
 
-### Подключение `/docs` в Caddy (один раз)
+### Wiring `/docs` into Caddy (one-time)
 
-1. Сгенерируйте bcrypt-хэш пароля:
+1. Generate a bcrypt password hash:
 
 ```bash
 caddy hash-password
 ```
 
-2. Раскомментируйте блок `/docs` в `/etc/caddy/Caddyfile` (эталон: `deploy/Caddyfile.snippet`) и вставьте свой хэш вместо `$2a$14$REPLACE_WITH_HASH`.
-3. Проверьте и примените конфиг без простоя:
+2. Uncomment the `/docs` block in `/etc/caddy/Caddyfile` (reference: `deploy/Caddyfile.snippet`) and replace `$2a$14$REPLACE_WITH_HASH` with your hash.
+3. Validate and reload with zero downtime:
 
 ```bash
 sudo caddy validate --config /etc/caddy/Caddyfile && sudo systemctl reload caddy
 ```
 
-- **Проверка:** откройте `https://setcast.duckdns.org/docs` — браузер должен запросить логин/пароль `basic_auth` и открыть главную страницу портала.
+- **Verification:** open `https://setcast.duckdns.org/docs` — the browser should prompt for `basic_auth` credentials and render the portal home page.
 
-!!! warning "Если `caddy validate` ругается"
-    Убедитесь, что блок `handle_path /docs/*` стоит **выше** общего `handle { reverse_proxy 127.0.0.1:8000 }`, иначе запросы на `/docs` уйдут в SPA-роутер `backend/main.py`.
+!!! warning "If `caddy validate` complains"
+    Make sure the `handle_path /docs/*` block sits **above** the catch-all `handle { reverse_proxy 127.0.0.1:8000 }`, otherwise `/docs` requests fall through to the SPA router in `backend/main.py`.

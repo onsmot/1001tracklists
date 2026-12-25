@@ -1,54 +1,54 @@
-# Антибот, 403 и Camoufox
+# Anti-bot, 403 & Camoufox
 
-Как диагностировать и безопасно снимать блокировки `1001Tracklists` (`403 limited due to overuse`, `Cloudflare Turnstile`, `HTTP 206`).
+How to diagnose and safely recover from `1001Tracklists` blocks (`403 limited due to overuse`, `Cloudflare Turnstile`, `HTTP 206`).
 
-## 1. Пауза очереди из-за `403 limited due to overuse`
+## 1. Queue Paused Due to `403 limited due to overuse`
 
-**Симптом:** `RateLimitError` в логах, круговой таймер антибот-паузы на дашборде `setcast-metrics.json`. Это **штатная защита**: `retry_count` не сжигается и задачи не помечаются `failed`.
+**Symptom:** `RateLimitError` in logs and an active cooldown gauge on `setcast-metrics.json`. This is **expected protection**: `retry_count` is not burned and jobs are not marked `failed`.
 
-**Диагностика:**
+**Diagnostics:**
 
 ```bash
 docker logs --tail 200 setcast | grep -iE "403|overuse|ratelimit|cooldown|turnstile|camoufox|cf_clearance|lease"
 ```
 
-Проверить состояние `enrich_cooldown_state` в SQLite (read-only):
+Inspect `enrich_cooldown_state` in SQLite (read-only):
 
 ```bash
 docker exec setcast python3 -c "import sqlite3; c=sqlite3.connect('file:/app/data/setcast.db?mode=ro', uri=True); print(c.execute(\"SELECT value FROM settings WHERE key='enrich_cooldown_state'\").fetchone()); c.close()"
 ```
 
-**Что делать:**
-1. Дайте таймеру паузы истечь — частые ручные ретраи только продлевают бан IP.
-2. При повторяющемся `overuse` переведите режим `ENRICH_MODE` в `hybrid` (основной парсинг через GitHub Actions с fallback на локальный прокси) или снизьте частоту/лимит `enrichMaxAhead`.
+**Action:**
+1. Let the cooldown timer expire — frequent manual retries only extend the IP ban.
+2. If `overuse` keeps recurring, switch `ENRICH_MODE` to `hybrid` (primary parsing via GitHub Actions with VPS proxy fallback) or reduce `enrichMaxAhead`.
 
-## 2. Проверка прокси (`TRACKLISTS_PROXY_URL`)
+## 2. Testing the Proxy (`TRACKLISTS_PROXY_URL`)
 
-Включая Tailscale-прокси в диапазоне `100.64.0.0/10`:
+Including Tailscale proxies in the `100.64.0.0/10` range:
 
 ```bash
 docker exec setcast python3 -c "import os, httpx; p=os.environ.get('TRACKLISTS_PROXY_URL',''); print('proxy:', bool(p)); r=httpx.get('https://api.ipify.org?format=json', proxy=p or None, timeout=10); print(r.status_code, r.text)"
 ```
 
-!!! warning "Не включайте `ALLOW_DIRECT_PROXY_FALLBACK=true` без необходимости"
-    Если прокси временно недоступен, прямой fallback засветит основной IP VPS на `1001Tracklists` и может ускорить `403 overuse`.
+!!! warning "Do not enable `ALLOW_DIRECT_PROXY_FALLBACK=true` unless required"
+    If the proxy is temporarily down, direct fallback exposes the VPS IP directly to `1001Tracklists` and can trigger faster `403 overuse` blocks.
 
-## 3. Проблемы с Camoufox / Turnstile
+## 3. Camoufox / Turnstile Issues
 
-Если в логах видны сбои запуска браузерного fallback:
+If logs show browser fallback launch failures:
 
-1. Убедитесь, что `ENABLE_BROWSER_FALLBACK=true` (значение по умолчанию) и в `deploy/docker-compose.yml` задан `shm_size: "1gb"`.
-2. При ошибках загрузки challenge-фреймов попробуйте включить `CAMOUFOX_DISABLE_COOP=true` или `CAMOUFOX_GEOIP=true` (при использовании прокси из другого региона).
-3. Проверьте доступную память контейнера:
+1. Verify `ENABLE_BROWSER_FALLBACK=true` (default) and `shm_size: "1gb"` is configured in `deploy/docker-compose.yml`.
+2. If challenge iframes fail to load, try enabling `CAMOUFOX_DISABLE_COOP=true` or `CAMOUFOX_GEOIP=true` (when using a proxy in another region).
+3. Check available container memory:
 
 ```bash
 docker stats --no-stream setcast setcast-bgutil
 ```
 
-## 4. Сводка режимов `ENRICH_MODE`
+## 4. `ENRICH_MODE` Summary
 
-| Режим | Где идёт сбор ленты | Где идёт обогащение деталей | Когда выбирать |
+| Mode | Feed Collection | Detail Enrichment | When to Choose |
 | --- | --- | --- | --- |
-| `hybrid` | GitHub Actions (`setcast-collector.yml`) | GitHub Actions → fallback на VPS при антиботе | Рекомендуемый баланс для VPS |
-| `external` | GitHub Actions | Только GitHub Actions | Если IP VPS жёстко ограничен |
-| `local` | Локально на VPS | Локально на VPS (через `TRACKLISTS_PROXY_URL`) | Когда есть чистый резидентный / Tailscale-прокси |
+| `hybrid` | GitHub Actions (`setcast-collector.yml`) | GitHub Actions -> VPS fallback on anti-bot | Recommended balance for VPS |
+| `external` | GitHub Actions | GitHub Actions only | When the VPS IP is strictly rate-limited |
+| `local` | Locally on VPS | Locally on VPS (via `TRACKLISTS_PROXY_URL`) | When you have a clean residential / Tailscale proxy |

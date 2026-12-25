@@ -7,13 +7,13 @@ groups:
     interval: 1m
     rules:
       - uid: "setcast_api_down"
-        title: "SetCast API недоступен"
+        title: "SetCast API unreachable"
         condition: "C"
         for: 2m
         noDataState: "Alerting"
         execErrState: "Alerting"
         annotations:
-          summary: "Контейнер SetCast (127.0.0.1:8000) не отвечает Prometheus более 2 минут."
+          summary: "SetCast container (127.0.0.1:8000) has not responded to Prometheus for more than 2 minutes."
         labels:
           severity: "critical"
         data:
@@ -50,13 +50,13 @@ groups:
               type: "classic_conditions"
 
       - uid: "setcast_worker_stopped"
-        title: "Воркер очереди остановлен"
+        title: "Queue worker stopped"
         condition: "C"
         for: 2m
         noDataState: "OK"
         execErrState: "Alerting"
         annotations:
-          summary: "Поток публикации SetCast остановился (setcast_worker_running == 0)."
+          summary: "SetCast publishing worker thread stopped (setcast_worker_running == 0)."
         labels:
           severity: "critical"
         data:
@@ -93,13 +93,13 @@ groups:
               type: "classic_conditions"
 
       - uid: "setcast_vps_disk_low"
-        title: "Мало места на диске VPS"
+        title: "Low disk space on VPS"
         condition: "C"
         for: 5m
         noDataState: "OK"
         execErrState: "Error"
         annotations:
-          summary: "Корневой раздел / на VPS заполнен более чем на 85%."
+          summary: "Root filesystem / on VPS is more than 85% full."
         labels:
           severity: "warning"
         data:
@@ -136,13 +136,13 @@ groups:
               type: "classic_conditions"
 
       - uid: "setcast_failed_jobs"
-        title: "Ошибки задач в очереди SetCast"
+        title: "Failed jobs in SetCast queue"
         condition: "C"
         for: 5m
         noDataState: "OK"
         execErrState: "Error"
         annotations:
-          summary: "В очереди появились задачи в статусе failed."
+          summary: "One or more jobs entered failed status in the queue."
         labels:
           severity: "warning"
         data:
@@ -179,13 +179,13 @@ groups:
               type: "classic_conditions"
 
       - uid: "setcast_overuse_spike"
-        title: "Блокировка overuse на 1001Tracklists"
+        title: "1001Tracklists overuse block spike"
         condition: "C"
         for: 0m
         noDataState: "OK"
         execErrState: "Error"
         annotations:
-          summary: "За последние 15 минут зафиксировано 3+ ответа limited due to overuse."
+          summary: "3+ limited due to overuse responses recorded in the last 15 minutes."
         labels:
           severity: "warning"
         data:
@@ -222,13 +222,13 @@ groups:
               type: "classic_conditions"
 
       - uid: "setcast_telegram_webhook_broken"
-        title: "Telegram webhook неактивен или не совпадает"
+        title: "Telegram webhook inactive or mismatched"
         condition: "C"
         for: 5m
         noDataState: "OK"
         execErrState: "Alerting"
         annotations:
-          summary: "setcast_telegram_webhook_ok == 0 более 5 минут — проверьте webhook URL и секрет."
+          summary: "setcast_telegram_webhook_ok == 0 for more than 5 minutes — check webhook URL and secret."
         labels:
           severity: "critical"
         data:
@@ -265,13 +265,13 @@ groups:
               type: "classic_conditions"
 
       - uid: "setcast_telegram_webhook_pending"
-        title: "Копятся pending updates в Telegram webhook"
+        title: "Telegram webhook pending updates piling up"
         condition: "C"
         for: 5m
         noDataState: "OK"
         execErrState: "Error"
         annotations:
-          summary: "В очереди Telegram webhook накопилось более 10 непрочитанных апдейтов."
+          summary: "More than 10 unread updates are queued in the Telegram webhook."
         labels:
           severity: "warning"
         data:
@@ -308,13 +308,13 @@ groups:
               type: "classic_conditions"
 
       - uid: "setcast_telegram_webhook_rejected"
-        title: "Отклонения 401 на /webhook/telegram"
+        title: "401 rejections on /webhook/telegram"
         condition: "C"
         for: 0m
         noDataState: "OK"
         execErrState: "Error"
         annotations:
-          summary: "За последние 15 минут Telegram webhook получил 401 Invalid secret token."
+          summary: "Telegram webhook returned 401 Invalid secret token in the last 15 minutes."
         labels:
           severity: "warning"
         data:
@@ -351,13 +351,13 @@ groups:
               type: "classic_conditions"
 
       - uid: "setcast_telegram_comment_drops"
-        title: "Потери комментариев / таймауты пересылок Telegram"
+        title: "Telegram comment drops / forward timeouts"
         condition: "C"
         for: 0m
         noDataState: "OK"
         execErrState: "Error"
         annotations:
-          summary: "За последние 30 минут не отправился комментарий с треклистом или истёк таймаут автопересылки."
+          summary: "A tracklist comment failed to send or an auto-forward timed out in the last 30 minutes."
         labels:
           severity: "warning"
         data:
@@ -394,13 +394,13 @@ groups:
               type: "classic_conditions"
 
       - uid: "setcast_audio_403_spike"
-        title: "Всплеск HTTP 403 при загрузке аудио"
+        title: "HTTP 403 spike during audio downloads"
         condition: "C"
         for: 0m
         noDataState: "OK"
         execErrState: "Error"
         annotations:
-          summary: "За последние 30 минут зафиксировано 3+ ошибки HTTP 403 при скачивании аудио."
+          summary: "3+ HTTP 403 errors recorded while downloading audio in the last 30 minutes."
         labels:
           severity: "warning"
         data:
@@ -437,13 +437,13 @@ groups:
               type: "classic_conditions"
 
       - uid: "setcast_alerts_delivery_failed"
-        title: "Сбой доставки алертов Grafana в Telegram"
+        title: "Grafana alert delivery to Telegram failed"
         condition: "C"
         for: 0m
         noDataState: "OK"
         execErrState: "Error"
         annotations:
-          summary: "Не удалось доставить уведомление Grafana в TELEGRAM_ADMIN_CHAT_ID."
+          summary: "Failed to deliver a Grafana notification to TELEGRAM_ADMIN_CHAT_ID."
         labels:
           severity: "warning"
         data:
@@ -480,13 +480,13 @@ groups:
               type: "classic_conditions"
 
       - uid: "setcast_job_head_age_stalled"
-        title: "Очередь SetCast зависла (head-of-line > 2 ч)"
+        title: "SetCast queue stalled (head-of-line > 2h)"
         condition: "C"
         for: 5m
         noDataState: "OK"
         execErrState: "Error"
         annotations:
-          summary: "Головная задача в очереди старше 2 часов при наличии задач в статусе ready."
+          summary: "The head job in the queue is older than 2 hours while ready jobs are waiting."
         labels:
           severity: "warning"
         data:

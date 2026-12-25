@@ -1,6 +1,6 @@
 # Core (`backend.core`)
 
-Чистый слой без зависимостей от сети, SQLite и доменных модулей.
+Pure layer with no dependencies on networking, SQLite, or domain modules.
 
 ::: backend.core.config
 

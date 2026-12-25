@@ -1,4 +1,4 @@
-/** Поддерживаемые аудиоплатформы, распознаваемые парсером и поисковым движком. */
+/** Supported audio platforms recognized by the parser and search engine. */
 export type AudioPlatform =
 	| "soundcloud"
 	| "youtube"
@@ -9,10 +9,10 @@ export type AudioPlatform =
 	| "spotify"
 	| "direct";
 
-/** Полнота таймкодов треклиста (в Prometheus-метриках `none` нормализуется в label `missing`). */
+/** Completeness of tracklist cue points (in Prometheus metrics `none` is normalized to label `missing`). */
 export type CueStatus = "none" | "partial" | "complete" | "manual";
 
-/** Ссылка на источник аудио, найденная на 1001Tracklists или внешним поиском. */
+/** Audio source link found on 1001Tracklists or via external search. */
 export interface MediaSource {
 	platform: AudioPlatform;
 	url: string;
@@ -20,7 +20,7 @@ export interface MediaSource {
 	downloadable: boolean;
 }
 
-/** Ранжированный кандидат, возвращаемый `AudioSearchProvider`. */
+/** Ranked candidate returned by `AudioSearchProvider`. */
 export interface AudioSearchCandidate {
 	platform: AudioPlatform;
 	label: string;
@@ -31,7 +31,7 @@ export interface AudioSearchCandidate {
 	score: number;
 }
 
-/** Одна позиция треклиста с опциональным таймкодом. */
+/** Single tracklist entry with an optional cue point. */
 export interface TrackItem {
 	position: string;
 	cueSeconds: number | null;
@@ -40,7 +40,7 @@ export interface TrackItem {
 	label?: string;
 }
 
-/** Краткая карточка сета из ленты `Last Added`. */
+/** Summary card for a set from the `Last Added` feed. */
 export interface TracklistSummary {
 	id: string;
 	url: string;
@@ -57,14 +57,14 @@ export interface TracklistSummary {
 	published?: boolean;
 }
 
-/** Кэшированный снимок ленты релизов в SQLite `settings.feed_cache`. */
+/** Cached release feed snapshot stored in SQLite `settings.feed_cache`. */
 export interface FeedCachePayload {
 	updatedAt: string;
 	source?: string;
 	items: TracklistSummary[];
 }
 
-/** Полные распарсенные данные треклиста (хранятся в `tracklist_cache`). */
+/** Full parsed tracklist data (cached in `tracklist_cache`). */
 export interface TracklistDetails {
 	id: string;
 	url: string;
@@ -80,12 +80,12 @@ export interface TracklistDetails {
 	partialReason?: string;
 }
 
-/** Целевой формат аудиофайла для публикации. */
+/** Target audio file format for publishing. */
 export type AudioFormat = "mp3" | "m4a";
-/** Режим отправки сообщения в Telegram-канал. */
+/** Delivery layout for messages posted to the Telegram channel. */
 export type PublishMode =
 	"photo_then_audio" | "audio_with_tracklist" | "audio_only";
-/** Жизненный цикл задачи в SQLite-таблице `jobs`. */
+/** Lifecycle state of a job in the SQLite `jobs` table. */
 export type JobStatus =
 	| "discovered"
 	| "queued"
@@ -97,7 +97,7 @@ export type JobStatus =
 	| "completed"
 	| "failed";
 
-/** Запись очереди публикаций (`queue_order ASC`). */
+/** Publication queue entry (`queue_order ASC`). */
 export interface PublishJob {
 	id: string;
 	tracklistId: string;

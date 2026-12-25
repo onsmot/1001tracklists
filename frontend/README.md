@@ -1,41 +1,41 @@
 # SetCast Frontend (`frontend/`)
 
-React + Vite + TypeScript + Tailwind CSS SPA для управления очередью, историей публикаций, инспектором ссылок и настройками конвейера SetCast.
+React + Vite + TypeScript + Tailwind CSS SPA for managing the queue, publication history, URL inspector, and SetCast pipeline settings.
 
-## Структура
+## Structure
 
 ```text
 frontend/
-├── package.json         # зависимости и скрипты фронтенда
-├── index.html           # точка входа HTML (подключает /src/app/main.tsx)
-├── vite.config.ts       # сборка в frontend/dist (root: frontend/)
-├── tsconfig.json        # проверка типов src/, tests/ и ../contracts
+├── package.json         # frontend dependencies and scripts
+├── index.html           # HTML entry point (loads /src/app/main.tsx)
+├── vite.config.ts       # builds into frontend/dist (root: frontend/)
+├── tsconfig.json        # type checking for src/, tests/, and ../contracts
 ├── src/
 │   ├── app/             # App.tsx, main.tsx, index.css, AuthGate, SidebarNav, useWorkspaceData
-│   ├── features/        # вертикальные слайсы по экранам
-│   │   ├── feed/        # лента релизов (ReleasesFeedView, useFeed, feedApi)
-│   │   ├── inspector/   # инспектор ссылки, импорт HTML, предпросмотр Telegram
-│   │   ├── queue/       # очередь задач (JobsView, jobsApi)
-│   │   ├── history/     # история публикаций и редактирование постов (HistoryView, telegramApi)
-│   │   └── settings/    # настройки пайплайна, прокси, Telegram и cookies
-│   └── shared/          # общие компоненты (ArtworkImage, PaginationBar), хуки, утилиты, api-клиент
-└── tests/               # юнит-тесты утилит на встроенном node:test
+│   ├── features/        # vertical slices per screen
+│   │   ├── feed/        # releases feed (ReleasesFeedView, useFeed, feedApi)
+│   │   ├── inspector/   # URL inspector, HTML import, Telegram preview
+│   │   ├── queue/       # job queue (JobsView, jobsApi)
+│   │   ├── history/     # publication history and post editing (HistoryView, telegramApi)
+│   │   └── settings/    # pipeline, proxy, Telegram, and cookies settings
+│   └── shared/          # shared components (ArtworkImage, PaginationBar), hooks, utils, api client
+└── tests/               # utility unit tests using built-in node:test
 ```
 
-Общие контракты типов с бэкендом лежат в `../contracts/types.ts` (синхронность `GENRE_OPTIONS` проверяется тестом `backend/tests/test_contracts.py`).
+Shared type contracts with the backend live in `../contracts/types.ts` (`GENRE_OPTIONS` sync is verified by `backend/tests/test_contracts.py`).
 
-## Команды
+## Commands
 
-Внутри `frontend/` (а также в Stage 1 файла `deploy/Dockerfile`):
+Inside `frontend/` (and in Stage 1 of `deploy/Dockerfile`):
 
 ```bash
-npm run dev      # Vite dev-сервер
+npm run dev      # Vite dev server
 npm run lint     # tsc --noEmit -p tsconfig.json
-npm run build    # сборка в frontend/dist
-npm test         # юнит-тесты утилит (tsx --test tests/*.test.ts)
+npm run build    # build to frontend/dist
+npm test         # utility unit tests (tsx --test tests/*.test.ts)
 ```
 
-Из корня репозитория можно запускать через `--prefix frontend`:
+From the repository root via `--prefix frontend`:
 
 ```bash
 npm --prefix frontend run lint
@@ -43,7 +43,7 @@ npm --prefix frontend run build
 npm --prefix frontend test
 ```
 
-## Среды запуска
+## Runtime Environments
 
-- **Продакшен (VPS):** `deploy/Dockerfile` собирает `frontend/dist`, после чего статику раздаёт Python-сервер `backend/main.py` (порт `8000`).
-- **Локальная разработка:** `npm --prefix frontend run dev` запускает Vite dev-сервер по конфигу `frontend/vite.config.ts`.
+- **Production (VPS):** `deploy/Dockerfile` builds `frontend/dist`, which is then served by the Python server `backend/main.py` (port `8000`).
+- **Local development:** `npm --prefix frontend run dev` starts the Vite dev server using `frontend/vite.config.ts`.

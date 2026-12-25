@@ -106,7 +106,7 @@ class SetCastHandler(BaseApiHandler):
             return
         tid = urllib.parse.unquote(path[len("/api/cue-points/") :]).strip()
         if not SAFE_TRACKLIST_ID_RE.match(tid):
-            self.send_json(400, {"error": "Некорректный ID треклиста"})
+            self.send_json(400, {"error": "Invalid tracklist ID"})
             return
         cues = self.state.store.get_cue_points(tid)
         record = self.state.store.get_history_record(tid)
@@ -133,7 +133,7 @@ class SetCastHandler(BaseApiHandler):
                 },
             )
             return
-        self.send_json(404, {"error": "Треклист не найден"})
+        self.send_json(404, {"error": "Tracklist not found"})
 
     def _handle_internal_get(self, path: str, qs: dict[str, list[str]]) -> None:
         if not self._require_internal_auth():
@@ -345,7 +345,7 @@ class SetCastHandler(BaseApiHandler):
                 external_mode=(self.state.effective_enrich_mode() == "external"),
             )
             if not job:
-                self.send_json(404, {"error": "Задача не найдена"})
+                self.send_json(404, {"error": "Job not found"})
                 return
             self.state.wake_event.set()
             self.send_json(
@@ -383,7 +383,7 @@ class SetCastHandler(BaseApiHandler):
                 return
             tid = urllib.parse.unquote(path[len("/api/cue-points/") :]).strip()
             if not SAFE_TRACKLIST_ID_RE.match(tid):
-                self.send_json(400, {"error": "Некорректный ID треклиста"})
+                self.send_json(400, {"error": "Invalid tracklist ID"})
                 return
             body = self._read_json_or_respond()
             if body is None:

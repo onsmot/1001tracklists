@@ -1,3 +1,3 @@
-# Зависимости только для локальной/VPS сборки документации (не входят в боевой Docker-образ).
+# Dependencies for local/VPS documentation builds only (excluded from the production Docker image).
 mkdocs-material>=9.5,<10.0
 mkdocstrings[python]>=0.27

@@ -138,12 +138,12 @@ class SetCastServerState:
         Returns ``(http_status, error_message)`` where ``200`` indicates success.
         """
         if not self.ingest_secret:
-            return 503, "INGEST_SECRET не задан на сервере."
+            return 503, "INGEST_SECRET is not configured on the server."
         if not auth_header.startswith("Bearer "):
-            return 401, "Требуется заголовок Authorization: Bearer."
+            return 401, "Authorization: Bearer header is required."
         token = auth_header[7:].strip()
         if not token or not hmac.compare_digest(token, self.ingest_secret):
-            return 401, "Неверный INGEST_SECRET."
+            return 401, "Invalid INGEST_SECRET."
         return 200, ""
 
     def get_telegram_status(self, force: bool = False) -> dict[str, Any]:

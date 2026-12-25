@@ -1,6 +1,6 @@
 # Pipeline (`backend.modules.pipeline`)
 
-Оркестрация очереди публикаций (`queue_order ASC`), локальный и GHA сбор/обогащение (`intake`, `gha_trigger`), доотслеживание релизов (`tracked`) и чистые хелперы.
+Publishing queue orchestration (`queue_order ASC`), local and GHA collection/enrichment (`intake`, `gha_trigger`), follow-up release tracking (`tracked`), and pure helpers.
 
 ::: backend.modules.pipeline.helpers
 

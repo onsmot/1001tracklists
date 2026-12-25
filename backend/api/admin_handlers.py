@@ -28,19 +28,19 @@ def handle_auth_post(
     if path == "/api/auth/setup":
         with state.setup_lock:
             if state.is_auth_configured():
-                return 409, {"error": "Пароль администратора уже задан."}
+                return 409, {"error": "Admin password is already configured."}
             pw = str(payload.get("password") or "")
             if len(pw) < 8:
-                return 400, {"error": "Пароль должен содержать минимум 8 символов."}
+                return 400, {"error": "Password must be at least 8 characters long."}
             state.store.set_admin_password_hash(hash_password(pw))
         token, exp = state.sessions.create()
         return 200, {"token": token, "expiresAt": exp, "mode": "password"}
 
     if not state.is_auth_configured():
-        return 409, {"error": "Требуется первичная настройка пароля администратора."}
+        return 409, {"error": "Initial admin password setup is required."}
     if not state.verify_admin_password(str(payload.get("password") or "")):
         time.sleep(0.35)
-        return 401, {"error": "Неверный пароль"}
+        return 401, {"error": "Invalid password"}
     token, exp = state.sessions.create()
     return 200, {"token": token, "expiresAt": exp, "mode": state.auth_mode()}
 
@@ -51,10 +51,10 @@ def handle_telegram_verify(
 ) -> tuple[int, dict[str, Any]]:
     channel_id = str(body.get("channelId") or "").strip()
     if not channel_id:
-        return 400, {"error": "Укажите Telegram Channel ID или @username."}
+        return 400, {"error": "Specify a Telegram Channel ID or @username."}
     token, _ = state.store.get_telegram_credentials()
     if not token:
-        return 400, {"error": "TELEGRAM_BOT_TOKEN не задан в .env на сервере."}
+        return 400, {"error": "TELEGRAM_BOT_TOKEN is not set in server .env."}
     try:
         me = telegram_request(token, "getMe", {}, timeout_s=15.0)
         chat = telegram_request(
@@ -79,13 +79,13 @@ def handle_telegram_setup_webhook(
 ) -> tuple[int, dict[str, Any]]:
     token, _ = state.store.get_telegram_credentials()
     if not token:
-        return 400, {"error": "TELEGRAM_BOT_TOKEN не задан в .env."}
+        return 400, {"error": "TELEGRAM_BOT_TOKEN is not set in .env."}
     base = (
         str(body.get("publicBaseUrl") or "").strip() or state.public_base_url
     ).rstrip("/")
     if not base.startswith("https://"):
         return 400, {
-            "error": "Для Telegram webhook нужен HTTPS URL (например https://ictrl.duckdns.org)."
+            "error": "Telegram webhook requires an HTTPS URL (for example https://ictrl.duckdns.org)."
         }
     webhook_url = f"{base}/webhook/telegram"
     req_body: dict[str, Any] = {

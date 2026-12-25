@@ -1,16 +1,16 @@
-# Схема SQLite WAL
+# SQLite WAL Schema
 
-База данных SQLite в режиме **WAL** (`journal_mode = WAL`, `synchronous = NORMAL`, `busy_timeout = 5000`, `foreign_keys = ON`) — единственный источник истины SetCast. Определения таблиц и аддитивных миграций живут в `backend/storage/schema.py`.
+The SQLite database in **WAL** mode (`journal_mode = WAL`, `synchronous = NORMAL`, `busy_timeout = 5000`, `foreign_keys = ON`) is the single source of truth for SetCast. Table definitions and additive migrations live in `backend/storage/schema.py`.
 
-## Связи между сущностями (логическая схема)
+## Entity Relationships (Logical Schema)
 
 ```mermaid
 erDiagram
     jobs ||--o| tracklist_cache : "tracklist_id"
-    jobs ||--o| history : "tracklist_id (после публикации)"
-    history ||--o| tracked_releases : "tracklist_id (нет аудио / таймкодов)"
-    history ||--o| seen_tracklists : "tracklist_id (дедупликация)"
-    history ||--o| cue_points : "tracklist_id (ручные таймкоды)"
+    jobs ||--o| history : "tracklist_id (after publish)"
+    history ||--o| tracked_releases : "tracklist_id (missing audio / cues)"
+    history ||--o| seen_tracklists : "tracklist_id (dedup)"
+    history ||--o| cue_points : "tracklist_id (manual cues)"
     history ||--o{ telegram_forwards : "channel_id:msg_id"
 
     settings {
@@ -75,24 +75,24 @@ erDiagram
     }
 ```
 
-## Назначение таблиц
+## Table Reference
 
-| Таблица | Первичный ключ | Индексы | Назначение и TTL |
+| Table | Primary Key | Indexes | Purpose & TTL |
 | --- | --- | --- | --- |
-| `settings` | `key` | PK | Хранит JSON-состояния: `app_settings`, `autopoll_state`, `enrich_cooldown_state`, `feed_cache`, `feed_cursor`, cookies YouTube/Mixcloud, `mtproto_config`, `admin_auth_hash`, `telegram_channel_override`. |
-| `jobs` | `id` | `idx_jobs_tracklist_id`, `idx_jobs_queue(status, queue_order ASC)` | Строгая очередь публикаций. Статусы: `discovered → scraping → ready → downloading → transcoding → uploading → completed / failed`. Поле `lease_until` защищает от двойной выдачи задачи GHA-воркерам. |
-| `tracklist_cache` | `tracklist_id` | PK | Разовый кэш распарсенных `TracklistDetails`. Ретраи, инспектор и `tracked_releases` читают детали из кэша без повторного запроса на 1001Tracklists. |
-| `history` | `tracklist_id` | PK | Опубликованные в канал релизы (`PublishedRecord`, включая `telegramTracklistTarget` с режимом `audio_caption` или `messages`). |
-| `tracked_releases` | `tracklist_id` | PK | Доотслеживание постов без аудио или без таймкодов (**TTL 7 дней**). Удаляется, когда аудио и таймкоды догружены. |
-| `seen_tracklists` | `tracklist_id` | PK | Дедупликация и счётчик попыток (`attempts`, `last_error`), чтобы один сет не публиковался дважды. |
-| `telegram_forwards` | `forward_key` | PK | Связка `channel_id:channel_msg_id → (discussion_chat_id, discussion_message_id)`, заполняемая webhook-ом при `is_automatic_forward` (**TTL 30 дней**). |
-| `cue_points` | `tracklist_id` | PK | Ручные таймкоды из админки или внешних редакторов. |
+| `settings` | `key` | PK | Stores JSON blobs: `app_settings`, `autopoll_state`, `enrich_cooldown_state`, `feed_cache`, `feed_cursor`, YouTube/Mixcloud cookies, `mtproto_config`, `admin_auth_hash`, `telegram_channel_override`. |
+| `jobs` | `id` | `idx_jobs_tracklist_id`, `idx_jobs_queue(status, queue_order ASC)` | Strict publishing queue. Statuses: `discovered -> scraping -> ready -> downloading -> transcoding -> uploading -> completed / failed`. `lease_until` prevents double-leasing to GHA workers. |
+| `tracklist_cache` | `tracklist_id` | PK | Single-shot cache of parsed `TracklistDetails`. Retries, inspector, and `tracked_releases` reuse cached details without re-fetching 1001Tracklists. |
+| `history` | `tracklist_id` | PK | Published releases (`PublishedRecord`, including `telegramTracklistTarget` with placement `audio_caption` or `messages`). |
+| `tracked_releases` | `tracklist_id` | PK | Follow-up tracking for posts missing audio or timecodes (**7-day TTL**). Removed once both are filled. |
+| `seen_tracklists` | `tracklist_id` | PK | Deduplication and attempt tracking (`attempts`, `last_error`) so a set is never posted twice. |
+| `telegram_forwards` | `forward_key` | PK | Mapping `channel_id:channel_msg_id -> (discussion_chat_id, discussion_message_id)` populated by the webhook on `is_automatic_forward` (**30-day TTL**). |
+| `cue_points` | `tracklist_id` | PK | Manual cue points from the admin UI or external editors. |
 
-## Правила записи и миграций
+## Write & Migration Rules
 
-- **Атомарность через `store.transaction()`:** операции, затрагивающие несколько таблиц (например, запись в `history`, обновление `seen_tracklists` и постановка в `tracked_releases` после публикации), всегда выполняются в одной транзакции с автоматическим откатом при ошибке.
-- **Безопасные аддитивные миграции:** при старте `init_schema()` проверяет `PRAGMA table_info(jobs)` и добавляет недостающие колонки (`queue_order`, `batch_id`, `retry_count`, `max_retries`, `next_retry_at`, `lease_until`) без пересоздания таблиц.
-- **Стартовая очистка `cleanup_ghost_history()`:** удаляет «призрачные» записи из `history`, у которых нет ни одного Telegram message ID (`telegramMessageId`, `telegramPhotoMessageId`, `telegramAudioMessageId`), и дозаполняет `seen_tracklists`.
+- **Atomicity via `store.transaction()`:** operations touching multiple tables (e.g., inserting `history`, updating `seen_tracklists`, and queuing `tracked_releases` after publish) always run inside a single transaction with automatic rollback on error.
+- **Safe additive migrations:** on startup, `init_schema()` inspects `PRAGMA table_info(jobs)` and adds missing columns (`queue_order`, `batch_id`, `retry_count`, `max_retries`, `next_retry_at`, `lease_until`) without recreating tables.
+- **Startup cleanup `cleanup_ghost_history()`:** removes "ghost" `history` entries missing any Telegram message ID (`telegramMessageId`, `telegramPhotoMessageId`, `telegramAudioMessageId`) and backfills `seen_tracklists`.
 
-!!! warning "Резервное копирование WAL"
-    Не копируйте один файл `setcast.db` через `cp` во время работы контейнера — без `-wal` копия окажется неконсистентной. Используйте онлайн-бэкап через `sqlite3 .backup` — см. [Runbook по бэкапу SQLite WAL](../runbooks/sqlite-backup.md).
+!!! warning "Backing up WAL"
+    Do not copy only `setcast.db` with `cp` while the container is running — without `-wal` the copy will be inconsistent. Use online backup via `sqlite3 .backup` — see the [SQLite WAL backup runbook](../runbooks/sqlite-backup.md).

@@ -141,7 +141,7 @@ def parse_cookies_payload(raw_value: Any, kind: str) -> CookiesPayload | None:
         ) >= 6:
             cookie_lines.append(t)
     if not cookie_lines:
-        raise ValueError("Не найден формат Netscape cookies.txt (строки с табуляцией).")
+        raise ValueError("Netscape cookies.txt format not found (tab-separated lines expected).")
 
     domains = []
     for line in cookie_lines:
@@ -152,10 +152,10 @@ def parse_cookies_payload(raw_value: Any, kind: str) -> CookiesPayload | None:
         ("youtube.com" in d or "google.com" in d) for d in domains
     ):
         raise ValueError(
-            "В cookies.txt нет ни одной cookie для youtube.com или google.com."
+            "cookies.txt contains no cookies for youtube.com or google.com."
         )
     if kind == "mixcloud" and not any("mixcloud.com" in d for d in domains):
-        raise ValueError("В cookies.txt нет ни одной cookie для mixcloud.com.")
+        raise ValueError("cookies.txt contains no cookies for mixcloud.com.")
 
     final_text = (
         normalized + "\n"

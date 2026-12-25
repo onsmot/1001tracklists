@@ -1,5 +1,5 @@
-# Точка входа (`backend.main`)
+# Entry Point (`backend.main`)
 
-Инициализация `LocalStore`, `ScraperClient`, фоновых циклов (`_publisher_loop`, `_collector_enricher_loop`), HTTP-сервера и регистрации Telegram webhook.
+Initializes `LocalStore`, `ScraperClient`, background loops (`_publisher_loop`, `_collector_enricher_loop`), HTTP server, and Telegram webhook registration.
 
 ::: backend.main

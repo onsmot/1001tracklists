@@ -120,7 +120,7 @@ def update_published_telegram_post(
                 chat_id=linked_chat_id, placement="messages", message_ids=[]
             )
         else:
-            raise RuntimeError("Не сохранён ID сообщения с треклистом для обновления.")
+            raise RuntimeError("Tracklist message ID is not saved for updating.")
 
     desired = target_placement or target.placement
     if desired == "audio_caption":
@@ -143,7 +143,7 @@ def update_published_telegram_post(
             or legacy_audio_id
         )
         if not target_audio_id:
-            raise RuntimeError("Не найден ID аудиосообщения для аннотации.")
+            raise RuntimeError("Audio message ID for caption update was not found.")
         cap = (
             tracklist_html
             if record.publish_mode == "photo_then_audio"
@@ -186,7 +186,7 @@ def update_published_telegram_post(
         )
     )
     if not reply_chat:
-        raise RuntimeError("У канала не привязана группа обсуждений для комментариев.")
+        raise RuntimeError("Channel has no linked discussion group for comments.")
 
     reply_to_id = target.reply_to_message_id
     if not reply_to_id and reply_to_resolver is not None:
@@ -203,7 +203,7 @@ def update_published_telegram_post(
 
     if target.placement != "messages" and not reply_to_id:
         raise RuntimeError(
-            "Не найден ID пересылки этого поста в группу обсуждений — нельзя прикрепить комментарий к посту."
+            "Forwarded post ID in the discussion group was not found — cannot attach a comment to the post."
         )
 
     chunks = split_telegram_chunks(tracklist_html)

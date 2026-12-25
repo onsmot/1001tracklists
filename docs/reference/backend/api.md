@@ -1,6 +1,6 @@
 # HTTP API (`backend.api`)
 
-Обработчики REST API (`/api/*`, `/api/internal/*`), webhook Telegram, авторизация и безопасная раздача собранного SPA из `dist/`.
+REST API handlers (`/api/*`, `/api/internal/*`), Telegram webhook, authentication, and safe static serving of the built SPA from `dist/`.
 
 ::: backend.api.server
 

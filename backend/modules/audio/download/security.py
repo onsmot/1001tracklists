@@ -78,14 +78,14 @@ def validate_external_media_url(raw_url: str) -> str:
     """
     parsed = urllib.parse.urlsplit(raw_url.strip())
     if parsed.scheme not in ("http", "https"):
-        raise ValueError("Неподдерживаемый протокол медиаисточника")
+        raise ValueError("Unsupported media source protocol")
     host = (parsed.hostname or "").lower()
     if not host or is_private_ip_or_loopback(host):
-        raise ValueError("Запрещенный локальный адрес медиаисточника")
+        raise ValueError("Local media source addresses are not allowed")
     is_known = any(host == h or host.endswith(f".{h}") for h in ALLOWED_MEDIA_HOSTS)
     is_direct = bool(re.search(r"\.(mp3|m4a|aac|ogg|wav)(\?|$)", parsed.path, re.I))
     if not is_known and not is_direct:
-        raise ValueError(f"Неизвестный медиахост: {host}")
+        raise ValueError(f"Unknown media host: {host}")
     return urllib.parse.urlunsplit(parsed)
 
 
@@ -103,7 +103,7 @@ def sanitize_job_file_id(job_id: str) -> str:
     """
     cleaned = re.sub(r"[^a-zA-Z0-9_-]", "", job_id or "")
     if not cleaned:
-        raise ValueError("Некорректный идентификатор задания")
+        raise ValueError("Invalid job identifier")
     return cleaned
 
 
@@ -126,7 +126,7 @@ def resolve_safe_download_path(download_dir: Path, filename: str) -> Path:
     base_name = Path(filename).name
     resolved = (download_dir / base_name).resolve()
     if download_dir.resolve() not in resolved.parents:
-        raise ValueError("Нарушение границ директории загрузок")
+        raise ValueError("Download directory boundary violation")
     return resolved
 
 

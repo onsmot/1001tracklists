@@ -1,61 +1,61 @@
-# Telegram Webhook и комментарии
+# Telegram Webhook & Comments
 
-Инструкция по проверке бота, `is_automatic_forward`, привязанной группы обсуждений (`linked_chat_id`), переносу `audio_caption ↔ messages` и MTProto для файлов > 48 МБ.
+Guide for checking the bot, `is_automatic_forward`, linked discussion group (`linked_chat_id`), `audio_caption <-> messages` moves, and MTProto for files > 48 MB.
 
-## 1. Треклист ушёл в подпись аудио вместо комментария
+## 1. Tracklist Landed in Audio Caption Instead of Comments
 
-**Симптом:** пост опубликовался, но треклист оказался в `audio_caption` вместо ветки комментариев (`messages`).
+**Symptom:** the post was published, but the tracklist ended up in `audio_caption` instead of the discussion comment thread (`messages`).
 
-**Диагностика:**
+**Diagnostics:**
 
-1. Проверьте статус webhook и ошибки доставки (`last_error_message`) у Telegram:
+1. Check webhook status and Telegram delivery errors (`last_error_message`):
 
 ```bash
 docker exec setcast python3 -c "import os, urllib.request; print(urllib.request.urlopen('https://api.telegram.org/bot' + os.environ['TELEGRAM_BOT_TOKEN'] + '/getWebhookInfo').read().decode())"
 ```
 
-2. Проверьте, что у канала есть `linked_chat_id` и бот видит обновления в логах `setcast`:
+2. Verify the channel has `linked_chat_id` and the bot receives updates in `setcast` logs:
 
 ```bash
 docker logs --tail 200 setcast | grep -iE "forward|linked_chat|comment|caption|webhook"
 ```
 
-3. Проверьте, сохраняются ли записи в `telegram_forwards`:
+3. Verify entries are being stored in `telegram_forwards`:
 
 ```bash
 docker exec setcast python3 -c "import sqlite3; c=sqlite3.connect('file:/app/data/setcast.db?mode=ro', uri=True); print(c.execute('SELECT COUNT(*) FROM telegram_forwards').fetchone(), c.execute('SELECT forward_key, discussion_chat_id, discussion_message_id FROM telegram_forwards ORDER BY created_at DESC LIMIT 5').fetchall()); c.close()"
 ```
 
-**Решение:**
-- Если webhook пустой или указывает на старый URL — нажмите кнопку настройки webhook в UI (**Настройки → Telegram**) или вызовите `/api/telegram/setup-webhook` с валидным `PUBLIC_BASE_URL` и `TELEGRAM_WEBHOOK_SECRET`.
-- Если `linked_chat_id` равен `None` — привяжите группу обсуждений к каналу в настройках Telegram и убедитесь, что бот добавлен в обе площадки (администратором с правом публикации/редактирования).
-- Если разовый пост упал в fallback из-за задержки forward (> 45 сек) — откройте **История** и нажмите кнопку **«В комментарии»** (обратное действие — **«В аннотацию»**).
+**Resolution:**
+- If the webhook is empty or points to an old URL, click webhook setup in the UI (**Settings -> Telegram**) or call `/api/telegram/setup-webhook` with a valid `PUBLIC_BASE_URL` and `TELEGRAM_WEBHOOK_SECRET`.
+- If `linked_chat_id` is `None`, link a discussion group to the channel in Telegram settings and ensure the bot is an admin with post/edit permissions in both.
+- If a single post fell back because the auto-forward took > 45s, open **History** and move it to comments (or back to caption).
 
-## 2. Проверка `TELEGRAM_WEBHOOK_SECRET`
+## 2. Checking `TELEGRAM_WEBHOOK_SECRET`
 
-Если Telegram присылает обновления, но они отклоняются:
+If Telegram sends updates but they are rejected:
 
 ```bash
 docker logs --tail 100 setcast | grep -i "secret"
 ```
 
-Убедитесь, что `TELEGRAM_WEBHOOK_SECRET` задан в `.env`, и повторно зарегистрируйте webhook, чтобы Telegram получил тот же секретный заголовок `X-Telegram-Bot-Api-Secret-Token`.
+Confirm `TELEGRAM_WEBHOOK_SECRET` is set in `.env` and re-register the webhook so Telegram sends the matching `X-Telegram-Bot-Api-Secret-Token` header.
 
-## 3. Загрузка файлов > 48 МБ (MTProto / Telethon)
+## 3. Uploading Files > 48 MB (MTProto / Telethon)
 
-- **Симптом:** большие сеты (> 48 МБ) падают с ошибкой размера или сжимаются.
-- **Проверка:** убедитесь, что заполнены `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `TELEGRAM_MTPROTO_SESSION` (в `.env` или в `settings.mtproto_config` через UI) и `mtproto` включён в настройках.
-- **Диагностика логов:**
+- **Symptom:** large sets (> 48 MB) fail with a size error or get compressed.
+- **Check:** verify `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, and `TELEGRAM_MTPROTO_SESSION` are configured (in `.env` or `settings.mtproto_config` via the UI) and MTProto is enabled.
+- **Log diagnostics:**
 
 ```bash
-docker logs --tail 200 setcast | grep -iE "mtproto|telethon|48 МБ|48MB|BOT_API|upload"
+docker logs --tail 200 setcast | grep -iE "mtproto|telethon|48 MB|48MB|BOT_API|upload"
 ```
 
-## 4. Команды бота-администратора
+## 4. Admin Bot Commands
 
-Бот отвечает только для чатов из `TELEGRAM_ADMIN_CHAT_ID`:
+The bot only responds to chats listed in `TELEGRAM_ADMIN_CHAT_ID`:
 
-- `/status` — состояние очереди и антибот-пауз;
-- `/queue` — ближайшие задачи в `queue_order ASC`;
-- `/poll` — принудительный запуск опроса ленты;
-- `/publish <url>` — поставить конкретный URL 1001Tracklists в очередь.
+- `/status` — queue status and anti-bot cooldowns;
+- `/queue` — earliest jobs in `queue_order ASC`;
+- `/poll` — trigger an immediate feed poll;
+- `/publish <url>` — enqueue a specific 1001Tracklists URL.

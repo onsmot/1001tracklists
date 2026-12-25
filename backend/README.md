@@ -1,65 +1,65 @@
 # SetCast VPS Backend (`backend/`)
 
-Автономный Python-сервис для self-hosted запуска на одном VPS (Docker + Caddy).
-Один процесс обслуживает статический фронтенд (`dist/`), REST API (`/api/*`), метрики (`/metrics`), вебхук Telegram (`/webhook/telegram`), базу SQLite (WAL) и последовательный фоновый воркер.
+Standalone Python service for self-hosted deployment on a single VPS (Docker + Caddy).
+A single process serves the built frontend (`dist/`), REST API (`/api/*`), Prometheus metrics (`/metrics`), Telegram webhook (`/webhook/telegram`), SQLite (WAL) database, and sequential background worker.
 
-## Принципы архитектуры
+## Architecture Principles
 
-- **Модульный монолит с проверяемыми границами:** код разбит на слои (`core/`, `storage/`, `api/`, `observability/`) и доменные модули (`modules/{catalog,audio,delivery,pipeline}/`), а `backend/tests/test_architecture_boundaries.py` автоматически проверяет отсутствие запрещённых зависимостей (включая границы между `modules/*`) и импортов в обход `__init__.py`.
-- **Полиморфизм и переиспользование:**
-  - `backend/modules/audio/search/base.py`: абстрактный класс **`AudioSearchProvider` (ABC)** — единый контракт поиска для `HearThisProvider`, `MixcloudProvider`, `ApplePodcastsProvider` и параметризованного **`YtDlpSearchProvider`** (SoundCloud и YouTube).
-  - `backend/storage/base.py`: базовый **`BaseRepository`** и контекстный менеджер **`LocalStore.transaction()`** над SQLite WAL с общими методами `execute_commit`, `fetch_one`, `fetch_all`, `get_setting_json/set_setting_json`, `get_json_model`, `delete_by_key` — его наследуют все 4 репозитория.
-  - `backend/api/responses.py`: базовый **`BaseApiHandler`** с переиспользуемыми CORS, security-заголовками, чтением/валидацией JSON, проверкой авторизации и безопасной раздачей `dist/`.
-- **KISS & YAGNI:** стандартный `ThreadingHTTPServer` + SQLite WAL без PostgreSQL, Redis и Celery — оптимально для последовательной обработки аудио на одном VPS.
+- **Modular monolith with enforced boundaries:** code is split into layers (`core/`, `storage/`, `api/`, `observability/`) and domain modules (`modules/{catalog,audio,delivery,pipeline}/`), and `backend/tests/test_architecture_boundaries.py` automatically verifies there are no forbidden dependencies (including cross-module imports inside `modules/*`) or deep imports bypassing `__init__.py`.
+- **Polymorphism and reuse:**
+  - `backend/modules/audio/search/base.py`: abstract base class **`AudioSearchProvider` (ABC)** — unified search contract for `HearThisProvider`, `MixcloudProvider`, `ApplePodcastsProvider`, and parameterized **`YtDlpSearchProvider`** (SoundCloud and YouTube).
+  - `backend/storage/base.py`: base **`BaseRepository`** and context manager **`LocalStore.transaction()`** over SQLite WAL with shared helpers (`execute_commit`, `fetch_one`, `fetch_all`, `get_setting_json/set_setting_json`, `get_json_model`, `delete_by_key`) inherited by all 4 repositories.
+  - `backend/api/responses.py`: base **`BaseApiHandler`** providing reusable CORS, security headers, JSON reading/validation, auth checks, and safe static serving of `dist/`.
+- **KISS & YAGNI:** standard `ThreadingHTTPServer` + SQLite WAL without PostgreSQL, Redis, or Celery — ideal for sequential audio processing on a single VPS.
 
-## Структура
+## Structure
 
 ```text
 backend/
-├── main.py                      # точка входа VPS (цикл очереди, вебхук, SIGINT/SIGTERM)
-├── entrypoint.sh                # запуск контейнера (exec python -m backend.main)
-├── requirements.txt             # зависимости Python
+├── main.py                      # VPS entry point (queue loop, webhook, SIGINT/SIGTERM)
+├── entrypoint.sh                # container launcher (exec python -m backend.main)
+├── requirements.txt             # Python dependencies
 ├── core/                        # config, models, auth, logging_setup, telemetry, utils
-├── storage/                     # SQLite WAL, schema, transaction(), репозитории
-├── api/                         # REST API, webhook Telegram, раздача SPA (BaseApiHandler)
-├── observability/               # /metrics (Prometheus) и алерты Grafana → Telegram
+├── storage/                     # SQLite WAL, schema, transaction(), repositories
+├── api/                         # REST API, Telegram webhook, SPA serving (BaseApiHandler)
+├── observability/               # /metrics (Prometheus) and Grafana -> Telegram alerts
 ├── modules/
 │   ├── catalog/                 # 1001Tracklists: parsing/, scraping/ (Camoufox), gha/
-│   ├── audio/                   # search/ (AudioSearchProvider) и download/ (yt-dlp, ffmpeg)
-│   ├── delivery/                # Telegram Bot API, MTProto (до 2 ГБ), webhook, форматирование
-│   └── pipeline/                # очередь (queue_order ASC), intake, tracked, gha_trigger
-└── tests/                       # модульные и архитектурные тесты (unittest)
+│   ├── audio/                   # search/ (AudioSearchProvider) and download/ (yt-dlp, ffmpeg)
+│   ├── delivery/                # Telegram Bot API, MTProto (up to 2 GB), webhook, formatting
+│   └── pipeline/                # queue (queue_order ASC), intake, tracked, gha_trigger
+└── tests/                       # unit and architecture tests (unittest)
 ```
 
-## Документация кода (`docstrings`)
+## Code Documentation (`docstrings`)
 
-Docstrings оформлены в формате Google style (`Args:`, `Returns:`, `Raises:`) и публикуются через **MkDocs + mkdocstrings** (`mkdocs.yml`):
+Docstrings follow Google style (`Args:`, `Returns:`, `Raises:`) and are published via **MkDocs + mkdocstrings** (`mkdocs.yml`):
 
 ```bash
 pip install -r docs/requirements-docs.txt
 mkdocs serve
-# или сборка статического сайта:
+# or build the static site:
 mkdocs build
 ```
 
-## Очередь, кэш и защита от антибота
+## Queue, Cache, and Anti-bot Protection
 
-- **Прямой порядок:** новые релизы ставятся строго по порядку со страницы 1001Tracklists (`queue_order ASC`).
-- **Разовый сбор:** каждая страница треклиста считывается один раз и сохраняется в `tracklist_cache` (SQLite). Повторы, перезапуски, `/api/inspect` и проверка `tracked_releases` работают по кэшу и внешнему поиску.
-- **Глобальная пауза при `403 overuse`:** `RateLimitError` ставит очередь на паузу без сжигания `retry_count` и без пометки задач `failed`.
-- **Таймкоды в Telegram:** выводятся обычным текстом (не внутри `<code>`), чтобы оставались кликабельными.
+- **FIFO order:** new releases are enqueued strictly in 1001Tracklists page order (`queue_order ASC`).
+- **Single-shot fetch:** each tracklist page is parsed once and stored in `tracklist_cache` (SQLite). Retries, restarts, `/api/inspect`, and `tracked_releases` checks reuse the cache and external audio search.
+- **Global cooldown on `403 overuse`:** `RateLimitError` pauses the queue without burning `retry_count` or marking jobs `failed`.
+- **Timecodes in Telegram:** rendered as plain text (never wrapped in `<code>`) so they remain clickable.
 
-## Запуск и тесты
+## Run and Test
 
 ```bash
-# Сборка и запуск на VPS (за Caddy на 127.0.0.1:8000)
+# Build and start on VPS (behind Caddy on 127.0.0.1:8000)
 docker compose -f deploy/docker-compose.yml up -d --build
 
-# Логи и проверка здоровья
+# Logs and health check
 docker logs -f setcast
 curl -s http://127.0.0.1:8000/api/health
 
-# Локальная проверка синтаксиса и всех модульных тестов
+# Local syntax check and unit test suite
 python3 -m py_compile $(find backend -name '*.py')
 python3 -m unittest discover -s backend/tests -v
 ```

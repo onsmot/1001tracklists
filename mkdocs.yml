@@ -1,31 +1,31 @@
 site_name: SetCast Docs
-site_description: Единый портал документации SetCast — архитектура, API-справочник Backend/Frontend и runbooks эксплуатации.
+site_description: Unified SetCast documentation portal — architecture, Backend/Frontend API reference, and operational runbooks.
 site_url: https://setcast.duckdns.org/docs/
 docs_dir: docs
 site_dir: site
 
-# Файлы внутри docs/, которые не должны попадать в собранный сайт
-# (включая legacy index.html, чтобы он не перезаписал index.md).
+# Files inside docs/ that must not be copied into the built site
+# (including legacy index.html so it does not overwrite index.md).
 exclude_docs: |
   requirements-docs.txt
   typedoc.json
 
 theme:
   name: material
-  language: ru
+  language: en
   palette:
     - scheme: slate
       primary: cyan
       accent: light blue
       toggle:
         icon: material/brightness-7
-        name: Переключить на светлую тему
+        name: Switch to light mode
     - scheme: default
       primary: cyan
       accent: light blue
       toggle:
         icon: material/brightness-4
-        name: Переключить на тёмную тему
+        name: Switch to dark mode
   features:
     - navigation.instant
     - navigation.instant.progress
@@ -49,7 +49,6 @@ extra_css:
 plugins:
   - search:
       lang:
-        - ru
         - en
       separator: '[\s\-\._/]+'
   - mkdocstrings:
@@ -101,32 +100,32 @@ markdown_extensions:
           format: !!python/name:pymdownx.superfences.fence_code_format
 
 nav:
-  - Главная:
+  - Home:
       - index.md
-  - Архитектура:
-      - Обзор системы: ARCHITECTURE.md
-      - Карта функций и цепочек: CODE_MAP.md
-      - Схема SQLite WAL: architecture/database.md
-      - Графы зависимостей: architecture/dependencies.md
-      - Конфигурация (.env): architecture/env-config.md
+  - Architecture:
+      - System Overview: ARCHITECTURE.md
+      - Function & Flow Map: CODE_MAP.md
+      - SQLite WAL Schema: architecture/database.md
+      - Dependency Graphs: architecture/dependencies.md
+      - Configuration (.env): architecture/env-config.md
   - Backend API:
       - reference/backend/index.md
-      - Точка входа (main): reference/backend/main.md
+      - Entry Point (main): reference/backend/main.md
       - Core: reference/backend/core.md
       - Storage (SQLite WAL): reference/backend/storage.md
       - HTTP API: reference/backend/api.md
       - Observability: reference/backend/observability.md
       - Catalog (1001TL & GHA): reference/backend/catalog.md
-      - Audio (Поиск и загрузка): reference/backend/audio.md
+      - Audio (Search & Download): reference/backend/audio.md
       - Delivery (Telegram): reference/backend/delivery.md
-      - Pipeline (Очередь и Tracked): reference/backend/pipeline.md
+      - Pipeline (Queue & Tracked): reference/backend/pipeline.md
   - Frontend API:
       - reference/frontend/index.md
   - Runbooks:
       - runbooks/index.md
-      - Деплой и обновление: runbooks/deploy-and-update.md
-      - Бэкап и SQLite WAL: runbooks/sqlite-backup.md
-      - Telegram Webhook и комментарии: runbooks/telegram-webhook.md
-      - Антибот, 403 и Camoufox: runbooks/antibot-and-proxy.md
-      - Аудио, cookies и bgutil: runbooks/audio-and-bgutil.md
-      - Мониторинг и отладка: runbooks/observability-and-debug.md
+      - Deploy & Update: runbooks/deploy-and-update.md
+      - Backup & SQLite WAL: runbooks/sqlite-backup.md
+      - Telegram Webhook & Comments: runbooks/telegram-webhook.md
+      - Anti-bot, 403 & Camoufox: runbooks/antibot-and-proxy.md
+      - Audio, cookies & bgutil: runbooks/audio-and-bgutil.md
+      - Monitoring & Debugging: runbooks/observability-and-debug.md

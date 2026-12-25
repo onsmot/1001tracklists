@@ -1,6 +1,6 @@
 {
   "uid": "setcast-audio-timecodes",
-  "title": "SetCast — Аудио и таймкоды (отслеживание)",
+  "title": "SetCast — Audio and Timecodes (tracked)",
   "tags": ["setcast", "audio", "timecodes", "tracked"],
   "timezone": "browser",
   "schemaVersion": 39,
@@ -14,7 +14,7 @@
     {
       "id": 100,
       "type": "row",
-      "title": "Аудио — источники, очередь скачивания и объём",
+      "title": "Audio — sources, download queue, and volume",
       "collapsed": false,
       "gridPos": { "x": 0, "y": 0, "w": 24, "h": 1 },
       "panels": []
@@ -22,8 +22,8 @@
     {
       "id": 1,
       "type": "stat",
-      "title": "Ждут аудио (в доотслеживании)",
-      "description": "Посты, уже опубликованные как анонс/треклист, у которых воркер ждёт появление аудио.",
+      "title": "Awaiting audio (tracked)",
+      "description": "Posts already published as tracklist announcements waiting for audio to appear.",
       "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
       "gridPos": { "x": 0, "y": 1, "w": 8, "h": 4 },
       "targets": [{ "refId": "A", "expr": "setcast_tracked_missing_audio" }],
@@ -52,8 +52,8 @@
     {
       "id": 4,
       "type": "stat",
-      "title": "Опубликовано без аудио (в истории)",
-      "description": "Всего записей в истории публикаций, где пока прикреплён только треклист без аудиофайла.",
+      "title": "Published without audio (history)",
+      "description": "Total history records that currently have only a tracklist without an audio file.",
       "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
       "gridPos": { "x": 8, "y": 1, "w": 8, "h": 4 },
       "targets": [{ "refId": "A", "expr": "setcast_history_missing_audio" }],
@@ -75,8 +75,8 @@
     {
       "id": 6,
       "type": "stat",
-      "title": "Общий объём аудио в Telegram",
-      "description": "Суммарный размер всех аудиофайлов по записям истории.",
+      "title": "Total audio size in Telegram",
+      "description": "Combined size of all audio files across history records.",
       "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
       "gridPos": { "x": 16, "y": 1, "w": 8, "h": 4 },
       "targets": [{ "refId": "A", "expr": "setcast_history_audio_bytes_total" }],
@@ -99,8 +99,8 @@
     {
       "id": 7,
       "type": "bargauge",
-      "title": "Откуда скачано аудио (по платформам)",
-      "description": "Распределение опубликованных сетов по источнику аудио (none — пост без аудио).",
+      "title": "Audio source breakdown (by platform)",
+      "description": "Distribution of published sets by audio source (none — post without audio).",
       "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
       "gridPos": { "x": 0, "y": 5, "w": 12, "h": 8 },
       "targets": [
@@ -128,20 +128,20 @@
     {
       "id": 13,
       "type": "timeseries",
-      "title": "Ожидание аудио во времени",
-      "description": "Динамика постов без аудио: на доотслеживании и всего в истории.",
+      "title": "Posts awaiting audio over time",
+      "description": "Trend of posts missing audio: actively tracked and total in history.",
       "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
       "gridPos": { "x": 12, "y": 5, "w": 12, "h": 8 },
       "targets": [
         {
           "refId": "A",
           "expr": "setcast_tracked_missing_audio",
-          "legendFormat": "Ждут аудио (в доотслеживании)"
+          "legendFormat": "Awaiting audio (tracked)"
         },
         {
           "refId": "B",
           "expr": "setcast_history_missing_audio",
-          "legendFormat": "Без аудио (всего в истории)"
+          "legendFormat": "Missing audio (total history)"
         }
       ],
       "fieldConfig": {
@@ -152,11 +152,11 @@
         },
         "overrides": [
           {
-            "matcher": { "id": "byName", "options": "Ждут аудио (в доотслеживании)" },
+            "matcher": { "id": "byName", "options": "Awaiting audio (tracked)" },
             "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "orange" } }]
           },
           {
-            "matcher": { "id": "byName", "options": "Без аудио (всего в истории)" },
+            "matcher": { "id": "byName", "options": "Missing audio (total history)" },
             "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "blue" } }]
           }
         ]
@@ -169,7 +169,7 @@
     {
       "id": 10,
       "type": "logs",
-      "title": "Логи скачивания аудио (audioPipeline / yt-dlp / HearThis / BBC)",
+      "title": "Audio download logs (audioPipeline / yt-dlp / HearThis / BBC)",
       "datasource": { "type": "loki", "uid": "loki-setcast" },
       "gridPos": { "x": 0, "y": 13, "w": 12, "h": 9 },
       "targets": [
@@ -192,8 +192,8 @@
     {
       "id": 12,
       "type": "logs",
-      "title": "YouTube PO-токены (контейнер setcast-bgutil)",
-      "description": "Логи сервиса генерации PO-токенов, нужного yt-dlp для скачивания с YouTube.",
+      "title": "YouTube PO tokens (container setcast-bgutil)",
+      "description": "Logs for the PO token generator used by yt-dlp for YouTube downloads.",
       "datasource": { "type": "loki", "uid": "loki-setcast" },
       "gridPos": { "x": 12, "y": 13, "w": 12, "h": 9 },
       "targets": [
@@ -216,7 +216,7 @@
     {
       "id": 101,
       "type": "row",
-      "title": "Таймкоды — полнота треклистов и доотслеживание",
+      "title": "Timecodes — tracklist completeness and tracking",
       "collapsed": false,
       "gridPos": { "x": 0, "y": 22, "w": 24, "h": 1 },
       "panels": []
@@ -224,8 +224,8 @@
     {
       "id": 14,
       "type": "stat",
-      "title": "Полные таймкоды",
-      "description": "Сеты с полностью заполненным треклистом и таймкодами.",
+      "title": "Complete timecodes",
+      "description": "Sets with a complete tracklist and cue points.",
       "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
       "gridPos": { "x": 0, "y": 23, "w": 6, "h": 4 },
       "targets": [{ "refId": "A", "expr": "setcast_history_cue_status{status=\"complete\"}" }],
@@ -247,8 +247,8 @@
     {
       "id": 15,
       "type": "stat",
-      "title": "Добавлены вручную",
-      "description": "Таймкоды или треклист отредактированы вручную.",
+      "title": "Manual timecodes",
+      "description": "Timecodes or tracklist edited manually.",
       "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
       "gridPos": { "x": 6, "y": 23, "w": 6, "h": 4 },
       "targets": [{ "refId": "A", "expr": "setcast_history_cue_status{status=\"manual\"}" }],
@@ -270,8 +270,8 @@
     {
       "id": 16,
       "type": "stat",
-      "title": "Частичные таймкоды",
-      "description": "Есть часть треков или таймкодов, но треклист ещё не полный.",
+      "title": "Partial timecodes",
+      "description": "Some tracks or cue points exist, but the tracklist is incomplete.",
       "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
       "gridPos": { "x": 12, "y": 23, "w": 6, "h": 4 },
       "targets": [{ "refId": "A", "expr": "setcast_history_cue_status{status=\"partial\"}" }],
@@ -293,8 +293,8 @@
     {
       "id": 5,
       "type": "stat",
-      "title": "Нет таймкодов (missing)",
-      "description": "Посты в истории, у которых пока нет таймкодов.",
+      "title": "Missing timecodes (missing)",
+      "description": "History posts that do not have any cue points yet.",
       "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
       "gridPos": { "x": 18, "y": 23, "w": 6, "h": 4 },
       "targets": [{ "refId": "A", "expr": "setcast_history_cue_status{status=\"missing\"}" }],
@@ -316,30 +316,30 @@
     {
       "id": 8,
       "type": "bargauge",
-      "title": "Качество таймкодов в истории",
-      "description": "Сколько опубликованных сетов имеют полные, ручные, частичные или отсутствующие таймкоды.",
+      "title": "Timecode completeness in history",
+      "description": "Published sets grouped by complete, manual, partial, or missing cue points.",
       "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
       "gridPos": { "x": 0, "y": 27, "w": 12, "h": 8 },
       "targets": [
         {
           "refId": "A",
           "expr": "setcast_history_cue_status{status=\"complete\"}",
-          "legendFormat": "Полные (complete)"
+          "legendFormat": "Complete (complete)"
         },
         {
           "refId": "B",
           "expr": "setcast_history_cue_status{status=\"manual\"}",
-          "legendFormat": "Вручную (manual)"
+          "legendFormat": "Manual (manual)"
         },
         {
           "refId": "C",
           "expr": "setcast_history_cue_status{status=\"partial\"}",
-          "legendFormat": "Частичные (partial)"
+          "legendFormat": "Partial (partial)"
         },
         {
           "refId": "D",
           "expr": "setcast_history_cue_status{status=\"missing\"}",
-          "legendFormat": "Нет таймкодов (missing)"
+          "legendFormat": "Missing (missing)"
         }
       ],
       "fieldConfig": {
@@ -349,19 +349,19 @@
         },
         "overrides": [
           {
-            "matcher": { "id": "byName", "options": "Полные (complete)" },
+            "matcher": { "id": "byName", "options": "Complete (complete)" },
             "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "green" } }]
           },
           {
-            "matcher": { "id": "byName", "options": "Вручную (manual)" },
+            "matcher": { "id": "byName", "options": "Manual (manual)" },
             "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "blue" } }]
           },
           {
-            "matcher": { "id": "byName", "options": "Частичные (partial)" },
+            "matcher": { "id": "byName", "options": "Partial (partial)" },
             "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "orange" } }]
           },
           {
-            "matcher": { "id": "byName", "options": "Нет таймкодов (missing)" },
+            "matcher": { "id": "byName", "options": "Missing (missing)" },
             "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "red" } }]
           }
         ]
@@ -376,25 +376,25 @@
     {
       "id": 9,
       "type": "timeseries",
-      "title": "Доотслеживание: что ждём в старых постах",
-      "description": "Показывает, сколько опубликованных постов сейчас дожидаются таймкодов, аудио или и того и другого.",
+      "title": "Tracked posts: what is still missing",
+      "description": "Shows how many published posts are waiting for timecodes, audio, or both.",
       "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
       "gridPos": { "x": 12, "y": 27, "w": 12, "h": 8 },
       "targets": [
         {
           "refId": "A",
           "expr": "setcast_tracked_missing_timecodes",
-          "legendFormat": "Ждут таймкоды"
+          "legendFormat": "Awaiting timecodes"
         },
         {
           "refId": "B",
           "expr": "setcast_tracked_missing_audio",
-          "legendFormat": "Ждут аудио"
+          "legendFormat": "Awaiting audio"
         },
         {
           "refId": "C",
           "expr": "setcast_tracked_missing_both",
-          "legendFormat": "Ждут и аудио, и таймкоды"
+          "legendFormat": "Awaiting both audio and timecodes"
         }
       ],
       "fieldConfig": {
@@ -405,15 +405,15 @@
         },
         "overrides": [
           {
-            "matcher": { "id": "byName", "options": "Ждут таймкоды" },
+            "matcher": { "id": "byName", "options": "Awaiting timecodes" },
             "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "blue" } }]
           },
           {
-            "matcher": { "id": "byName", "options": "Ждут аудио" },
+            "matcher": { "id": "byName", "options": "Awaiting audio" },
             "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "orange" } }]
           },
           {
-            "matcher": { "id": "byName", "options": "Ждут и аудио, и таймкоды" },
+            "matcher": { "id": "byName", "options": "Awaiting both audio and timecodes" },
             "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "purple" } }]
           }
         ]
@@ -426,7 +426,7 @@
     {
       "id": 11,
       "type": "logs",
-      "title": "Логи доотслеживания и обновления постов в Telegram (tracked / telegram / mtproto)",
+      "title": "Tracking and Telegram post update logs (tracked / telegram / mtproto)",
       "datasource": { "type": "loki", "uid": "loki-setcast" },
       "gridPos": { "x": 0, "y": 35, "w": 24, "h": 9 },
       "targets": [

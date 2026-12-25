@@ -54,7 +54,7 @@ def _sanitize_details_payload(
     safe_url = assert_safe_tracklist_url(raw_url)
     tid = str(raw.get("id") or fallback_id or "").strip()
     if not tid or not _SAFE_ID_RE.match(tid):
-        raise ValueError("Некорректный tracklist ID в details.")
+        raise ValueError("Invalid tracklist ID in details.")
 
     tracks_raw = raw.get("tracks")
     tracks = sanitize_tracklist_cues(
@@ -169,7 +169,7 @@ def handle_internal_feed_ingest(
     """Accept a ``Last Added`` list from a stateless collector and enqueue unseen sets."""
     raw_items = body.get("items")
     if not isinstance(raw_items, list):
-        return 400, {"error": "Поле items должно быть списком."}
+        return 400, {"error": "Field items must be a list."}
     if len(raw_items) > _MAX_INGEST_ITEMS:
         raw_items = raw_items[:_MAX_INGEST_ITEMS]
 
@@ -276,10 +276,10 @@ def handle_internal_enrich_result(
     """Accept enriched details (or rate-limit/release/error feedback) for a leased job."""
     job_id = str(body.get("jobId") or "").strip()
     if not job_id or not _SAFE_ID_RE.match(job_id):
-        return 400, {"error": "Некорректный jobId."}
+        return 400, {"error": "Invalid jobId."}
     job = state.store.get_job(job_id)
     if not job:
-        return 404, {"error": "Задача не найдена."}
+        return 404, {"error": "Job not found."}
 
     release_only = bool(body.get("releaseOnly", False))
     rate_limited = bool(body.get("rateLimited", False))
@@ -344,7 +344,7 @@ def handle_internal_enrich_result(
         }
 
     updated = state.runner.apply_enrich_result(
-        job_id, error=error_text or "Ошибка парсинга", source="gha"
+        job_id, error=error_text or "Parsing error", source="gha"
     )
     return 200, {"ok": True, "job": updated.to_dict() if updated else None}
 
@@ -396,12 +396,12 @@ def handle_internal_tracked_result(
     """Accept refreshed tracklist details for a tracked release and process it on the VPS."""
     tid = str(body.get("tracklistId") or "").strip()
     if not tid or not _SAFE_ID_RE.match(tid):
-        return 400, {"error": "Некорректный tracklistId."}
+        return 400, {"error": "Invalid tracklistId."}
 
     tracked_list = state.store.get_tracked_releases()
     rel = next((r for r in tracked_list if r.tracklist_id == tid), None)
     if rel is None:
-        return 404, {"error": "Отслеживаемый релиз не найден."}
+        return 404, {"error": "Tracked release not found."}
 
     if bool(body.get("rateLimited", False)):
         if bool(body.get("setGlobalCooldown", False)):
@@ -421,7 +421,7 @@ def handle_internal_tracked_result(
 
     raw_details = body.get("details")
     if not isinstance(raw_details, dict):
-        return 400, {"error": "Поле details должно быть объектом."}
+        return 400, {"error": "Field details must be an object."}
     try:
         details = _sanitize_details_payload(raw_details, rel.tracklist_id, rel.url)
     except ValueError as exc:

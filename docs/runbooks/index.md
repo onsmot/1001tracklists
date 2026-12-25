@@ -1,17 +1,17 @@
-# Runbooks эксплуатации
+# Operational Runbooks
 
-Практические инструкции в формате **«симптом → диагностика → однострочная команда → проверка»**. Все команды рассчитаны на запуск одной строкой (без переносов через `\`) из корня репозитория на VPS.
+Practical guides in **"symptom -> diagnostics -> one-liner -> verification"** format. Every command is designed to run on a single line (no `\` continuations) from the repository root on the VPS.
 
-## Быстрый триаж
+## Quick Triage
 
-| Симптом | Вероятная причина | Куда идти |
+| Symptom | Likely Cause | Go To |
 | --- | --- | --- |
-| После `git pull` нужно обновить сервис или портал `/docs` | Деплой контейнеров / публикация `site/` | [Деплой и обновление](deploy-and-update.md) |
-| Нужно сделать резервную копию БД перед миграцией или проверить записи | Работа с SQLite WAL | [Бэкап и SQLite WAL](sqlite-backup.md) |
-| Треклист уходит в подпись аудио вместо комментария, не работает `/poll` | Webhook / `linked_chat_id` / `telegram_forwards` | [Telegram Webhook и комментарии](telegram-webhook.md) |
-| Очередь на паузе, в логах `403 limited due to overuse` или `Turnstile` | Антибот 1001Tracklists / прокси / Camoufox | [Антибот, 403 и Camoufox](antibot-and-proxy.md) |
-| Не качается YouTube/Mixcloud, `tracked_releases` висит без аудио | `setcast-bgutil`, cookies или ffmpeg | [Аудио, cookies и bgutil](audio-and-bgutil.md) |
-| Пришёл алерт из Grafana или нужно отладить цепочку локально | Метрики / логи Loki / VSCodium Debug Test | [Мониторинг и отладка](observability-and-debug.md) |
+| Need to update the service or `/docs` portal after `git pull` | Container deploy / publishing `site/` | [Deploy & Update](deploy-and-update.md) |
+| Need a database backup before migration or need to inspect records | SQLite WAL operations | [Backup & SQLite WAL](sqlite-backup.md) |
+| Tracklist landed in audio caption instead of comments, or `/poll` fails | Webhook / `linked_chat_id` / `telegram_forwards` | [Telegram Webhook & Comments](telegram-webhook.md) |
+| Queue paused, logs show `403 limited due to overuse` or `Turnstile` | 1001Tracklists anti-bot / proxy / Camoufox | [Anti-bot, 403 & Camoufox](antibot-and-proxy.md) |
+| YouTube/Mixcloud downloads fail, `tracked_releases` stuck without audio | `setcast-bgutil`, cookies, or ffmpeg | [Audio, cookies & bgutil](audio-and-bgutil.md) |
+| Grafana alert fired or need to debug a flow locally | Metrics / Loki logs / VSCodium Debug Test | [Monitoring & Debugging](observability-and-debug.md) |
 
-!!! danger "Золотое правило Docker"
-    Никогда не выполняйте команду удаления именованных томов Compose — это безвозвратно уничтожит `setcast_data` (базу SQLite WAL, историю, cookies), метрики Prometheus, логи Loki и настройки Grafana.
+!!! danger "Golden rule of Docker"
+    Never delete Compose named volumes — that permanently destroys `setcast_data` (SQLite WAL DB, history, cookies), Prometheus metrics, Loki logs, and Grafana state.

@@ -51,10 +51,10 @@ def handle_update_post(
     tracklist_id = str(body.get("tracklistId") or "").strip()
     record = state.store.get_history_record(tracklist_id)
     if not record:
-        return 404, {"error": "Запись не найдена в SQLite."}
+        return 404, {"error": "Record not found in SQLite."}
     token, channel_id = state.store.get_telegram_credentials()
     if not token or not (record.telegram_channel_id or channel_id):
-        return 400, {"error": "Telegram не настроен на сервере."}
+        return 400, {"error": "Telegram is not configured on the server."}
     settings = state.store.get_settings()
     eff_settings = replace(
         settings,

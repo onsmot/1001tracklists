@@ -159,9 +159,9 @@ class BaseApiHandler(BaseHTTPRequestHandler):
         try:
             length = int(raw_len)
         except ValueError as exc:
-            raise ValueError("Некорректный Content-Length") from exc
+            raise ValueError("Invalid Content-Length") from exc
         if length < 0 or length > MAX_JSON_BODY_BYTES:
-            raise ValueError("Слишком большой размер запроса")
+            raise ValueError("Request body too large")
         if length == 0:
             self._body_read = True
             return {}
@@ -170,16 +170,16 @@ class BaseApiHandler(BaseHTTPRequestHandler):
         try:
             parsed = json.loads(body.decode("utf-8"))
         except Exception as exc:
-            raise ValueError("Некорректный JSON в теле запроса") from exc
+            raise ValueError("Invalid JSON in request body") from exc
         if not isinstance(parsed, dict):
-            raise ValueError("Ожидается JSON-объект")
+            raise ValueError("Expected a JSON object")
         return parsed
 
     def require_admin(self) -> tuple[bool, str]:
         """Require a valid Bearer token, sending HTTP 401 otherwise."""
         ok, tok = self.state.verify_bearer(self.headers.get("Authorization") or "")
         if not ok:
-            self.send_json(401, {"error": "Требуется авторизация"})
+            self.send_json(401, {"error": "Authentication required"})
             return False, ""
         return True, tok
 
@@ -207,7 +207,7 @@ class BaseApiHandler(BaseHTTPRequestHandler):
                 or normalize_chat_key(uid) not in allowed_keys
             ):
                 self.send_json(
-                    403, {"error": "Пользователь Telegram не входит в список администраторов"}
+                    403, {"error": "Telegram user is not in the admin allowlist"}
                 )
                 return None
             uname = user_obj.get("username") or str(uid or "tg")
@@ -219,14 +219,14 @@ class BaseApiHandler(BaseHTTPRequestHandler):
                 "user": user_obj,
             }
         self.send_json(
-            401, {"error": "Требуется авторизация или валидный Telegram initData"}
+            401, {"error": "Authentication or valid Telegram initData required"}
         )
         return None
 
     def serve_static(self, path: str) -> None:
         """Serve built SPA assets strictly inside :attr:`dist_root` with SPA fallback."""
         if not self.dist_root.exists():
-            self.send_json(503, {"error": "Фронтенд (dist/) ещё не собран."})
+            self.send_json(503, {"error": "Frontend (dist/) has not been built yet."})
             return
         rel = urllib.parse.unquote(path).lstrip("/") or "index.html"
         root = self.dist_root.resolve()

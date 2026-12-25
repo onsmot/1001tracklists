@@ -1,6 +1,6 @@
 {
   "uid": "setcast-metrics",
-  "title": "SetCast — Метрики и здоровье VPS",
+  "title": "SetCast — Metrics and VPS Health",
   "tags": ["setcast", "prometheus", "metrics", "vps"],
   "timezone": "browser",
   "schemaVersion": 39,
@@ -14,7 +14,7 @@
     {
       "id": 100,
       "type": "row",
-      "title": "Состояние SetCast и очередь",
+      "title": "SetCast status and queue",
       "collapsed": false,
       "gridPos": { "x": 0, "y": 0, "w": 24, "h": 1 },
       "panels": []
@@ -22,8 +22,8 @@
     {
       "id": 1,
       "type": "stat",
-      "title": "API сервер",
-      "description": "Отвечает ли веб-сервер и API SetCast.",
+      "title": "API server",
+      "description": "Whether the SetCast web server and API are responding.",
       "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
       "gridPos": { "x": 0, "y": 1, "w": 3, "h": 4 },
       "targets": [
@@ -56,8 +56,8 @@
     {
       "id": 2,
       "type": "stat",
-      "title": "Воркер",
-      "description": "Работает ли фоновый поток скачивания и публикации сетов.",
+      "title": "Worker",
+      "description": "Whether the background download and publishing worker thread is running.",
       "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
       "gridPos": { "x": 3, "y": 1, "w": 3, "h": 4 },
       "targets": [
@@ -90,8 +90,8 @@
     {
       "id": 3,
       "type": "stat",
-      "title": "Прокси 1001TL",
-      "description": "Идут ли запросы к 1001Tracklists через прокси (PROXY) или напрямую с VPS (DIRECT).",
+      "title": "1001TL proxy",
+      "description": "Whether 1001Tracklists requests route via proxy (PROXY) or directly from the VPS (DIRECT).",
       "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
       "gridPos": { "x": 6, "y": 1, "w": 3, "h": 4 },
       "targets": [
@@ -123,8 +123,8 @@
     {
       "id": 4,
       "type": "stat",
-      "title": "В очереди сейчас",
-      "description": "Сеты в ожидании обогащения, скачивания или в процессе публикации.",
+      "title": "In queue now",
+      "description": "Sets waiting for enrichment, download, or currently being published.",
       "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
       "gridPos": { "x": 9, "y": 1, "w": 3, "h": 4 },
       "targets": [
@@ -156,8 +156,8 @@
     {
       "id": 6,
       "type": "stat",
-      "title": "Ошибки очереди",
-      "description": "Задачи в статусе failed после исчерпания попыток.",
+      "title": "Queue failures",
+      "description": "Jobs in failed status after exhausting retries.",
       "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
       "gridPos": { "x": 12, "y": 1, "w": 4, "h": 4 },
       "targets": [
@@ -188,8 +188,8 @@
     {
       "id": 22,
       "type": "stat",
-      "title": "Опубликовано всего",
-      "description": "Общее число опубликованных релизов в истории.",
+      "title": "Total published",
+      "description": "Total number of published releases in history.",
       "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
       "gridPos": { "x": 16, "y": 1, "w": 4, "h": 4 },
       "targets": [
@@ -212,8 +212,8 @@
     {
       "id": 5,
       "type": "stat",
-      "title": "На доотслеживании",
-      "description": "Опубликованные посты, у которых ждём появление аудио или таймкодов.",
+      "title": "Tracked releases",
+      "description": "Published posts still waiting for audio or timecodes.",
       "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
       "gridPos": { "x": 20, "y": 1, "w": 4, "h": 4 },
       "targets": [
@@ -236,30 +236,30 @@
     {
       "id": 7,
       "type": "timeseries",
-      "title": "Живая очередь задач (без архива completed)",
-      "description": "Найдены — ждут деталей сета. Готовы — ждут скачивания аудио. В работе — скачиваются/постятся прямо сейчас.",
+      "title": "Active job queue (excluding completed archive)",
+      "description": "Discovered — awaiting set details. Ready — awaiting audio download. Active — downloading/publishing now.",
       "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
       "gridPos": { "x": 0, "y": 5, "w": 12, "h": 8 },
       "targets": [
         {
           "refId": "A",
           "expr": "setcast_queue_jobs{status=\"discovered\"}",
-          "legendFormat": "1. Найдены (ждут обогащения)"
+          "legendFormat": "1. Discovered (awaiting enrichment)"
         },
         {
           "refId": "B",
           "expr": "setcast_queue_jobs{status=\"ready\"}",
-          "legendFormat": "2. Готовы (ждут скачивания)"
+          "legendFormat": "2. Ready (awaiting download)"
         },
         {
           "refId": "C",
           "expr": "setcast_queue_jobs{status=\"active\"}",
-          "legendFormat": "3. В работе сейчас"
+          "legendFormat": "3. Active now"
         },
         {
           "refId": "D",
           "expr": "setcast_queue_jobs{status=\"failed\"}",
-          "legendFormat": "Ошибки (failed)"
+          "legendFormat": "Errors (failed)"
         }
       ],
       "fieldConfig": {
@@ -270,19 +270,19 @@
         },
         "overrides": [
           {
-            "matcher": { "id": "byName", "options": "1. Найдены (ждут обогащения)" },
+            "matcher": { "id": "byName", "options": "1. Discovered (awaiting enrichment)" },
             "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "orange" } }]
           },
           {
-            "matcher": { "id": "byName", "options": "2. Готовы (ждут скачивания)" },
+            "matcher": { "id": "byName", "options": "2. Ready (awaiting download)" },
             "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "blue" } }]
           },
           {
-            "matcher": { "id": "byName", "options": "3. В работе сейчас" },
+            "matcher": { "id": "byName", "options": "3. Active now" },
             "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "green" } }]
           },
           {
-            "matcher": { "id": "byName", "options": "Ошибки (failed)" },
+            "matcher": { "id": "byName", "options": "Errors (failed)" },
             "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "red" } }]
           }
         ]
@@ -295,25 +295,25 @@
     {
       "id": 8,
       "type": "gauge",
-      "title": "Антибот-паузы 1001Tracklists (обратный отсчёт)",
-      "description": "Скрапер VPS — пауза сетевого клиента после капчи/overuse. Обогащение GHA / Local — запрет на запуск обогатителя из GitHub Actions или VPS.",
+      "title": "1001Tracklists anti-bot cooldowns (countdown)",
+      "description": "VPS scraper — HTTP client pause after captcha/overuse. GHA / Local enrich — pause on starting enricher from GitHub Actions or VPS.",
       "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
       "gridPos": { "x": 12, "y": 5, "w": 12, "h": 8 },
       "targets": [
         {
           "refId": "A",
           "expr": "setcast_scraper_cooldown_seconds",
-          "legendFormat": "Скрапер VPS"
+          "legendFormat": "VPS scraper"
         },
         {
           "refId": "B",
           "expr": "setcast_enrich_cooldown_seconds{source=\"gha\"}",
-          "legendFormat": "Обогащение GHA"
+          "legendFormat": "GHA enrich"
         },
         {
           "refId": "C",
           "expr": "setcast_enrich_cooldown_seconds{source=\"local\"}",
-          "legendFormat": "Обогащение Local"
+          "legendFormat": "Local enrich"
         }
       ],
       "fieldConfig": {
@@ -323,7 +323,7 @@
           "min": 0,
           "max": 3600,
           "mappings": [
-            { "type": "value", "options": { "0": { "text": "Готов", "color": "green" } } }
+            { "type": "value", "options": { "0": { "text": "Ready", "color": "green" } } }
           ],
           "color": { "mode": "thresholds" },
           "thresholds": {
@@ -348,7 +348,7 @@
     {
       "id": 101,
       "type": "row",
-      "title": "Запросы на 1001Tracklists и обход защиты (Camoufox)",
+      "title": "1001Tracklists requests and anti-bot bypass (Camoufox)",
       "collapsed": false,
       "gridPos": { "x": 0, "y": 13, "w": 24, "h": 1 },
       "panels": []
@@ -356,40 +356,40 @@
     {
       "id": 19,
       "type": "timeseries",
-      "title": "Запросы на 1001Tracklists — успех и блокировки (за 15 мин)",
-      "description": "Показывает, кто обращается к 1001Tracklists (Сборщик, Обогатитель, Доотслеживание) и сколько запросов прошли чисто или упёрлись в защиту.",
+      "title": "1001Tracklists requests — success and blocks (15m)",
+      "description": "Shows which role calls 1001Tracklists (Collector, Enricher, Tracked) and how many requests succeeded or hit protection.",
       "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
       "gridPos": { "x": 0, "y": 14, "w": 12, "h": 8 },
       "targets": [
         {
           "refId": "A",
           "expr": "round(sum(increase(setcast_scraper_requests_total{role=\"collector\",outcome=\"ok\"}[15m])))",
-          "legendFormat": "Сборщик: ОК"
+          "legendFormat": "Collector: OK"
         },
         {
           "refId": "B",
           "expr": "round(sum(increase(setcast_scraper_requests_total{role=\"enricher\",outcome=\"ok\"}[15m])))",
-          "legendFormat": "Обогатитель: ОК"
+          "legendFormat": "Enricher: OK"
         },
         {
           "refId": "C",
           "expr": "round(sum(increase(setcast_scraper_requests_total{role=\"tracked\",outcome=\"ok\"}[15m])))",
-          "legendFormat": "Доотслеживание: ОК"
+          "legendFormat": "Tracked: OK"
         },
         {
           "refId": "D",
           "expr": "round(sum(increase(setcast_scraper_requests_total{outcome=\"turnstile\"}[15m])))",
-          "legendFormat": "Turnstile (капча)"
+          "legendFormat": "Turnstile (captcha)"
         },
         {
           "refId": "E",
           "expr": "round(sum(increase(setcast_scraper_requests_total{outcome=\"overuse\"}[15m])))",
-          "legendFormat": "Overuse (лимит IP)"
+          "legendFormat": "Overuse (IP limit)"
         },
         {
           "refId": "F",
           "expr": "round(sum(increase(setcast_scraper_requests_total{outcome=~\"proxy_error|http_error|rate_limit\"}[15m])))",
-          "legendFormat": "Сбои прокси / HTTP"
+          "legendFormat": "Proxy / HTTP failures"
         }
       ],
       "fieldConfig": {
@@ -400,27 +400,27 @@
         },
         "overrides": [
           {
-            "matcher": { "id": "byName", "options": "Сборщик: ОК" },
+            "matcher": { "id": "byName", "options": "Collector: OK" },
             "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "green" } }]
           },
           {
-            "matcher": { "id": "byName", "options": "Обогатитель: ОК" },
+            "matcher": { "id": "byName", "options": "Enricher: OK" },
             "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "blue" } }]
           },
           {
-            "matcher": { "id": "byName", "options": "Доотслеживание: ОК" },
+            "matcher": { "id": "byName", "options": "Tracked: OK" },
             "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "purple" } }]
           },
           {
-            "matcher": { "id": "byName", "options": "Turnstile (капча)" },
+            "matcher": { "id": "byName", "options": "Turnstile (captcha)" },
             "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "orange" } }]
           },
           {
-            "matcher": { "id": "byName", "options": "Overuse (лимит IP)" },
+            "matcher": { "id": "byName", "options": "Overuse (IP limit)" },
             "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "red" } }]
           },
           {
-            "matcher": { "id": "byName", "options": "Сбои прокси / HTTP" },
+            "matcher": { "id": "byName", "options": "Proxy / HTTP failures" },
             "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "dark-red" } }]
           }
         ]
@@ -433,30 +433,30 @@
     {
       "id": 23,
       "type": "timeseries",
-      "title": "Браузер Camoufox — обход защиты (за 15 мин)",
-      "description": "Запускается автоматически при Cloudflare Turnstile. Если в графе Overuse — IP прокси временно забанен сайтом.",
+      "title": "Camoufox browser — anti-bot bypass (15m)",
+      "description": "Triggered automatically on Cloudflare Turnstile. Overuse means the proxy IP is temporarily banned.",
       "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
       "gridPos": { "x": 12, "y": 14, "w": 12, "h": 8 },
       "targets": [
         {
           "refId": "A",
           "expr": "round(sum(increase(setcast_camoufox_total{outcome=\"resolved\"}[15m])))",
-          "legendFormat": "Прошёл капчу (resolved)"
+          "legendFormat": "Passed captcha (resolved)"
         },
         {
           "refId": "B",
           "expr": "round(sum(increase(setcast_camoufox_total{outcome=\"blocked\"}[15m])))",
-          "legendFormat": "Не прошёл (blocked)"
+          "legendFormat": "Blocked (blocked)"
         },
         {
           "refId": "C",
           "expr": "round(sum(increase(setcast_camoufox_total{outcome=\"overuse\"}[15m])))",
-          "legendFormat": "Overuse (лимит IP)"
+          "legendFormat": "Overuse (IP limit)"
         },
         {
           "refId": "D",
           "expr": "round(sum(increase(setcast_camoufox_total{outcome=\"error\"}[15m])))",
-          "legendFormat": "Ошибка браузера"
+          "legendFormat": "Browser error"
         }
       ],
       "fieldConfig": {
@@ -467,19 +467,19 @@
         },
         "overrides": [
           {
-            "matcher": { "id": "byName", "options": "Прошёл капчу (resolved)" },
+            "matcher": { "id": "byName", "options": "Passed captcha (resolved)" },
             "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "green" } }]
           },
           {
-            "matcher": { "id": "byName", "options": "Не прошёл (blocked)" },
+            "matcher": { "id": "byName", "options": "Blocked (blocked)" },
             "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "orange" } }]
           },
           {
-            "matcher": { "id": "byName", "options": "Overuse (лимит IP)" },
+            "matcher": { "id": "byName", "options": "Overuse (IP limit)" },
             "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "red" } }]
           },
           {
-            "matcher": { "id": "byName", "options": "Ошибка браузера" },
+            "matcher": { "id": "byName", "options": "Browser error" },
             "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "purple" } }]
           }
         ]
@@ -492,7 +492,7 @@
     {
       "id": 102,
       "type": "row",
-      "title": "Память SetCast, база SQLite и веб-трафик (Caddy)",
+      "title": "SetCast memory, SQLite database, and web traffic (Caddy)",
       "collapsed": false,
       "gridPos": { "x": 0, "y": 22, "w": 24, "h": 1 },
       "panels": []
@@ -500,8 +500,8 @@
     {
       "id": 14,
       "type": "stat",
-      "title": "Аптайм SetCast",
-      "description": "Сколько времени процесс работает без перезапуска.",
+      "title": "SetCast uptime",
+      "description": "How long the process has been running without a restart.",
       "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
       "gridPos": { "x": 0, "y": 23, "w": 6, "h": 4 },
       "targets": [
@@ -525,8 +525,8 @@
     {
       "id": 15,
       "type": "stat",
-      "title": "RAM Python (SetCast)",
-      "description": "Память основного процесса SetCast.",
+      "title": "Python RAM (SetCast)",
+      "description": "Memory usage of the main SetCast process.",
       "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
       "gridPos": { "x": 6, "y": 23, "w": 6, "h": 4 },
       "targets": [
@@ -550,8 +550,8 @@
     {
       "id": 16,
       "type": "stat",
-      "title": "RAM дочерних (Camoufox / yt-dlp / FFmpeg)",
-      "description": "Временная память браузера и конвертеров во время работы.",
+      "title": "Child RAM (Camoufox / yt-dlp / FFmpeg)",
+      "description": "Transient memory used by the browser and media tools while active.",
       "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
       "gridPos": { "x": 12, "y": 23, "w": 6, "h": 4 },
       "targets": [
@@ -575,8 +575,8 @@
     {
       "id": 17,
       "type": "stat",
-      "title": "База SQLite (+WAL)",
-      "description": "Размер файла базы данных и журнала транзакций.",
+      "title": "SQLite DB (+WAL)",
+      "description": "Size of the database file and write-ahead log.",
       "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
       "gridPos": { "x": 18, "y": 23, "w": 6, "h": 4 },
       "targets": [
@@ -600,8 +600,8 @@
     {
       "id": 18,
       "type": "timeseries",
-      "title": "Память SetCast и временный кэш скачиваний",
-      "description": "Если кэш загрузок (/app/data/downloads) не снижается после публикации — проверьте, не зависли ли файлы.",
+      "title": "SetCast memory and temporary download cache",
+      "description": "If /app/data/downloads does not shrink after publishing, check for stale temporary files.",
       "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
       "gridPos": { "x": 0, "y": 27, "w": 12, "h": 8 },
       "targets": [
@@ -618,7 +618,7 @@
         {
           "refId": "C",
           "expr": "setcast_storage_bytes{kind=\"downloads\"}",
-          "legendFormat": "Кэш загрузок (/app/data/downloads)"
+          "legendFormat": "Download cache (/app/data/downloads)"
         }
       ],
       "fieldConfig": {
@@ -637,30 +637,30 @@
     {
       "id": 21,
       "type": "timeseries",
-      "title": "Запросы к сайту через Caddy (за 5 мин)",
-      "description": "2xx — успешные ответы, 4xx — ошибки/404/боты, 5xx — ошибки сервера.",
+      "title": "Site requests via Caddy (5m)",
+      "description": "2xx — success, 4xx — client errors/404/bots, 5xx — server errors.",
       "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
       "gridPos": { "x": 12, "y": 27, "w": 12, "h": 8 },
       "targets": [
         {
           "refId": "A",
           "expr": "round(sum(increase(caddy_http_requests_total{status=~\"2..\"}[5m])))",
-          "legendFormat": "Успешные (2xx)"
+          "legendFormat": "Success (2xx)"
         },
         {
           "refId": "B",
           "expr": "round(sum(increase(caddy_http_requests_total{status=~\"3..\"}[5m])))",
-          "legendFormat": "Редиректы (3xx)"
+          "legendFormat": "Redirects (3xx)"
         },
         {
           "refId": "C",
           "expr": "round(sum(increase(caddy_http_requests_total{status=~\"4..\"}[5m])))",
-          "legendFormat": "Ошибки клиента / 404 (4xx)"
+          "legendFormat": "Client errors / 404 (4xx)"
         },
         {
           "refId": "D",
           "expr": "round(sum(increase(caddy_http_requests_total{status=~\"5..\"}[5m])))",
-          "legendFormat": "Ошибки сервера (5xx)"
+          "legendFormat": "Server errors (5xx)"
         }
       ],
       "fieldConfig": {
@@ -671,19 +671,19 @@
         },
         "overrides": [
           {
-            "matcher": { "id": "byName", "options": "Успешные (2xx)" },
+            "matcher": { "id": "byName", "options": "Success (2xx)" },
             "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "green" } }]
           },
           {
-            "matcher": { "id": "byName", "options": "Редиректы (3xx)" },
+            "matcher": { "id": "byName", "options": "Redirects (3xx)" },
             "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "blue" } }]
           },
           {
-            "matcher": { "id": "byName", "options": "Ошибки клиента / 404 (4xx)" },
+            "matcher": { "id": "byName", "options": "Client errors / 404 (4xx)" },
             "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "orange" } }]
           },
           {
-            "matcher": { "id": "byName", "options": "Ошибки сервера (5xx)" },
+            "matcher": { "id": "byName", "options": "Server errors (5xx)" },
             "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "red" } }]
           }
         ]
@@ -696,7 +696,7 @@
     {
       "id": 103,
       "type": "row",
-      "title": "Железо VPS (CPU, RAM, Диск, Сеть)",
+      "title": "VPS hardware (CPU, RAM, Disk, Network)",
       "collapsed": false,
       "gridPos": { "x": 0, "y": 35, "w": 24, "h": 1 },
       "panels": []
@@ -764,7 +764,7 @@
     {
       "id": 11,
       "type": "gauge",
-      "title": "Диск (/) VPS",
+      "title": "VPS disk (/)",
       "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
       "gridPos": { "x": 12, "y": 36, "w": 6, "h": 5 },
       "targets": [
@@ -795,7 +795,7 @@
       "id": 24,
       "type": "stat",
       "title": "Load Average (1m)",
-      "description": "Средняя очередь задач на процессор. Для 4 ядер норма — до 2.0.",
+      "description": "Average runnable task queue length. On 4 cores, normal is up to 2.0.",
       "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
       "gridPos": { "x": 18, "y": 36, "w": 6, "h": 5 },
       "targets": [
@@ -826,7 +826,7 @@
     {
       "id": 12,
       "type": "timeseries",
-      "title": "История CPU и RAM VPS (%)",
+      "title": "VPS CPU and RAM history (%)",
       "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
       "gridPos": { "x": 0, "y": 41, "w": 8, "h": 8 },
       "targets": [
@@ -858,19 +858,19 @@
     {
       "id": 13,
       "type": "timeseries",
-      "title": "Сеть VPS (байт/с)",
+      "title": "VPS network (bytes/s)",
       "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
       "gridPos": { "x": 8, "y": 41, "w": 8, "h": 8 },
       "targets": [
         {
           "refId": "A",
           "expr": "sum(rate(node_network_receive_bytes_total{device!=\"lo\"}[5m]))",
-          "legendFormat": "Входящий (Rx)"
+          "legendFormat": "Inbound (Rx)"
         },
         {
           "refId": "B",
           "expr": "sum(rate(node_network_transmit_bytes_total{device!=\"lo\"}[5m]))",
-          "legendFormat": "Исходящий (Tx)"
+          "legendFormat": "Outbound (Tx)"
         }
       ],
       "fieldConfig": {
@@ -889,19 +889,19 @@
     {
       "id": 20,
       "type": "timeseries",
-      "title": "Диск VPS — чтение и запись",
+      "title": "VPS disk — read and write",
       "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
       "gridPos": { "x": 16, "y": 41, "w": 8, "h": 8 },
       "targets": [
         {
           "refId": "A",
           "expr": "sum(rate(node_disk_read_bytes_total[5m]))",
-          "legendFormat": "Чтение (Read)"
+          "legendFormat": "Read"
         },
         {
           "refId": "B",
           "expr": "sum(rate(node_disk_written_bytes_total[5m]))",
-          "legendFormat": "Запись (Write)"
+          "legendFormat": "Write"
         }
       ],
       "fieldConfig": {

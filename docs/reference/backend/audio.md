@@ -1,8 +1,8 @@
 # Audio (`backend.modules.audio`)
 
-Полиморфный расширенный поиск источников аудио (`AudioSearchProvider`) и скачивание/транскодирование через `yt-dlp`, `ffmpeg`, `hearthis`, `bbc` и `bgutil`.
+Polymorphic audio source search (`AudioSearchProvider`) and downloading/transcoding via `yt-dlp`, `ffmpeg`, `hearthis`, `bbc`, and `bgutil`.
 
-## Поиск источников (`search/`)
+## Source Search (`search/`)
 
 ::: backend.modules.audio.search.base
 
@@ -10,7 +10,7 @@
 
 ::: backend.modules.audio.search.engine
 
-## Загрузка и подготовка (`download/`)
+## Download & Preparation (`download/`)
 
 ::: backend.modules.audio.download.downloader
 

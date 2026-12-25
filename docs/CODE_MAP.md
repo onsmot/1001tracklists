@@ -1,13 +1,13 @@
-# Шпаргалка по функциям и цепочкам SetCast
+# SetCast Function & Flow Map
 
-Короткая карта «кто кого вызывает → что на входе → что на выходе → что меняет в SQLite/Telegram».
-Общая архитектура: [`ARCHITECTURE.md`](./ARCHITECTURE.md) · Границы импортов: `backend/tests/test_architecture_boundaries.py`.
+A concise "who calls whom -> input -> output -> SQLite/Telegram side effect" reference.
+Overall architecture: [`ARCHITECTURE.md`](./ARCHITECTURE.md) · Import boundaries: `backend/tests/test_architecture_boundaries.py`.
 
 ---
 
-## 1. Четыре главных сценария
+## 1. Four Core Scenarios
 
-### A. Сбор ленты и обогащение (`Collector` + `Enricher`)
+### A. Feed Collection & Enrichment (`Collector` + `Enricher`)
 
 ```mermaid
 sequenceDiagram
@@ -23,13 +23,13 @@ sequenceDiagram
 
     MainLoop->>Intake: enrich_next_discovered_job()
     Intake->>Scraper: fetch_tracklist_details(url)
-    Scraper-->>Intake: TracklistDetails (треки + media_sources)
+    Scraper-->>Intake: TracklistDetails (tracks + media_sources)
     Intake->>DB: save_tracklist_details + mark_job_ready(status='ready')
 ```
 
-*(В режимах `external`/`hybrid` вместо локального вызова `main.py` запускает GitHub Actions через `trigger_gha_collector()` / `trigger_gha_enricher()`, а те присылают результат на `POST /api/internal/feed/ingest` и `/api/internal/enrich/result`.)*
+*(In `external`/`hybrid` modes, `main.py` dispatches GitHub Actions via `trigger_gha_collector()` / `trigger_gha_enricher()` instead, and workers post results back to `POST /api/internal/feed/ingest` and `/api/internal/enrich/result`.)*
 
-### B. Публикация сета и комментарий в Telegram (`Publisher`)
+### B. Set Publishing & Telegram Comment (`Publisher`)
 
 ```mermaid
 sequenceDiagram
@@ -41,20 +41,20 @@ sequenceDiagram
     participant WH as delivery/webhook.py
     participant DB as SQLite (history / telegram_forwards)
 
-    MainLoop->>Runner: run_next_job() (строгий queue_order ASC)
+    MainLoop->>Runner: run_next_job() (strict queue_order ASC)
     Runner->>DB: get_cached_tracklist_details(tracklist_id)
     Runner->>Audio: download_and_prepare_audio(...) / search_external_media_sources(...)
     Audio-->>Runner: audio_paths, cover_hq_path, thumb_path, duration
     Runner->>Pub: publish_to_telegram(..., forward_resolver=resolve_telegram_forward(45s))
-    Pub->>TG: sendPhoto + sendAudio (Bot API ≤ 48 МБ / MTProto > 48 МБ)
+    Pub->>TG: sendPhoto + sendAudio (Bot API ≤ 48 MB / MTProto > 48 MB)
     TG-->>WH: POST /webhook/telegram (is_automatic_forward)
     WH->>DB: save_telegram_forward(channel_id, msg_id, disc_chat, disc_msg)
-    Pub->>DB: poll resolve_telegram_forward (шаг 0.5s, таймаут 45s)
-    Pub->>TG: sendMessage (комментарий) ИЛИ fallback editMessageCaption (подпись аудио)
-    Runner->>DB: store.transaction() → history + seen_tracklists + tracked_releases
+    Pub->>DB: poll resolve_telegram_forward (step 0.5s, timeout 45s)
+    Pub->>TG: sendMessage (comment) OR fallback editMessageCaption (audio caption)
+    Runner->>DB: store.transaction() -> history + seen_tracklists + tracked_releases
 ```
 
-### C. Ручной перенос треклиста «аннотация ↔ комментарии» (Фронт → Бэк)
+### C. Manual Tracklist Placement Move ("caption <-> comments", Frontend -> Backend)
 
 ```mermaid
 sequenceDiagram
@@ -70,13 +70,13 @@ sequenceDiagram
     API_FE->>Route: POST /api/telegram/update-post (targetPlacement)
     Route->>H: handle_update_post(state, body)
     H->>PM: update_published_telegram_post(..., header_html, reply_to_resolver)
-    PM->>DB: get_telegram_forward(channel_id, anchor_id) (при переносе в messages)
+    PM->>DB: get_telegram_forward(channel_id, anchor_id) (when moving to messages)
     PM->>TG: sendMessage / deleteMessage / editMessageCaption
     H->>DB: update_history_record(telegramTracklistTarget)
     H-->>UI: 200 OK (record, deletedCommentCount)
 ```
 
-### D. Доотслеживание релизов без аудио или таймкодов
+### D. Tracking Releases Missing Audio or Timecodes
 
 ```mermaid
 sequenceDiagram
@@ -87,59 +87,59 @@ sequenceDiagram
     participant DB as SQLite (tracked_releases / history)
 
     MainLoop->>Trk: run_tracked_releases_check_once(limit, min_age_seconds)
-    Trk->>DB: get_due_tracked_releases() (TTL 7 дней)
+    Trk->>DB: get_due_tracked_releases() (7-day TTL)
     Trk->>Trk: process_tracked_release(rel)
-    opt нет аудио
+    opt missing audio
         Trk->>Audio: download_and_prepare_audio(...)
         Trk->>Pub: attach_audio_to_published_post(...)
     end
-    opt появились таймкоды
+    opt new timecodes found
         Trk->>Pub: update_published_telegram_post(...)
     end
-    Trk->>DB: update_history_record + remove_tracked_release (когда всё есть)
+    Trk->>DB: update_history_record + remove_tracked_release (when complete)
 ```
 
 ---
 
-## 2. Таблица ключевых функций (Вход → Выход → Побочный эффект)
+## 2. Key Functions Table (Input -> Output -> Side Effect)
 
-| Функция | Файл | Вход | Выход / побочный эффект |
+| Function | File | Input | Output / Side Effect |
 | --- | --- | --- | --- |
-| `main()` | `backend/main.py` | env (`PORT`, `DATA_DIR`, `ENRICH_MODE`, секреты) | Поднимает `LocalStore`, HTTP-сервер, регистрирует webhook и 2 фоновых потока |
-| `_publisher_loop` | `backend/main.py` | `state`, `stop_event` | По кругу зовёт `run_next_job()`; если очередь пуста — `run_tracked_releases_check_once()` |
-| `_collector_enricher_loop` | `backend/main.py` | `state`, `stop_event` | Диспатчит GHA или запускает локальные `run_auto_poll_once()` / `enrich_next_discovered_job()` |
-| `run_next_job()` | `backend/modules/pipeline/runner.py` | Головная задача `queue_order ASC` | Возвращает `bool`; пишет `history`, `seen_tracklists`, `tracked_releases`, чистит временные файлы |
-| `process_tracked_release()` | `backend/modules/pipeline/tracked.py` | `TrackedRelease` | Возвращает `"resolved" \| "updated" \| "skipped" \| "rate_limited"`; докидывает аудио/таймкоды |
-| `search_external_media_sources()` | `backend/modules/audio/search/engine.py` | `title`, `performer`, `date`, `duration`, `proxy_url` | Ранжированный список `MediaSource[]` (HearThis, Mixcloud, Apple, SoundCloud, YouTube) |
-| `publish_to_telegram()` | `backend/modules/delivery/publisher.py` | `token`, `channel_id`, `details`, файлы, `publish_mode`, `forward_resolver` | `{ messageId, messageUrl, channelId, photoMessageId, audioMessageId, tracklistTarget }` |
-| `update_published_telegram_post()` | `backend/modules/delivery/post_manager.py` | `record`, `tracklist_html`, `full_caption_html`, `header_html`, `target_placement`, `reply_to_resolver` | Переносит/обновляет пост и возвращает обновлённый `tracklistTarget` |
-| `handle_telegram_update()` | `backend/modules/delivery/webhook.py` | JSON update от Telegram | Пишет `telegram_forwards` (для `is_automatic_forward`) и отвечает на `/poll`, `/publish`, `/status` |
-| `handle_update_post()` | `backend/api/post_handlers.py` | `state`, JSON body с `tracklistId`, `tracks`, `targetPlacement` | HTTP `200 { record, deletedCommentCount }`; синхронизирует Telegram и `history` |
-| `resolve_telegram_forward()` | `backend/storage/cache_repo.py` | `channel_id`, `channel_message_id`, `timeout_s=45.0` | Опрашивает `telegram_forwards` каждые `0.5s`; возвращает `(discussion_chat_id, discussion_msg_id) \| None` |
-| `fetch_channel_chat_info()` | `backend/modules/delivery/bot_api.py` | `token`, `channel_id` | `(numeric_channel_id, linked_chat_id \| None)`; при сбое пишет warning |
+| `main()` | `backend/main.py` | env (`PORT`, `DATA_DIR`, `ENRICH_MODE`, secrets) | Starts `LocalStore`, HTTP server, webhook registration, and 2 background threads |
+| `_publisher_loop` | `backend/main.py` | `state`, `stop_event` | Continuously calls `run_next_job()`; runs `run_tracked_releases_check_once()` when idle |
+| `_collector_enricher_loop` | `backend/main.py` | `state`, `stop_event` | Dispatches GHA or runs local `run_auto_poll_once()` / `enrich_next_discovered_job()` |
+| `run_next_job()` | `backend/modules/pipeline/runner.py` | Head job in `queue_order ASC` | Returns `bool`; writes `history`, `seen_tracklists`, `tracked_releases`, cleans temp files |
+| `process_tracked_release()` | `backend/modules/pipeline/tracked.py` | `TrackedRelease` | Returns `"resolved" \| "updated" \| "skipped" \| "rate_limited"`; attaches audio/timecodes |
+| `search_external_media_sources()` | `backend/modules/audio/search/engine.py` | `title`, `performer`, `date`, `duration`, `proxy_url` | Ranked `MediaSource[]` (HearThis, Mixcloud, Apple, SoundCloud, YouTube) |
+| `publish_to_telegram()` | `backend/modules/delivery/publisher.py` | `token`, `channel_id`, `details`, files, `publish_mode`, `forward_resolver` | `{ messageId, messageUrl, channelId, photoMessageId, audioMessageId, tracklistTarget }` |
+| `update_published_telegram_post()` | `backend/modules/delivery/post_manager.py` | `record`, `tracklist_html`, `full_caption_html`, `header_html`, `target_placement`, `reply_to_resolver` | Moves/updates post and returns refreshed `tracklistTarget` |
+| `handle_telegram_update()` | `backend/modules/delivery/webhook.py` | Telegram JSON update | Stores `telegram_forwards` (for `is_automatic_forward`) and replies to `/poll`, `/publish`, `/status` |
+| `handle_update_post()` | `backend/api/post_handlers.py` | `state`, JSON body with `tracklistId`, `tracks`, `targetPlacement` | HTTP `200 { record, deletedCommentCount }`; syncs Telegram and `history` |
+| `resolve_telegram_forward()` | `backend/storage/cache_repo.py` | `channel_id`, `channel_message_id`, `timeout_s=45.0` | Polls `telegram_forwards` every `0.5s`; returns `(discussion_chat_id, discussion_msg_id) \| None` |
+| `fetch_channel_chat_info()` | `backend/modules/delivery/bot_api.py` | `token`, `channel_id` | `(numeric_channel_id, linked_chat_id \| None)`; logs warning on failure |
 
 ---
 
-## 3. Таблицы SQLite WAL (`backend/storage/schema.py`)
+## 3. SQLite WAL Tables (`backend/storage/schema.py`)
 
-| Таблица | Зачем нужна |
+| Table | Purpose |
 | --- | --- |
-| `settings` | `app_settings`, `autopoll_state`, `enrich_cooldown_state`, cookies YouTube/Mixcloud, `mtproto_config`, `admin_auth_hash` |
-| `jobs` | Очередь публикаций (`queue_order ASC`, `status`, `retry_count`, `lease_until`, `next_retry_at`) |
-| `tracklist_cache` | Кэш распарсенных `TracklistDetails` (чтобы ретраи и аудио не ходили повторно на 1001TL) |
-| `history` | Опубликованные посты (`PublishedRecord` с `telegramTracklistTarget`) |
-| `tracked_releases` | Релизы без аудио или без таймкодов (TTL 7 дней) |
-| `seen_tracklists` | Дедупликация, чтобы не постить один сет дважды |
-| `telegram_forwards` | Связка `channel_id:channel_msg_id → (discussion_chat_id, discussion_msg_id)` (TTL 30 дней) |
-| `cue_points` | Ручные таймкоды из админки или Telegram Mini App |
+| `settings` | `app_settings`, `autopoll_state`, `enrich_cooldown_state`, YouTube/Mixcloud cookies, `mtproto_config`, `admin_auth_hash` |
+| `jobs` | Publishing queue (`queue_order ASC`, `status`, `retry_count`, `lease_until`, `next_retry_at`) |
+| `tracklist_cache` | Cache of parsed `TracklistDetails` (prevents retries and audio steps from re-scraping 1001TL) |
+| `history` | Published posts (`PublishedRecord` with `telegramTracklistTarget`) |
+| `tracked_releases` | Releases awaiting audio or timecodes (7-day TTL) |
+| `seen_tracklists` | Deduplication so the same set is never published twice |
+| `telegram_forwards` | Mapping `channel_id:channel_msg_id -> (discussion_chat_id, discussion_msg_id)` (30-day TTL) |
+| `cue_points` | Manual cue points from the admin UI or Telegram Mini App |
 
 ---
 
-## 4. Как быстро отлаживать нужную цепочку
+## 4. How to Debug a Flow Quickly
 
-1. Поставить breakpoint в VSCodium на нужную функцию из таблицы выше.
-2. Запустить ближайший unit-тест в режиме **Debug Test** (интерпретатор `.venv/bin/python`):
+1. Set a breakpoint in VSCodium on the target function from the table above.
+2. Run the closest unit test in **Debug Test** mode (interpreter `.venv/bin/python`):
    - `backend/tests/test_pipeline_full.py` — `intake` + `runner`
-   - `backend/tests/test_publisher_and_providers.py` — `publish_to_telegram` + поисковые провайдеры
-   - `backend/tests/test_delivery_and_audio.py` — `webhook` + `post_manager` + перенос «аннотация ↔ комментарии»
+   - `backend/tests/test_publisher_and_providers.py` — `publish_to_telegram` + search providers
+   - `backend/tests/test_delivery_and_audio.py` — `webhook` + `post_manager` + caption <-> comments move
    - `backend/tests/test_delivery_transports_and_tracked.py` — `bot_api` + `mtproto` + `tracked`

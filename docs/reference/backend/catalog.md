@@ -1,6 +1,6 @@
 # Catalog (`backend.modules.catalog`)
 
-Работа с `1001Tracklists`: чистые HTML/RSS-парсеры (`parsing/`), HTTP-клиент с антибот-бэкоффом и Camoufox fallback (`scraping/`), а также stateless-воркеры GitHub Actions (`gha/`).
+`1001Tracklists` integration: pure HTML/RSS parsers (`parsing/`), HTTP client with anti-bot backoff and Camoufox fallback (`scraping/`), and stateless GitHub Actions workers (`gha/`).
 
 ## Parsing
 
