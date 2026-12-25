@@ -82,6 +82,13 @@ def _read_process_memory_bytes() -> tuple[int, int]:
     return self_rss, total_child_rss
 
 
+_EXPENSIVE_CACHE_TTL_S = 15.0
+_CACHE_LOCK_TS = 0.0
+_CACHED_RSS: tuple[int, int] = (0, 0)
+_CACHED_DOWNLOADS_BYTES = 0
+_CACHED_DOWNLOADS_DIR = ""
+
+
 def _dir_size_bytes(path: Path) -> int:
     if not path.exists():
         return 0
@@ -105,17 +112,46 @@ def _file_size_bytes(path: Path) -> int:
         return 0
 
 
-def _measure_storage_bytes(data_dir: Path) -> dict[str, int]:
+def _measure_storage_bytes(
+    data_dir: Path,
+    *,
+    youtube_cookies_path: Path | None = None,
+    mixcloud_cookies_path: Path | None = None,
+    cached_downloads_bytes: int | None = None,
+) -> dict[str, int]:
+    yt_path = youtube_cookies_path or (data_dir / "youtube-cookies.txt")
+    mc_path = mixcloud_cookies_path or (data_dir / "mixcloud-cookies.txt")
+    downloads_bytes = (
+        cached_downloads_bytes
+        if cached_downloads_bytes is not None
+        else _dir_size_bytes(data_dir / "downloads")
+    )
     return {
         "db": _file_size_bytes(data_dir / "setcast.db"),
         "wal": _file_size_bytes(data_dir / "setcast.db-wal")
         + _file_size_bytes(data_dir / "setcast.db-shm"),
-        "downloads": _dir_size_bytes(data_dir / "downloads"),
-        "cookies": (
-            _file_size_bytes(data_dir / "youtube_cookies.txt")
-            + _file_size_bytes(data_dir / "mixcloud_cookies.txt")
-        ),
+        "downloads": downloads_bytes,
+        "cookies": _file_size_bytes(yt_path) + _file_size_bytes(mc_path),
     }
+
+
+def _read_cached_rss_and_downloads(data_dir: Path) -> tuple[tuple[int, int], int]:
+    global _CACHE_LOCK_TS, _CACHED_RSS, _CACHED_DOWNLOADS_BYTES, _CACHED_DOWNLOADS_DIR
+    now = time.monotonic()
+    dir_key = str(data_dir)
+    if (
+        _CACHE_LOCK_TS > 0
+        and _CACHED_DOWNLOADS_DIR == dir_key
+        and (now - _CACHE_LOCK_TS) < _EXPENSIVE_CACHE_TTL_S
+    ):
+        return _CACHED_RSS, _CACHED_DOWNLOADS_BYTES
+    rss = _read_process_memory_bytes()
+    dl_bytes = _dir_size_bytes(data_dir / "downloads")
+    _CACHED_RSS = rss
+    _CACHED_DOWNLOADS_BYTES = dl_bytes
+    _CACHED_DOWNLOADS_DIR = dir_key
+    _CACHE_LOCK_TS = now
+    return rss, dl_bytes
 
 
 def _read_db_health_snapshot(state: SetCastServerState) -> tuple[float, float, float]:
@@ -167,8 +203,15 @@ def render_prometheus_metrics(state: SetCastServerState) -> str:
     scraper_cd = state.scraper.rate_limit_remaining_seconds()
     proxy_configured = 1 if (state.scraper.proxy_url or "").strip() else 0
     worker_running = 1 if state.worker_running else 0
-    self_rss, child_rss = _read_process_memory_bytes()
-    storage = _measure_storage_bytes(state.store.data_dir)
+    (self_rss, child_rss), dl_bytes = _read_cached_rss_and_downloads(
+        state.store.data_dir
+    )
+    storage = _measure_storage_bytes(
+        state.store.data_dir,
+        youtube_cookies_path=getattr(state.store, "youtube_cookies_path", None),
+        mixcloud_cookies_path=getattr(state.store, "mixcloud_cookies_path", None),
+        cached_downloads_bytes=dl_bytes,
+    )
     scraper_snap = state.scraper.metrics_snapshot()
     forwards_last_seen, job_head_age_s, last_publish_db_ts = _read_db_health_snapshot(
         state

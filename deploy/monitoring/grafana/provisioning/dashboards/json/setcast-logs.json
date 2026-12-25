@@ -35,7 +35,7 @@
         "name": "component",
         "label": "Компонент",
         "type": "custom",
-        "query": "scraper,browser_fetcher,enricher,jobRunner,tracked,audioPipeline,ytdlp,hearthis,bbc,telegram,mtproto,api,ghaCollector,ghaEnricher,alerts",
+        "query": "alerts,api,api.posts,audioPipeline,audio_search,browser_fetcher,catalog.parser,enricher,ffmpeg,ghaCollector,ghaEnricher,ghaTrigger,hearthis,internal,jobRunner,main,mtproto,scraper,storage.history,storage.jobs,store,telegram,telegram.webhook,tracked",
         "current": {
           "text": ["All"],
           "value": ["$__all"],
@@ -46,21 +46,30 @@
         "multi": true,
         "options": [
           { "text": "All", "value": "$__all", "selected": true },
-          { "text": "scraper", "value": "scraper", "selected": false },
-          { "text": "browser_fetcher", "value": "browser_fetcher", "selected": false },
-          { "text": "enricher", "value": "enricher", "selected": false },
-          { "text": "jobRunner", "value": "jobRunner", "selected": false },
-          { "text": "tracked", "value": "tracked", "selected": false },
-          { "text": "audioPipeline", "value": "audioPipeline", "selected": false },
-          { "text": "ytdlp", "value": "ytdlp", "selected": false },
-          { "text": "hearthis", "value": "hearthis", "selected": false },
-          { "text": "bbc", "value": "bbc", "selected": false },
-          { "text": "telegram", "value": "telegram", "selected": false },
-          { "text": "mtproto", "value": "mtproto", "selected": false },
+          { "text": "alerts", "value": "alerts", "selected": false },
           { "text": "api", "value": "api", "selected": false },
+          { "text": "api.posts", "value": "api.posts", "selected": false },
+          { "text": "audioPipeline", "value": "audioPipeline", "selected": false },
+          { "text": "audio_search", "value": "audio_search", "selected": false },
+          { "text": "browser_fetcher", "value": "browser_fetcher", "selected": false },
+          { "text": "catalog.parser", "value": "catalog.parser", "selected": false },
+          { "text": "enricher", "value": "enricher", "selected": false },
+          { "text": "ffmpeg", "value": "ffmpeg", "selected": false },
           { "text": "ghaCollector", "value": "ghaCollector", "selected": false },
           { "text": "ghaEnricher", "value": "ghaEnricher", "selected": false },
-          { "text": "alerts", "value": "alerts", "selected": false }
+          { "text": "ghaTrigger", "value": "ghaTrigger", "selected": false },
+          { "text": "hearthis", "value": "hearthis", "selected": false },
+          { "text": "internal", "value": "internal", "selected": false },
+          { "text": "jobRunner", "value": "jobRunner", "selected": false },
+          { "text": "main", "value": "main", "selected": false },
+          { "text": "mtproto", "value": "mtproto", "selected": false },
+          { "text": "scraper", "value": "scraper", "selected": false },
+          { "text": "storage.history", "value": "storage.history", "selected": false },
+          { "text": "storage.jobs", "value": "storage.jobs", "selected": false },
+          { "text": "store", "value": "store", "selected": false },
+          { "text": "telegram", "value": "telegram", "selected": false },
+          { "text": "telegram.webhook", "value": "telegram.webhook", "selected": false },
+          { "text": "tracked", "value": "tracked", "selected": false }
         ]
       },
       {
@@ -187,7 +196,7 @@
         {
           "refId": "A",
           "queryType": "instant",
-          "expr": "sum(count_over_time({container=\"setcast\", component=~\"scraper|enricher|jobRunner\"} |~ \"Camoufox still blocked.*overuse|Anti-bot on.*overuse|ограничил загрузку треклиста .HTTP [0-9]+, [^→]*overuse\" [$__range]))"
+          "expr": "sum(count_over_time({container=\"setcast\", component=\"scraper\"} |~ \"Camoufox still blocked.*overuse|Anti-bot on.*overuse\" [$__range]))"
         }
       ],
       "fieldConfig": {
@@ -335,7 +344,7 @@
         },
         {
           "refId": "F",
-          "expr": "sum(count_over_time({container=\"setcast\", component=~\"scraper|enricher|jobRunner\"} |~ \"Camoufox still blocked.*overuse|Anti-bot on.*overuse|ограничил загрузку треклиста .HTTP [0-9]+, [^→]*overuse\" [$__interval]))",
+          "expr": "sum(count_over_time({container=\"setcast\", component=\"scraper\"} |~ \"Camoufox still blocked.*overuse|Anti-bot on.*overuse\" [$__interval]))",
           "legendFormat": "Overuse (лимит IP)"
         },
         {
@@ -538,7 +547,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "{container=\"setcast\", component=~\"jobRunner|audioPipeline|ytdlp|hearthis|bbc\"} |= \"$search\""
+          "expr": "{container=\"setcast\", component=~\"jobRunner|audioPipeline|audio_search|ffmpeg|hearthis\"} |= \"$search\""
         }
       ],
       "options": {
@@ -591,7 +600,7 @@
           "targets": [
             {
               "refId": "A",
-              "expr": "{container=\"setcast\", component=~\"telegram|mtproto\"} |= \"$search\""
+              "expr": "{container=\"setcast\", component=~\"telegram|telegram.webhook|mtproto\"} |= \"$search\""
             }
           ],
           "options": {
@@ -614,7 +623,7 @@
           "targets": [
             {
               "refId": "A",
-              "expr": "{container=\"setcast\", component=~\"api|internal|alerts|ghaTrigger|ghaCollector|ghaEnricher\"} |= \"$search\""
+              "expr": "{container=\"setcast\", component=~\"api|api.posts|internal|main|store|storage.jobs|storage.history|catalog.parser|alerts|ghaTrigger|ghaCollector|ghaEnricher\"} |= \"$search\""
             }
           ],
           "options": {

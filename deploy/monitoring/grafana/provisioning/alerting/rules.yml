@@ -368,7 +368,7 @@ groups:
             datasourceUid: "prometheus-setcast"
             model:
               editorMode: "code"
-              expr: "sum(increase(setcast_telegram_comment_dropped_total[30m]))"
+              expr: "(sum(increase(setcast_telegram_comment_dropped_total[30m])) or vector(0)) + (sum(increase(setcast_telegram_forward_timeout_total[30m])) or vector(0))"
               instant: false
               range: true
           - refId: "C"
@@ -464,6 +464,49 @@ groups:
                 - evaluator:
                     params: [1]
                     type: "gte"
+                  operator:
+                    type: "and"
+                  query:
+                    params: [C]
+                  reducer:
+                    params: []
+                    type: "last"
+                  type: "query"
+              datasource:
+                name: "Expression"
+                type: "__expr__"
+                uid: "__expr__"
+              expression: "A"
+              type: "classic_conditions"
+
+      - uid: "setcast_job_head_age_stalled"
+        title: "Очередь SetCast зависла (head-of-line > 2 ч)"
+        condition: "C"
+        for: 5m
+        noDataState: "OK"
+        execErrState: "Error"
+        annotations:
+          summary: "Головная задача в очереди старше 2 часов при наличии задач в статусе ready."
+        labels:
+          severity: "warning"
+        data:
+          - refId: "A"
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: "prometheus-setcast"
+            model:
+              editorMode: "code"
+              expr: 'setcast_job_head_age_seconds and on() (setcast_queue_jobs{status="ready"} > 0)'
+              instant: false
+              range: true
+          - refId: "C"
+            datasourceUid: "__expr__"
+            model:
+              conditions:
+                - evaluator:
+                    params: [7200]
+                    type: "gt"
                   operator:
                     type: "and"
                   query:

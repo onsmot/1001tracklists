@@ -40,3 +40,10 @@ scrape_configs:
       - labels:
           component:
           level:
+      - regex:
+          expression: '(?:job(?:_id)?=(?P<job_id>[a-zA-Z0-9_-]+)|tracklist(?:_id)?=(?P<tracklist_id>[a-zA-Z0-9_-]+)|role=(?P<role>[a-zA-Z0-9_-]+)|source=(?P<source>[a-zA-Z0-9_-]+))'
+      - structured_metadata:
+          job_id:
+          tracklist_id:
+          role:
+          source:

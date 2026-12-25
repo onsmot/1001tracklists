@@ -25,9 +25,8 @@ def format_grafana_alert_telegram_html(payload: dict[str, Any]) -> str:
         return f"{icon} <b>{html.escape(title)}</b>"
 
     blocks: list[str] = []
-    for item in alerts[:6]:
-        if not isinstance(item, dict):
-            continue
+    valid_alerts = [item for item in alerts if isinstance(item, dict)]
+    for item in valid_alerts[:6]:
         item_status = str(
             item.get("status") or payload.get("status") or "firing"
         ).lower()
@@ -49,6 +48,9 @@ def format_grafana_alert_telegram_html(payload: dict[str, Any]) -> str:
 
     if not blocks:
         return "🔴 <b>SetCast Alert</b>"
+    extra = len(valid_alerts) - 6
+    if extra > 0:
+        blocks.append(f"<i>…и ещё {extra} алерт(ов)</i>")
     return "\n\n".join(blocks)
 
 
@@ -64,7 +66,6 @@ def handle_grafana_alert(
         logger.warning(
             "Grafana alert received, but TELEGRAM_BOT_TOKEN or TELEGRAM_ADMIN_CHAT_ID is empty."
         )
-        inc_alerts_delivery_failed()
         return 200, {"ok": True, "skipped": "telegram_admin_unconfigured"}
 
     text_html = format_grafana_alert_telegram_html(payload)
@@ -86,7 +87,7 @@ def handle_grafana_alert(
             failed,
             len(chat_ids),
         )
-        return 200, {"ok": False, "delivered": delivered, "failed": failed}
+        return 502, {"ok": False, "delivered": delivered, "failed": failed}
     logger.info(
         "Forwarded Grafana alert (%s) delivered=%d total=%d",
         alert_status,
