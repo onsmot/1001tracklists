@@ -15,7 +15,7 @@ flowchart TD
         TG_IN["Telegram Bot Webhook<br/>(/poll · /publish · forward mapping)"]
     end
 
-    subgraph VPS["VPS (deploy/docker-compose.yml · backend/main.py)"]
+    subgraph VPS["VPS (docker-compose.yml · backend/main.py)"]
         API["HTTP API (backend/api/)<br/>/api/* · /api/internal/* · SPA dist"]
         OBS["Observability (backend/observability/)<br/>/metrics · /api/internal/alerts/grafana"]
         DB[("SQLite WAL (backend/storage/)<br/>single source of truth · store.transaction()")]
@@ -89,7 +89,7 @@ flowchart TD
 
 ## Subsystems
 
-### 1. VPS (`deploy/docker-compose.yml`, `backend/main.py`)
+### 1. VPS (`docker-compose.yml`, `backend/main.py`)
 - Primary containers: `setcast` (Python HTTP server + built React `dist/` + background workers + Camoufox) and `setcast-bgutil` (YouTube PO Token provider on `127.0.0.1:4416`).
 - **SQLite WAL (`backend/storage/`)** — single source of truth:
   - `settings` — `app_settings`, `autopoll_state`, `enrich_cooldown_state`, `feed_cache`, `feed_cursor`, YouTube/Mixcloud cookies, `mtproto_config`, `admin_auth_hash`, `telegram_channel_override`;

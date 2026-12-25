@@ -37,7 +37,7 @@ docker exec setcast python3 -c "import os, httpx; p=os.environ.get('TRACKLISTS_P
 
 If logs show browser fallback launch failures:
 
-1. Verify `ENABLE_BROWSER_FALLBACK=true` (default) and `shm_size: "1gb"` is configured in `deploy/docker-compose.yml`.
+1. Verify `ENABLE_BROWSER_FALLBACK=true` (default) and `shm_size: "1gb"` is configured for `camoucat` in `docker-compose.yml`.
 2. If challenge iframes fail to load, try enabling `CAMOUFOX_DISABLE_COOP=true` or `CAMOUFOX_GEOIP=true` (when using a proxy in another region).
 3. Check available container memory:
 

@@ -1,6 +1,6 @@
 # Environment Variable Reference (`.env`)
 
-All variables below are read through centralized helpers in `backend/core/config.py` (`env_str`, `env_bool`, `env_int`) or passed into containers via `deploy/docker-compose.yml`.
+All variables below are read through centralized helpers in `backend/core/config.py` (`env_str`, `env_bool`, `env_int`) or passed into containers via `docker-compose.yml`.
 
 !!! info "Configuration precedence"
     Values saved through the web UI in SQLite (`settings`) override `.env` variables for UI-editable options (for example, Telegram channel or pipeline settings).

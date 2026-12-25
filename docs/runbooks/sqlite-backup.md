@@ -49,7 +49,7 @@ docker exec setcast python3 -c "import sqlite3; c=sqlite3.connect('file:/app/dat
 1. Stop only the `setcast` container:
 
 ```bash
-docker compose -f deploy/docker-compose.yml stop setcast
+docker compose stop setcast
 ```
 
 2. Verify integrity of the backup file and copy it over `setcast.db`, removing stale `-wal` and `-shm` files inside `setcast_data`:
@@ -61,8 +61,8 @@ docker run --rm -v 1001tracklists_setcast_data:/data -v "$(pwd)/backups:/backup:
 3. Start the service and verify `/api/health`:
 
 ```bash
-docker compose -f deploy/docker-compose.yml start setcast && curl -fsS http://127.0.0.1:8000/api/health
+docker compose start setcast && curl -fsS http://127.0.0.1:8000/api/health
 ```
 
 !!! note "Volume name"
-    The volume name comes from `name: 1001tracklists` in `deploy/docker-compose.yml` (`1001tracklists_setcast_data`). Check the exact name with `docker volume ls | grep setcast_data`.
+    The volume name comes from `name: 1001tracklists` in `docker-compose.yml` (`1001tracklists_setcast_data`). Check the exact name with `docker volume ls | grep setcast_data`.

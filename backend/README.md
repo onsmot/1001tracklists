@@ -53,7 +53,7 @@ mkdocs build
 
 ```bash
 # Build and start on VPS (behind Caddy on 127.0.0.1:8000)
-docker compose -f deploy/docker-compose.yml up -d --build
+docker compose up -d --build
 
 # Logs and health check
 docker logs -f setcast

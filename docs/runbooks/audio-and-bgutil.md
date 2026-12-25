@@ -20,7 +20,7 @@ curl -fsS -o /dev/null -w "%{http_code}\n" http://127.0.0.1:4416/ping || curl -i
 - Restart only `bgutil`:
 
 ```bash
-docker compose -f deploy/docker-compose.yml restart bgutil
+docker compose restart bgutil
 ```
 
 - Confirm `BGUTIL_BASE_URL=http://127.0.0.1:4416` is passed to `setcast`.

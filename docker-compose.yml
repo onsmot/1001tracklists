@@ -17,7 +17,7 @@ services:
 
   camoucat:
     build:
-      context: ..
+      context: .
       dockerfile: deploy/Dockerfile.camoucat
     container_name: setcast-camoucat
     hostname: camoucat
@@ -40,7 +40,7 @@ services:
 
   setcast:
     build:
-      context: ..
+      context: .
       dockerfile: deploy/Dockerfile
     container_name: setcast
     restart: unless-stopped
@@ -49,7 +49,7 @@ services:
       - bgutil
       - camoucat
     env_file:
-      - ../.env
+      - .env
     environment:
       BGUTIL_BASE_URL: http://127.0.0.1:4416
       CAMOUCAT_BASE_URL: http://127.0.0.1:8191
@@ -73,7 +73,7 @@ services:
     network_mode: host
     command: ["-config.file=/etc/loki/local-config.yml"]
     volumes:
-      - ./monitoring/loki/loki-config.yml:/etc/loki/local-config.yml:ro
+      - ./deploy/monitoring/loki/loki-config.yml:/etc/loki/local-config.yml:ro
       - loki_data:/loki
     logging:
       driver: json-file
@@ -90,7 +90,7 @@ services:
       - loki
     command: ["-config.file=/etc/promtail/config.yml"]
     volumes:
-      - ./monitoring/promtail/promtail-config.yml:/etc/promtail/config.yml:ro
+      - ./deploy/monitoring/promtail/promtail-config.yml:/etc/promtail/config.yml:ro
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - promtail_positions:/positions
@@ -112,7 +112,7 @@ services:
       - "--web.listen-address=127.0.0.1:9090"
       - "--web.enable-lifecycle"
     volumes:
-      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./deploy/monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus_data:/prometheus
     logging:
       driver: json-file
@@ -158,7 +158,7 @@ services:
       GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
     volumes:
       - grafana_data:/var/lib/grafana
-      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
     logging:
       driver: json-file
       options:

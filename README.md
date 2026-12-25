@@ -29,7 +29,8 @@ setcast/
 │   │   └── shared/              # shared components, hooks, utils, api client
 │   └── tests/                   # frontend utility tests (node:test)
 ├── contracts/                   # shared types between backend and frontend (types.ts)
-├── deploy/                      # Dockerfile, docker-compose.yml, Caddyfile, monitoring/
+├── deploy/                      # Dockerfiles, camoucat sidecar, Caddyfile, monitoring/
+├── docker-compose.yml           # Compose stack (setcast, bgutil, camoucat, monitoring)
 ├── docs/                        # architecture, API reference, and runbooks
 └── .env.example                 # environment variable template
 ```
@@ -40,8 +41,8 @@ setcast/
 cp .env.example .env
 # populate variables in .env
 
-docker compose -f deploy/docker-compose.yml config
-docker compose -f deploy/docker-compose.yml up -d --build
+docker compose config
+docker compose up -d --build
 ```
 
 Health check and logs:

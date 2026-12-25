@@ -13,7 +13,7 @@ cp .env.example .env && nano .env
 - **Step 2 (validate and start the stack):**
 
 ```bash
-docker compose -f deploy/docker-compose.yml config && docker compose -f deploy/docker-compose.yml up -d --build
+docker compose config && docker compose up -d --build
 ```
 
 - **Verification:**
@@ -28,7 +28,7 @@ docker ps --format "table {{.Names}}\t{{.Status}}" && curl -fsS http://127.0.0.1
 2. Pull changes and rebuild only the required service (usually `setcast`):
 
 ```bash
-git pull --ff-only && docker compose -f deploy/docker-compose.yml up -d --build setcast
+git pull --ff-only && docker compose up -d --build setcast
 ```
 
 3. Check recent logs and healthcheck:
