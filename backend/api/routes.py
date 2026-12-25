@@ -340,7 +340,10 @@ class SetCastHandler(BaseApiHandler):
         retry_m = _JOB_RETRY_RE.match(path)
         if retry_m:
             job_id = urllib.parse.unquote(retry_m.group(1))
-            job = self.state.runner.retry_job(job_id)
+            job = self.state.runner.retry_job(
+                job_id,
+                external_mode=(self.state.effective_enrich_mode() == "external"),
+            )
             if not job:
                 self.send_json(404, {"error": "Задача не найдена"})
                 return

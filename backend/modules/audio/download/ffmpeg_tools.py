@@ -12,6 +12,8 @@ import urllib.request
 from pathlib import Path
 from collections.abc import Callable
 
+from backend.core import redact_secrets
+
 from .security import is_safe_http_url, resolve_safe_download_path
 
 logger = logging.getLogger("ffmpeg")
@@ -36,7 +38,7 @@ def run_cmd(
     proc = subprocess.Popen(
         cmd,
         stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT if on_stdout_line else subprocess.PIPE,
+        stderr=subprocess.STDOUT,
         text=True,
         encoding="utf-8",
         errors="replace",
@@ -58,11 +60,7 @@ def run_cmd(
                     on_stdout_line(stripped)
         ret = proc.wait(timeout=max(5, int(timeout_s - (time.monotonic() - started))))
         if ret != 0:
-            err_tail = ""
-            if proc.stderr is not None:
-                err_tail = proc.stderr.read()[-400:]
-            if not err_tail:
-                err_tail = "\n".join(tail_lines[-8:])[-400:]
+            err_tail = redact_secrets("\n".join(tail_lines[-8:])[-400:])
             raise RuntimeError(f"{cmd[0]} завершился с кодом {ret}: {err_tail}")
     finally:
         if proc.poll() is None:

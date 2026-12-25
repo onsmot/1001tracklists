@@ -99,6 +99,13 @@ class JobsRepository(BaseRepository):
                 continue
             if not include_local_preferred and job.enrich_prefer_local:
                 continue
+            if job.status == "scraping":
+                logger.warning(
+                    "Reclaiming expired scraping lease job=%s tracklist=%s lease_until=%s",
+                    job.id,
+                    job.tracklist_id,
+                    job.lease_until or "none",
+                )
             candidates.append(job)
         return candidates
 
@@ -286,6 +293,8 @@ class JobsRepository(BaseRepository):
         job.lease_until = None
         job.next_retry_at = None
         job.error = None
+        job.enrich_rate_limit_hits = 0
+        job.enrich_prefer_local = False
         if title:
             job.title = title
         if performer:
@@ -364,17 +373,18 @@ class JobsRepository(BaseRepository):
                     job.updated_at,
                 ),
             )
-            self.ctx.conn.execute(
-                """
-                DELETE FROM jobs
-                WHERE id IN (
-                  SELECT id FROM jobs
-                  WHERE status IN ('completed', 'failed')
-                  ORDER BY updated_at DESC
-                  LIMIT -1 OFFSET 120
+            if job.status in ("completed", "failed"):
+                self.ctx.conn.execute(
+                    """
+                    DELETE FROM jobs
+                    WHERE id IN (
+                      SELECT id FROM jobs
+                      WHERE status IN ('completed', 'failed')
+                      ORDER BY updated_at DESC
+                      LIMIT -1 OFFSET 120
+                    )
+                    """
                 )
-                """
-            )
             self.ctx.commit_if_outer()
 
     def delete_job(self, job_id: str) -> None:

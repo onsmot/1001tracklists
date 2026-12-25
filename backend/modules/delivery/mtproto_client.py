@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import Any
 from collections.abc import Callable
 
+from .formatting import truncate_telegram_html
+
 logger = logging.getLogger("mtproto")
 
 try:
@@ -78,7 +80,7 @@ async def _send_audio_async(
         )
 
         thumb_arg = thumb_path if (thumb_path and Path(thumb_path).exists()) else None
-        caption = caption_html[:1024] if caption_html else ""
+        caption = truncate_telegram_html(caption_html, 1024) if caption_html else ""
 
         def _progress_cb(sent_bytes: int, total_bytes: int) -> None:
             if on_progress:

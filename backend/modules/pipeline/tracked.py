@@ -7,7 +7,14 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from backend.core import TrackedRelease, TracklistDetails, parse_iso_timestamp
+from typing import Any
+
+from backend.core import (
+    TrackedRelease,
+    TrackItem,
+    TracklistDetails,
+    parse_iso_timestamp,
+)
 from backend.modules.audio import (
     download_and_prepare_audio,
     search_external_media_sources,
@@ -135,6 +142,23 @@ class TrackedReleasesMixin:
                 details = cached_details
 
         next_record = record
+        manual_cues = self.store.get_cue_points(rel.tracklist_id)
+        manual_tracks: list[TrackItem] = []
+        manual_cue_status = ""
+        if (
+            manual_cues
+            and isinstance(manual_cues.get("tracks"), list)
+            and manual_cues["tracks"]
+        ):
+            manual_tracks = [
+                TrackItem.from_dict(t)
+                for t in manual_cues["tracks"]
+                if isinstance(t, dict)
+            ]
+            if manual_tracks:
+                manual_cue_status = str(manual_cues.get("cueStatus") or "manual")
+                details.tracks = manual_tracks
+                next_has_tc = next_has_tc or has_tracklist_timecodes(manual_tracks)
 
         if not next_has_audio:
             temp_id = f"upd_{rel.tracklist_id}_{int(time.time() * 1000)}"
@@ -195,14 +219,23 @@ class TrackedReleasesMixin:
                                         tracks=[
                                             t.to_dict()
                                             for t in (
-                                                details.tracks or next_record.tracks or []
+                                                manual_tracks
+                                                or details.tracks
+                                                or next_record.tracks
+                                                or []
                                             )
                                         ],
-                                        trackCount=len(details.tracks)
-                                        if details.tracks
+                                        trackCount=len(manual_tracks or details.tracks)
+                                        if (manual_tracks or details.tracks)
                                         else next_record.track_count,
-                                        cueStatus=compute_cue_status(
-                                            details.tracks or next_record.tracks or []
+                                        cueStatus=(
+                                            manual_cue_status
+                                            if manual_tracks
+                                            else compute_cue_status(
+                                                details.tracks
+                                                or next_record.tracks
+                                                or []
+                                            )
                                         ),
                                         telegramChannelId=attached["channelId"],
                                         telegramAudioMessageId=attached.get(
@@ -241,7 +274,10 @@ class TrackedReleasesMixin:
                                 Path(temp_f).unlink(missing_ok=True)
                 except Exception as exc:
                     logger.warning(
-                        "Tracked audio attach failed for %s: %s", rel.tracklist_id, exc
+                        "Tracked audio attach failed for %s: %s",
+                        rel.tracklist_id,
+                        exc,
+                        exc_info=True,
                     )
 
         if not next_has_tc and has_tracklist_timecodes(details.tracks):
@@ -290,9 +326,15 @@ class TrackedReleasesMixin:
                         next_record = (
                             self.store.update_history_record(
                                 rel.tracklist_id,
-                                trackCount=len(details.tracks),
-                                tracks=[t.to_dict() for t in details.tracks],
-                                cueStatus=compute_cue_status(details.tracks),
+                                trackCount=len(manual_tracks or details.tracks),
+                                tracks=[
+                                    t.to_dict() for t in (manual_tracks or details.tracks)
+                                ],
+                                cueStatus=(
+                                    manual_cue_status
+                                    if manual_tracks
+                                    else compute_cue_status(details.tracks)
+                                ),
                                 telegramChannelId=tg_upd["channelId"],
                                 telegramPhotoMessageId=tg_upd.get("photoMessageId"),
                                 telegramAudioMessageId=tg_upd.get("audioMessageId"),
@@ -319,7 +361,10 @@ class TrackedReleasesMixin:
                             self.store.save_tracked_release(rel)
             except Exception as exc:
                 logger.warning(
-                    "Tracked timecode update failed for %s: %s", rel.tracklist_id, exc
+                    "Tracked timecode update failed for %s: %s",
+                    rel.tracklist_id,
+                    exc,
+                    exc_info=True,
                 )
 
         if next_has_audio and next_has_tc:
@@ -339,6 +384,7 @@ class TrackedReleasesMixin:
         limit: int = 3,
         min_age_seconds: int = 6 * 3600,
         should_stop: Callable[[], bool] | None = None,
+        wait_fn: Callable[[float], Any] | None = None,
     ) -> None:
         token, channel_id = self.store.get_telegram_credentials()
         if not token or not channel_id or int(limit) <= 0:
@@ -364,4 +410,7 @@ class TrackedReleasesMixin:
             if idx + 1 < len(due):
                 if should_stop is not None and should_stop():
                     break
-                time.sleep(15.0)
+                if wait_fn is not None:
+                    wait_fn(15.0)
+                else:
+                    time.sleep(15.0)

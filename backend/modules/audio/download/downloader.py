@@ -830,7 +830,12 @@ def download_and_prepare_audio(
 
     if not downloaded_raw or not downloaded_raw.exists():
         lower_last = (last_err or "").lower()
-        outcome = "http_403" if "403" in lower_last else ("timeout" if "timeout" in lower_last or "timed out" in lower_last else "error")
+        if re.search(r"\bhttp(?:\s+error)?\s*403\b|\b403\s+forbidden\b", lower_last):
+            outcome = "http_403"
+        elif "timeout" in lower_last or "timed out" in lower_last:
+            outcome = "timeout"
+        else:
+            outcome = "error"
         inc_audio_download(used_platform or "unknown", outcome)
         clean_err = _format_download_error(
             last_err, used_platform, youtube_cookies_path

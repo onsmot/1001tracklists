@@ -19,7 +19,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
-from backend.core import env_bool
+from backend.core import env_bool, redact_secrets
 
 logger = logging.getLogger("scraper")
 
@@ -190,9 +190,15 @@ class ScraperClient:
             return impersonate, self._browser_user_agent
         return "chrome", USER_AGENT
 
-    def _clear_cf_clearance(self) -> None:
-        self._cookies.pop("cf_clearance", None)
+    def _clear_cf_clearance(self, reason: str = "") -> None:
+        had_clearance = bool(self._cookies.pop("cf_clearance", None))
+        had_ua = bool(self._browser_user_agent)
         self._browser_user_agent = ""
+        if had_clearance or had_ua:
+            logger.info(
+                "Cleared cf_clearance session (reason=%s)",
+                reason or "unspecified",
+            )
 
     def _apply_browser_session(self, proxy_url: str) -> None:
         from .browser_fetcher import get_last_browser_session_cookies
@@ -261,7 +267,7 @@ class ScraperClient:
                 if impersonate_target == "firefox" and (
                     "impersonat" in msg or "browser" in msg or "not supported" in msg
                 ):
-                    self._clear_cf_clearance()
+                    self._clear_cf_clearance(reason="firefox_impersonation_unsupported")
                     kwargs["impersonate"] = "chrome"
                     kwargs["headers"] = {**headers, "User-Agent": USER_AGENT}
                     resp = cffi_requests.request(method, target_url, **kwargs)
@@ -362,7 +368,7 @@ class ScraperClient:
                     via,
                     target_url,
                     role,
-                    exc,
+                    redact_secrets(str(exc)),
                 )
                 code, final_u, body = runner(False)
                 self._record_http_outcome(role, "direct", code, body)
@@ -382,7 +388,7 @@ class ScraperClient:
                     via,
                     target_url,
                     role,
-                    exc,
+                    redact_secrets(str(exc)),
                 )
             raise
 
@@ -445,7 +451,10 @@ class ScraperClient:
                     self._rss_cache = (time.monotonic(), parsed)
                     return parsed
         except Exception as exc:
-            logger.debug("RSS feed fetch failed, using cached entries: %s", exc)
+            logger.warning(
+                "RSS feed fetch failed, using cached entries: %s",
+                redact_secrets(str(exc)),
+            )
         return self._rss_cache[1] if self._rss_cache else []
 
     def scrape_listing_page(
@@ -698,7 +707,7 @@ class ScraperClient:
                 http_reason = anti_bot_reason
                 # A challenged response means any previously cached cf_clearance is invalid.
                 if self._cookies.get("cf_clearance"):
-                    self._clear_cf_clearance()
+                    self._clear_cf_clearance(reason=challenge_type or anti_bot_reason)
                 is_browser_challenge = challenge_type in (
                     "turnstile_widget",
                     "managed_challenge",

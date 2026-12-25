@@ -86,7 +86,7 @@ def _publisher_loop(state: SetCastServerState, stop_event: threading.Event) -> N
     """Worker 3 (Publisher): strictly drains the head ``ready`` job in ``queue_order ASC``."""
     state.worker_running = True
     last_tracked_check = 0.0
-    last_webhook_check = time.monotonic()
+    last_webhook_check = 0.0
     logger.info("Publisher thread started (strict queue_order ASC, head-of-line)")
     while not stop_event.is_set():
         try:
@@ -133,6 +133,7 @@ def _publisher_loop(state: SetCastServerState, stop_event: threading.Event) -> N
                             )
                             is not None
                         ),
+                        wait_fn=stop_event.wait,
                     )
                 except Exception as exc:
                     logger.warning("Tracked releases check warning: %s", exc)

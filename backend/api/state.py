@@ -202,6 +202,15 @@ class SetCastServerState:
         except Exception as exc:
             status["connectionError"] = str(exc)
             logger.warning("Telegram status check failed channel=%s: %s", channel_id, exc)
+            with self.telegram_cache_lock:
+                prev = self.telegram_meta_cache if isinstance(self.telegram_meta_cache, dict) else {}
+                for k in ("botUsername", "channelTitle", "linkedChatId", "numericChannelId"):
+                    if prev.get(k) and k not in status:
+                        status[k] = prev[k]
+                self.telegram_meta_cache = dict(status)
+                # Retry failed Telegram status checks after 30s instead of holding errors for 5 min.
+                self.telegram_meta_checked_at = now - 270.0
+            return status
         with self.telegram_cache_lock:
             self.telegram_meta_cache = dict(status)
             self.telegram_meta_checked_at = now

@@ -49,12 +49,18 @@ class JobIntakeMixin:
     def remove_job(self, job_id: str) -> None:
         self.store.delete_job(job_id)
 
-    def retry_job(self, job_id: str) -> PublishJob | None:
+    def retry_job(
+        self, job_id: str, *, external_mode: bool = False
+    ) -> PublishJob | None:
         job = self.store.get_job(job_id)
         if not job:
             return None
-        job.status = "queued"
-        job.progress_text = "В очереди (повторный запуск)..."
+        job.status = "discovered" if external_mode else "queued"
+        job.progress_text = (
+            "Ожидает парсинга (повторный запуск)..."
+            if external_mode
+            else "В очереди (повторный запуск)..."
+        )
         job.error = None
         job.retry_count = 0
         job.enrich_rate_limit_hits = 0
@@ -260,16 +266,13 @@ class JobIntakeMixin:
         if details is not None:
             self.store.save_tracklist_details(details)
             self.store.clear_enrich_cooldown(source=source)
-            job.enrich_rate_limit_hits = 0
-            job.enrich_prefer_local = False
-            self.store.save_job(job)
             eff_art = job.custom_artwork_url or details.artwork_url or job.artwork_url
             note = (
                 "Готов к загрузке (детали и медиассылки собраны)"
                 if any(s.downloadable for s in details.media_sources)
                 else "Готов к загрузке (внешний поиск аудио)"
             )
-            return self.store.mark_job_ready(
+            ready_job = self.store.mark_job_ready(
                 job_id,
                 title=details.title,
                 performer=details.performer,
@@ -277,7 +280,22 @@ class JobIntakeMixin:
                 track_count=len(details.tracks),
                 progress_text=note,
             )
+            logger.info(
+                "Enrich ready job=%s tracklist=%s source=%s tracks=%d media=%d",
+                job_id,
+                job.tracklist_id,
+                source,
+                len(details.tracks),
+                sum(1 for s in details.media_sources if s.downloadable),
+            )
+            return ready_job
         if release_only:
+            logger.info(
+                "Enrich lease released job=%s tracklist=%s source=%s",
+                job_id,
+                job.tracklist_id,
+                source,
+            )
             return self.store.release_enrich_lease(
                 job_id,
                 progress_text="Ожидает парсинга (освобождено после паузы на предыдущей задаче)",
@@ -305,6 +323,15 @@ class JobIntakeMixin:
                 job.progress_text = f"Передано локальному VPS-парсеру ({hits}x антибот на GHA: {reason_text})"
                 job.updated_at = utc_now_iso()
                 self.store.save_job(job)
+                logger.info(
+                    "Enrich handoff to local VPS job=%s tracklist=%s source=%s hits=%d/%d reason=%s",
+                    job_id,
+                    job.tracklist_id,
+                    source,
+                    hits,
+                    max_hits,
+                    reason_text,
+                )
                 return job
 
             # Escalate per-job backoff gently (capped at 30 min) so one challenge URL
@@ -325,6 +352,15 @@ class JobIntakeMixin:
             job.progress_text = f"Пауза парсера [{source}] из-за антибота ({hit_label}, ~{wait_min} мин, порядок сохранён)"
             job.updated_at = utc_now_iso()
             self.store.save_job(job)
+            logger.warning(
+                "Enrich rate_limited job=%s tracklist=%s source=%s hits=%d wait_s=%d reason=%s",
+                job_id,
+                job.tracklist_id,
+                source,
+                hits,
+                eff_wait_s,
+                reason_text,
+            )
             return job
 
         next_attempt = int(job.retry_count or 0) + 1
