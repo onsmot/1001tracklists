@@ -69,10 +69,9 @@ class AuthTests(unittest.TestCase):
         self.assertEqual(res["user"]["id"], 42)
 
         bad_user = _build_signed_init_data(token, user="{not-json")
-        res2 = verify_telegram_init_data(bad_user, token)
-        self.assertIsNotNone(res2)
-        assert res2 is not None
-        self.assertIsNone(res2["user"])
+        self.assertIsNone(verify_telegram_init_data(bad_user, token))
+        non_dict_user = _build_signed_init_data(token, user="[1,2]")
+        self.assertIsNone(verify_telegram_init_data(non_dict_user, token))
 
     def test_parse_cookies_payload(self) -> None:
         self.assertIsNone(parse_cookies_payload(None, "youtube"))

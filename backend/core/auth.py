@@ -106,10 +106,11 @@ def verify_telegram_init_data(
     if "user" in params:
         try:
             parsed_u = json.loads(params["user"])
-            if isinstance(parsed_u, dict):
-                user_info = parsed_u
         except (json.JSONDecodeError, TypeError, ValueError):
-            user_info = None
+            return None
+        if not isinstance(parsed_u, dict):
+            return None
+        user_info = parsed_u
     return {"authDate": auth_date, "user": user_info}
 
 

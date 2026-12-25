@@ -152,14 +152,15 @@ class BaseApiHandler(BaseHTTPRequestHandler):
         bot_token, _ = self.state.store.get_telegram_credentials()
         tg_user = verify_telegram_init_data(init_data, bot_token)
         if tg_user is not None:
-            uid = tg_user.get("user", {}).get("id")
-            uname = tg_user.get("user", {}).get("username") or str(uid or "tg")
+            user_obj = tg_user.get("user") if isinstance(tg_user.get("user"), dict) else {}
+            uid = user_obj.get("id")
+            uname = user_obj.get("username") or str(uid or "tg")
             return {
                 "authType": "telegram_webapp",
                 "updatedBy": f"@{uname}"
                 if uname and not uname.startswith("@")
                 else uname,
-                "user": tg_user.get("user"),
+                "user": user_obj,
             }
         self.send_json(
             401, {"error": "Требуется авторизация или валидный Telegram initData"}
@@ -172,8 +173,9 @@ class BaseApiHandler(BaseHTTPRequestHandler):
             self.send_json(503, {"error": "Фронтенд (dist/) ещё не собран."})
             return
         rel = urllib.parse.unquote(path).lstrip("/") or "index.html"
-        candidate = (self.dist_root / rel).resolve()
-        if not candidate.is_relative_to(self.dist_root):
+        root = self.dist_root.resolve()
+        candidate = (root / rel).resolve()
+        if not candidate.is_relative_to(root):
             self.send_json(403, {"error": "Forbidden"})
             return
         if not candidate.is_file():
