@@ -789,7 +789,28 @@ def download_and_prepare_audio(
                     raise RuntimeError(last_err)
             except Exception as err:
                 last_err = str(err)
-                break
+                lower_err = last_err.lower()
+                is_transient = isinstance(
+                    err, (TimeoutError, ConnectionError, OSError)
+                ) or any(
+                    marker in lower_err
+                    for marker in (
+                        "timed out",
+                        "timeout",
+                        "connection reset",
+                        "temporary failure",
+                        "http error 502",
+                        "http error 503",
+                        "http error 504",
+                        "502",
+                        "503",
+                        "504",
+                    )
+                )
+                if attempt >= 2 or not (
+                    is_transient or _is_retryable_strategy_error(last_err)
+                ):
+                    break
             finally:
                 if not downloaded_raw:
                     for leftover in dl_dir.glob(f"{safe_id}_src.*"):

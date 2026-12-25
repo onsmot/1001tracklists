@@ -212,6 +212,11 @@ def prepare_artwork_files(
         logger.warning(
             "Artwork preparation failed for %s (%s): %s", safe_id, art_label, exc
         )
+        for p in (cover_hq_path, thumb_path):
+            try:
+                p.unlink(missing_ok=True)
+            except OSError as rm_exc:
+                logger.debug("Could not remove partial artwork file %s: %s", p, rm_exc)
         return None, None
     finally:
         if raw_path.exists():

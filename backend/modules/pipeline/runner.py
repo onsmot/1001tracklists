@@ -279,88 +279,90 @@ class JobRunner(JobIntakeMixin, TrackedReleasesMixin):
                 else "Публикация релиза в Telegram (без аудио)..."
             ),
         )
-        tg_res = publish_to_telegram(
-            token=token,
-            channel_id=channel_id,
-            details=details,
-            audio_paths=audio_paths,
-            cover_hq_path=media["cover_hq_path"],
-            thumb_path=media["thumb_path"],
-            duration_seconds=media["duration_seconds"],
-            publish_mode=job.publish_mode,
-            settings=settings,
-            mtproto=mt_creds,
-            on_session_updated=self.store.update_mtproto_session,
-            forward_resolver=lambda ch_id, msg_id: self.store.resolve_telegram_forward(
-                ch_id, msg_id, timeout_s=45.0
-            ),
-            on_progress=lambda txt: self._update_job(
-                job.id, status="uploading", progress_text=txt
-            ),
-        )
-        tg_msg_id = tg_res["messageId"]
-        tg_msg_url = tg_res.get("messageUrl")
+        try:
+            tg_res = publish_to_telegram(
+                token=token,
+                channel_id=channel_id,
+                details=details,
+                audio_paths=audio_paths,
+                cover_hq_path=media["cover_hq_path"],
+                thumb_path=media["thumb_path"],
+                duration_seconds=media["duration_seconds"],
+                publish_mode=job.publish_mode,
+                settings=settings,
+                mtproto=mt_creds,
+                on_session_updated=self.store.update_mtproto_session,
+                forward_resolver=lambda ch_id, msg_id: self.store.resolve_telegram_forward(
+                    ch_id, msg_id, timeout_s=45.0
+                ),
+                on_progress=lambda txt: self._update_job(
+                    job.id, status="uploading", progress_text=txt
+                ),
+            )
+            tg_msg_id = tg_res["messageId"]
+            tg_msg_url = tg_res.get("messageUrl")
 
-        has_audio = len(audio_paths) > 0
-        has_tc = has_tracklist_timecodes(details.tracks)
-        with self.store.transaction():
-            self.store.save_history_record(
-                PublishedRecord(
-                    id=job.id,
-                    tracklist_id=details.id,
-                    tracklist_url=details.url,
-                    title=details.title,
-                    performer=details.performer,
-                    genres=details.genres,
-                    date=details.date,
-                    artwork_url=eff_art,
-                    format=job.format,
-                    bitrate_kbps=media["bitrate_kbps"],
-                    file_size_bytes=total_size_bytes,
-                    duration_seconds=media["duration_seconds"],
-                    track_count=len(details.tracks),
-                    source_platform=media["source_platform"],
-                    publish_mode=job.publish_mode,
-                    telegram_channel_id=tg_res["channelId"],
-                    telegram_message_id=tg_msg_id,
-                    telegram_photo_message_id=tg_res.get("photoMessageId"),
-                    telegram_audio_message_id=tg_res.get("audioMessageId"),
-                    telegram_tracklist_target=tg_res.get("tracklistTarget"),
-                    telegram_message_url=tg_msg_url,
-                    tracks=details.tracks,
-                    cue_status=cue_status,
-                    published_at=utc_now_iso(),
-                )
-            )
-            self.store.mark_tracklist_seen(
-                tracklist_id=details.id,
-                url=details.url,
-                title=details.title,
-                status="published",
-            )
-            if not has_audio or not has_tc:
-                self.store.save_tracked_release(
-                    TrackedRelease(
+            has_audio = len(audio_paths) > 0
+            has_tc = has_tracklist_timecodes(details.tracks)
+            with self.store.transaction():
+                self.store.save_history_record(
+                    PublishedRecord(
+                        id=job.id,
                         tracklist_id=details.id,
-                        url=details.url,
+                        tracklist_url=details.url,
                         title=details.title,
                         performer=details.performer,
+                        genres=details.genres,
+                        date=details.date,
                         artwork_url=eff_art,
-                        has_audio=has_audio,
-                        has_timecodes=has_tc,
-                        telegram_message_id=tg_res.get("audioMessageId") or tg_msg_id,
+                        format=job.format,
+                        bitrate_kbps=media["bitrate_kbps"],
+                        file_size_bytes=total_size_bytes,
+                        duration_seconds=media["duration_seconds"],
+                        track_count=len(details.tracks),
+                        source_platform=media["source_platform"],
+                        publish_mode=job.publish_mode,
+                        telegram_channel_id=tg_res["channelId"],
+                        telegram_message_id=tg_msg_id,
+                        telegram_photo_message_id=tg_res.get("photoMessageId"),
                         telegram_audio_message_id=tg_res.get("audioMessageId"),
                         telegram_tracklist_target=tg_res.get("tracklistTarget"),
-                        updated_at=utc_now_iso(),
+                        telegram_message_url=tg_msg_url,
+                        tracks=details.tracks,
+                        cue_status=cue_status,
+                        published_at=utc_now_iso(),
                     )
                 )
-            else:
-                self.store.remove_tracked_release(details.id)
-
-        for temp_f in (*audio_paths, media["cover_hq_path"], media["thumb_path"]):
-            if temp_f:
-                Path(temp_f).unlink(missing_ok=True)
-        return tg_msg_id, tg_msg_url
+                self.store.mark_tracklist_seen(
+                    tracklist_id=details.id,
+                    url=details.url,
+                    title=details.title,
+                    status="published",
+                )
+                if not has_audio or not has_tc:
+                    self.store.save_tracked_release(
+                        TrackedRelease(
+                            tracklist_id=details.id,
+                            url=details.url,
+                            title=details.title,
+                            performer=details.performer,
+                            artwork_url=eff_art,
+                            has_audio=has_audio,
+                            has_timecodes=has_tc,
+                            telegram_message_id=tg_res.get("audioMessageId")
+                            or tg_msg_id,
+                            telegram_audio_message_id=tg_res.get("audioMessageId"),
+                            telegram_tracklist_target=tg_res.get("tracklistTarget"),
+                            updated_at=utc_now_iso(),
+                        )
+                    )
+                else:
+                    self.store.remove_tracked_release(details.id)
+            return tg_msg_id, tg_msg_url
+        finally:
+            for temp_f in (*audio_paths, media["cover_hq_path"], media["thumb_path"]):
+                if temp_f:
+                    Path(temp_f).unlink(missing_ok=True)
 
     def _handle_job_rate_limit(
         self, job: PublishJob, origin_status: str, exc: RateLimitError
