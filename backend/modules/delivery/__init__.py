@@ -20,6 +20,7 @@ from .formatting import (
     genre_hashtags,
     has_tracklist_timecodes,
     split_telegram_chunks,
+    truncate_telegram_html,
 )
 from .post_manager import (
     _safe_edit_caption,
@@ -59,5 +60,6 @@ __all__ = [
     "split_telegram_chunks",
     "telegram_multipart_upload",
     "telegram_request",
+    "truncate_telegram_html",
     "update_published_telegram_post",
 ]
