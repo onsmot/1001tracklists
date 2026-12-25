@@ -511,7 +511,8 @@ class ScraperClient:
         try:
             with self.role_scope("collector"):
                 return self._enrich_homepage_ajax_inner(html, existing, cap, max_pages)
-        except Exception:
+        except Exception as exc:
+            logger.warning("Homepage AJAX enrichment failed, using %d initial items: %s", len(existing), exc)
             return existing
 
     def _enrich_homepage_ajax_inner(
@@ -569,7 +570,8 @@ class ScraperClient:
                 pos += len(frag_items)
                 last_id = next_last
             return collected
-        except Exception:
+        except Exception as exc:
+            logger.warning("Homepage AJAX pagination stopped early, keeping %d initial items: %s", len(existing), exc)
             return existing
 
     def fetch_latest_tracklists(
@@ -597,8 +599,14 @@ class ScraperClient:
                     if archive_filtered
                     else genre_items
                 )
-            except Exception:
+            except Exception as exc:
                 if archive_filtered:
+                    logger.warning(
+                        "Genre listing scrape failed slug=%s, falling back to %d RSS items: %s",
+                        clean_genre,
+                        len(archive_filtered),
+                        exc,
+                    )
                     return archive_filtered
                 raise
 

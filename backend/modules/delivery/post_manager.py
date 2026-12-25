@@ -216,8 +216,9 @@ def update_published_telegram_post(
                 new_ids.append(old_ids[idx])
                 continue
             except Exception as exc:
-                logger.debug(
-                    "Could not edit comment chunk %s, sending new message: %s",
+                logger.warning(
+                    "Could not edit comment chunk chat=%s msg=%s, sending new message: %s",
+                    reply_chat,
                     old_ids[idx],
                     exc,
                 )

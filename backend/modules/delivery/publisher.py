@@ -13,6 +13,8 @@ from backend.core import (
     PublishedRecord,
     TelegramTracklistTarget,
     TracklistDetails,
+    inc_telegram_comment_dropped,
+    inc_telegram_forward_timeout,
 )
 
 from .bot_api import (
@@ -75,6 +77,21 @@ def _send_audio_parts(
     return first_msg_id
 
 
+def _classify_comment_error(exc: Exception) -> str:
+    msg = str(exc).lower()
+    if "can't parse entities" in msg or "parse entities" in msg:
+        return "html_parse"
+    if "forbidden" in msg or "403" in msg or "not enough rights" in msg:
+        return "forbidden"
+    if "too many requests" in msg or "429" in msg:
+        return "rate_limited"
+    if "bad request" in msg or "400" in msg:
+        return "bad_request"
+    if "timeout" in msg or "timed out" in msg or "connection" in msg:
+        return "network"
+    return "api_error"
+
+
 def _try_send_comment(
     *,
     token: str,
@@ -86,6 +103,7 @@ def _try_send_comment(
     if not tracklist_html or not anchor_id:
         return None
     if not linked_chat_id:
+        inc_telegram_comment_dropped("no_linked_chat")
         logger.warning(
             "Комментарий для поста %s пропущен: у канала не привязана группа обсуждений (linked_chat_id=None)",
             anchor_id,
@@ -93,6 +111,8 @@ def _try_send_comment(
         return None
     forwarded = wait_for_forward(anchor_id)
     if not forwarded:
+        inc_telegram_forward_timeout()
+        inc_telegram_comment_dropped("no_forward_id")
         logger.warning(
             "Таймаут ожидания автопересылки Telegram для поста %s — комментарий с треклистом не отправлен",
             anchor_id,
@@ -102,7 +122,14 @@ def _try_send_comment(
     try:
         return _send_comment_chunks(token, d_chat, d_msg, tracklist_html)
     except Exception as exc:
-        logger.warning("Не удалось отправить комментарий (%s): %s", d_chat, exc)
+        reason = _classify_comment_error(exc)
+        inc_telegram_comment_dropped(reason)
+        logger.warning(
+            "Не удалось отправить комментарий (%s, reason=%s): %s",
+            d_chat,
+            reason,
+            exc,
+        )
         return None
 
 
@@ -602,6 +629,7 @@ def attach_audio_to_published_post(
         # 2) Duplicate tracklist + 1001Tracklists link into the new audio's comments WITHOUT deleting cover comment.
         if tracklist_html:
             if not linked_chat_id:
+                inc_telegram_comment_dropped("no_linked_chat")
                 msg = (
                     f"Комментарий к позднему аудио ({first_audio_msg_id}) пропущен: "
                     "у канала не привязана группа обсуждений."
@@ -609,6 +637,7 @@ def attach_audio_to_published_post(
                 warnings.append(msg)
                 logger.warning("%s", msg)
             elif forward_resolver is None:
+                inc_telegram_comment_dropped("no_forward_id")
                 msg = (
                     f"Комментарий к позднему аудио ({first_audio_msg_id}) пропущен: "
                     "не настроен обработчик автопересылок."
@@ -624,10 +653,17 @@ def attach_audio_to_published_post(
                             token, d_chat, d_msg, tracklist_html
                         )
                     except Exception as exc:
-                        msg = f"Не удалось продублировать комментарий к аудио ({d_chat}): {exc}"
+                        reason = _classify_comment_error(exc)
+                        inc_telegram_comment_dropped(reason)
+                        msg = (
+                            f"Не удалось продублировать комментарий к аудио "
+                            f"({d_chat}, reason={reason}): {exc}"
+                        )
                         warnings.append(msg)
                         logger.warning("%s", msg)
                 else:
+                    inc_telegram_forward_timeout()
+                    inc_telegram_comment_dropped("no_forward_id")
                     msg = (
                         f"Таймаут ожидания автопересылки для позднего аудио "
                         f"({first_audio_msg_id}) — комментарий не отправлен."

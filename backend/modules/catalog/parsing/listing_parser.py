@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import xml.etree.ElementTree as ET
 from typing import Any
@@ -14,6 +15,8 @@ except ImportError:  # pragma: no cover
 from backend.core import GENRE_OPTIONS, TracklistSummary
 
 from .url_utils import clean_text, normalize_artwork_url
+
+logger = logging.getLogger("catalog.parser")
 
 
 def detect_platforms_from_classes(html_fragment: str) -> list[str]:
@@ -165,7 +168,8 @@ def parse_rss_tracklists_xml(xml_text: str) -> list[TracklistSummary]:
     seen_ids: set[str] = set()
     try:
         root = ET.fromstring(xml_text.strip())
-    except ET.ParseError:
+    except ET.ParseError as exc:
+        logger.warning("Failed to parse RSS tracklists XML: %s", exc)
         return results
 
     for item in root.findall(".//item"):

@@ -807,9 +807,17 @@ def download_and_prepare_audio(
                         "504",
                     )
                 )
-                if attempt >= 2 or not (
+                will_retry = attempt < 2 and (
                     is_transient or _is_retryable_strategy_error(last_err)
-                ):
+                )
+                logger.warning(
+                    "Audio download attempt %d failed platform=%s retry=%s: %s",
+                    attempt + 1,
+                    used_platform or "unknown",
+                    will_retry,
+                    last_err,
+                )
+                if not will_retry:
                     break
             finally:
                 if not downloaded_raw:
@@ -818,11 +826,17 @@ def download_and_prepare_audio(
         if downloaded_raw:
             break
 
+    from backend.core import inc_audio_download
+
     if not downloaded_raw or not downloaded_raw.exists():
+        lower_last = (last_err or "").lower()
+        outcome = "http_403" if "403" in lower_last else ("timeout" if "timeout" in lower_last or "timed out" in lower_last else "error")
+        inc_audio_download(used_platform or "unknown", outcome)
         clean_err = _format_download_error(
             last_err, used_platform, youtube_cookies_path
         )
         raise RuntimeError(f"Не удалось скачать аудио: {clean_err}")
+    inc_audio_download(used_platform or "unknown", "ok")
 
     return _transcode_audio(
         downloaded_raw=downloaded_raw,

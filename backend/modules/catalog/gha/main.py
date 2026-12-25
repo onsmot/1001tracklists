@@ -37,12 +37,17 @@ def _resolve_int_setting(
         try:
             return max(lo, min(hi, int(raw_env)))
         except ValueError:
-            pass
+            logger.warning("Invalid integer env %s=%r, ignoring", env_key, raw_env)
     if cfg_key in remote_cfg and remote_cfg.get(cfg_key) is not None:
         try:
             return max(lo, min(hi, int(remote_cfg[cfg_key])))
         except (TypeError, ValueError):
-            pass
+            logger.warning(
+                "Invalid integer remote config %s=%r, using default=%d",
+                cfg_key,
+                remote_cfg.get(cfg_key),
+                default,
+            )
     return default
 
 

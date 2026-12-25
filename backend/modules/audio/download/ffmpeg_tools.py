@@ -107,7 +107,12 @@ def probe_duration_seconds(file_path: Path) -> int:
         )
         val = float(res.stdout.strip())
         return max(1, round(val)) if math.isfinite(val) and val > 0 else 3600
-    except Exception:
+    except Exception as exc:
+        logger.warning(
+            "ffprobe failed for %s, falling back to 3600s duration: %s",
+            file_path.name,
+            exc,
+        )
         return 3600
 
 
