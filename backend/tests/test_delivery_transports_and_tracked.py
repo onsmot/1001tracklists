@@ -577,9 +577,12 @@ class TrackedReleasesTests(unittest.TestCase):
                             rel_no_tc, details_override=long_details
                         )
                     self.assertEqual(outcome, "updated")
-                    self.assertIn(
+                    self.assertEqual(
                         mock_upd.call_args.kwargs["target_placement"],
-                        ("audio_caption", "messages"),
+                        "audio_caption",
+                    )
+                    self.assertLessEqual(
+                        len(mock_upd.call_args.kwargs["full_caption_html"]), 1024
                     )
 
                     # run_tracked_releases_check_once honors should_stop and rate_limited and sleeps between items

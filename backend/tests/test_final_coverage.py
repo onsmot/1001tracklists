@@ -134,7 +134,6 @@ class MainLoopsEdgeTests(unittest.TestCase):
                 runner.run_tracked_releases_check_once.side_effect = RuntimeError(
                     "trk boom"
                 )
-                orig_wait = state.wake_event.wait
                 calls = [0]
 
                 def _stop_after_two(timeout: float | None = None) -> bool:
@@ -252,7 +251,6 @@ class MainLoopsEdgeTests(unittest.TestCase):
                     patch.object(main_mod, "_collector_enricher_loop"),
                 ):
                     self.assertEqual(main_mod.main(), 0)
-                self.assertIsNotNone(orig_wait)
             finally:
                 store.close()
 
@@ -274,17 +272,13 @@ class ResponsesEdgeTests(unittest.TestCase):
                 dist = Path(tmp) / "dist"
                 dist.mkdir()
 
-                # Invalid origin triggers ValueError in urlsplit
+                # Invalid origin triggers ValueError in real urlsplit
                 h, _ = _make_handler(
                     state=state,
                     dist_root=dist,
                     headers={"Origin": "http://[bad", "Host": "h"},
                 )
-                with patch(
-                    "backend.api.responses.urllib.parse.urlsplit",
-                    side_effect=ValueError("bad"),
-                ):
-                    self.assertIsNone(h.allowed_cors_origin())
+                self.assertIsNone(h.allowed_cors_origin())
 
                 # _drain_unread_body invalid int and oversized body
                 h2, _ = _make_handler(
@@ -846,20 +840,19 @@ class TrackedReleasesEdgeTests(unittest.TestCase):
                             mock_upd.call_args.kwargs["target_placement"],
                             "audio_caption",
                         )
-                        with patch(
-                            "backend.modules.pipeline.tracked.compact_tracks_text",
-                            return_value=("x" * 1100, 0),
-                        ):
-                            self.assertEqual(
-                                runner.process_tracked_release(
-                                    rel_l, details_override=long_tc
-                                ),
-                                "resolved",
-                            )
-                            self.assertEqual(
-                                mock_upd.call_args.kwargs["target_placement"],
-                                "messages",
-                            )
+                        self.assertEqual(
+                            runner.process_tracked_release(
+                                rel_l, details_override=long_tc
+                            ),
+                            "resolved",
+                        )
+                        self.assertEqual(
+                            mock_upd.call_args.kwargs["target_placement"],
+                            "audio_caption",
+                        )
+                        self.assertLessEqual(
+                            len(mock_upd.call_args.kwargs["full_caption_html"]), 1024
+                        )
 
                     # run_tracked_releases_check_once stops immediately when should_stop() turns True
                     calls = [0]

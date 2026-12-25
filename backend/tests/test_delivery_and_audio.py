@@ -236,15 +236,28 @@ class PostManagerTests(unittest.TestCase):
                     full_caption_html="<b>full</b>",
                 )
 
-        # Migrate messages -> audio_caption (deletes old comment messages)
+        # Migrate messages -> audio_caption (edits caption FIRST, then deletes old comments)
+        call_order: list[str] = []
+
+        def _fake_edit(*args, **kwargs):
+            call_order.append("edit")
+
+        def _fake_del(*args, **kwargs):
+            call_order.append("delete")
+            return len(args[2])
+
         with (
             patch.object(
                 post_manager,
                 "fetch_channel_chat_info",
                 return_value=("-100123", "-100999"),
             ),
-            patch.object(post_manager, "delete_telegram_messages") as mock_del,
-            patch.object(post_manager, "safe_edit_caption") as mock_edit,
+            patch.object(
+                post_manager, "delete_telegram_messages", side_effect=_fake_del
+            ) as mock_del,
+            patch.object(
+                post_manager, "safe_edit_caption", side_effect=_fake_edit
+            ) as mock_edit,
         ):
             res = post_manager.update_published_telegram_post(
                 token="tok",
@@ -254,8 +267,10 @@ class PostManagerTests(unittest.TestCase):
                 full_caption_html="y",
                 target_placement="audio_caption",
             )
+            self.assertEqual(call_order, ["edit", "delete"])
             mock_del.assert_called_once_with("tok", "-100999", [20, 21])
             mock_edit.assert_called_once()
+            self.assertEqual(res["deletedCommentCount"], 2)
             self.assertEqual(res["tracklistTarget"].placement, "audio_caption")
 
         # Update messages where edit fails -> sends new message

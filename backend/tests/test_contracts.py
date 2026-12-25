@@ -33,7 +33,7 @@ class ContractTests(unittest.TestCase):
         ts_entries = [
             {"slug": m.group(1), "label": m.group(2)}
             for m in re.finditer(
-                r"\{\s*slug:\s*'([^']*)'\s*,\s*label:\s*'([^']*)'\s*\}",
+                r"""\{\s*slug:\s*['"]([^'"]*)['"]\s*,\s*label:\s*['"]([^'"]*)['"]\s*\}""",
                 block_match.group(1),
             )
         ]

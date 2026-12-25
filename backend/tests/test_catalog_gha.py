@@ -270,12 +270,24 @@ class GhaEnrichTests(unittest.TestCase):
             },
         ]
         with (
-            patch.object(gha_enrich, "api_request", side_effect=responses),
+            patch.object(gha_enrich, "api_request", side_effect=responses) as mock_api,
             patch("time.sleep"),
         ):
             gha_enrich.run_enricher(
                 scraper, "https://vps.example", "tok", max_enrich=2, max_tracked=2
             )
+        self.assertEqual(mock_api.call_count, 4)
+        self.assertEqual(scraper.fetch_tracklist_details.call_count, 2)
+        first_job_payload = mock_api.call_args_list[1].args[4]
+        self.assertEqual(first_job_payload["jobId"], "job1")
+        self.assertIn("parse fail", first_job_payload["error"])
+        second_job_payload = mock_api.call_args_list[2].args[4]
+        self.assertEqual(second_job_payload["jobId"], "job2")
+        self.assertIn("details", second_job_payload)
+        self.assertEqual(mock_api.call_args_list[3].args[2], "GET")
+        self.assertEqual(
+            mock_api.call_args_list[3].args[3], "/api/internal/tracked/next?limit=2"
+        )
 
     def test_tracked_rate_limit_and_error_helpers(self) -> None:
         scraper = MagicMock()

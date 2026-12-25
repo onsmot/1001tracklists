@@ -453,39 +453,44 @@ class DownloaderUnitTests(unittest.TestCase):
                 self.assertIsNotNone(p)
 
             # Log target helper branches
-            downloader._log_download_target(
-                source=src_bbc,
-                yt_target=src_bbc.url,
-                is_youtube=False,
-                is_mixcloud=False,
-                is_bbc=True,
-                yt_ck=None,
-                mc_ck=None,
-                bbc_pid="m001abcd",
-                eff_proxy="",
-            )
-            downloader._log_download_target(
-                source=src_ht,
-                yt_target=src_ht.url,
-                is_youtube=False,
-                is_mixcloud=True,
-                is_bbc=False,
-                yt_ck=None,
-                mc_ck="/tmp/mc.txt",
-                bbc_pid=None,
-                eff_proxy="http://p:8080",
-            )
-            downloader._log_download_target(
-                source=src_ht,
-                yt_target=src_ht.url,
-                is_youtube=False,
-                is_mixcloud=False,
-                is_bbc=False,
-                yt_ck=None,
-                mc_ck=None,
-                bbc_pid=None,
-                eff_proxy="",
-            )
+            with self.assertLogs("audioPipeline", level="INFO") as logs_ctx:
+                downloader._log_download_target(
+                    source=src_bbc,
+                    yt_target=src_bbc.url,
+                    is_youtube=False,
+                    is_mixcloud=False,
+                    is_bbc=True,
+                    yt_ck=None,
+                    mc_ck=None,
+                    bbc_pid="m001abcd",
+                    eff_proxy="",
+                )
+                downloader._log_download_target(
+                    source=src_ht,
+                    yt_target=src_ht.url,
+                    is_youtube=False,
+                    is_mixcloud=True,
+                    is_bbc=False,
+                    yt_ck=None,
+                    mc_ck="/tmp/mc.txt",
+                    bbc_pid=None,
+                    eff_proxy="http://p:8080",
+                )
+                downloader._log_download_target(
+                    source=src_ht,
+                    yt_target=src_ht.url,
+                    is_youtube=False,
+                    is_mixcloud=False,
+                    is_bbc=False,
+                    yt_ck=None,
+                    mc_ck=None,
+                    bbc_pid=None,
+                    eff_proxy="",
+                )
+            joined = "\n".join(logs_ctx.output)
+            self.assertIn("m001abcd", joined)
+            self.assertIn("mixcloud", joined.lower())
+            self.assertEqual(len(logs_ctx.output), 3)
 
 
 if __name__ == "__main__":

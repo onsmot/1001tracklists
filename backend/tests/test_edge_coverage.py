@@ -321,19 +321,16 @@ class AudioHelpersEdgeTests(unittest.TestCase):
             security.validate_external_media_url("https://unknown.example/page")
         with self.assertRaises(ValueError):
             security.sanitize_job_file_id("!!!")
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as out:
             base = Path(tmp)
-            # Simulate path escaping download_dir
-            with patch.object(
-                Path, "resolve", side_effect=[Path("/outside/file.mp3"), base.resolve()]
-            ):
-                with self.assertRaises(ValueError):
-                    security.resolve_safe_download_path(base, "file.mp3")
+            outside = Path(out) / "file.mp3"
+            outside.write_bytes(b"secret")
+            link = base / "file.mp3"
+            link.symlink_to(outside)
+            with self.assertRaises(ValueError):
+                security.resolve_safe_download_path(base, "file.mp3")
         self.assertIsNone(security.is_safe_http_url("ftp://example.com/a.jpg"))
-        with patch.object(
-            security.urllib.parse, "urlsplit", side_effect=ValueError("bad")
-        ):
-            self.assertIsNone(security.is_safe_http_url("https://example.com/a.jpg"))
+        self.assertIsNone(security.is_safe_http_url("http://[bad/a.jpg"))
 
     def test_ffmpeg_tools_edges(self) -> None:
         # Timeout kills running command and closes pipes

@@ -387,18 +387,24 @@ class PostHandlersTests(unittest.TestCase):
                     ),
                     patch.object(
                         post_handlers,
+                        "build_telegram_post_texts",
+                        wraps=post_handlers.build_telegram_post_texts,
+                    ) as mock_build,
+                    patch.object(
+                        post_handlers,
                         "update_published_telegram_post",
                         return_value={
                             "channelId": "-100123",
                             "photoMessageId": 10,
                             "audioMessageId": 11,
+                            "deletedCommentCount": 2,
                             "tracklistTarget": TelegramTracklistTarget(
                                 chat_id="-100123",
                                 placement="audio_caption",
                                 message_ids=[11],
                             ),
                         },
-                    ),
+                    ) as mock_upd,
                 ):
                     code, upd = post_handlers.handle_update_post(
                         state,
@@ -418,6 +424,8 @@ class PostHandlersTests(unittest.TestCase):
                     )
                     self.assertEqual(code, 200)
                     self.assertEqual(upd["deletedCommentCount"], 2)
+                    self.assertEqual(mock_build.call_args.kwargs["title"], rec.title)
+                    self.assertTrue(mock_upd.call_args.kwargs["delete_old_comments"])
 
                 # Cue points validation & save with telegram update warning
                 code, _ = post_handlers.handle_save_cue_points(
