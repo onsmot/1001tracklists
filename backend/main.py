@@ -46,13 +46,51 @@ def _auto_register_webhook(state: SetCastServerState) -> None:
         logger.warning("Webhook registration skipped/warning: %s", exc)
 
 
+_WEBHOOK_CHECK_INTERVAL_S = 900.0
+
+
+def _ensure_webhook_registered(state: SetCastServerState) -> bool:
+    """Verify the active Telegram webhook URL and re-register if cleared or mismatched."""
+    base = state.public_base_url.rstrip("/")
+    if not base.startswith("https://"):
+        return False
+    token, _ = state.store.get_telegram_credentials()
+    if not token:
+        return False
+    expected_url = f"{base}/webhook/telegram"
+    try:
+        info = telegram_request(token, "getWebhookInfo", {}, timeout_s=15.0)
+    except Exception as exc:
+        logger.warning("Webhook watchdog getWebhookInfo failed: %s", exc)
+        return False
+    current_url = str((info or {}).get("url") or "").strip()
+    if current_url == expected_url:
+        return False
+    logger.warning(
+        "Telegram webhook URL mismatch (got=%r, expected=%r) — re-registering",
+        current_url,
+        expected_url,
+    )
+    _auto_register_webhook(state)
+    return True
+
+
 def _publisher_loop(state: SetCastServerState, stop_event: threading.Event) -> None:
     """Worker 3 (Publisher): strictly drains the head ``ready`` job in ``queue_order ASC``."""
     state.worker_running = True
     last_tracked_check = 0.0
+    last_webhook_check = time.monotonic()
     logger.info("Publisher thread started (strict queue_order ASC, head-of-line)")
     while not stop_event.is_set():
         try:
+            now_mono = time.monotonic()
+            if (now_mono - last_webhook_check) >= _WEBHOOK_CHECK_INTERVAL_S:
+                last_webhook_check = now_mono
+                try:
+                    _ensure_webhook_registered(state)
+                except Exception as exc:
+                    logger.warning("Webhook watchdog warning: %s", exc)
+
             did_work = state.runner.run_next_job()
             if did_work:
                 stop_event.wait(6.0)

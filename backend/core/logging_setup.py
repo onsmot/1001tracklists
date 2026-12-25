@@ -15,6 +15,9 @@ def configure_logging(level: str | None = None) -> None:
     global _CONFIGURED
     raw_level = (level or env_str("LOG_LEVEL", "INFO")).upper()
     resolved_level = getattr(logging, raw_level, logging.INFO)
+    # httpx logs full request URLs at INFO, which would expose Telegram bot tokens.
+    for name in ("httpx", "httpcore"):
+        logging.getLogger(name).setLevel(max(resolved_level, logging.WARNING))
     if _CONFIGURED:
         logging.getLogger().setLevel(resolved_level)
         return

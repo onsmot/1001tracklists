@@ -569,5 +569,150 @@ class CleanupAndRetryRegressionTests(unittest.TestCase):
                 store.close()
 
 
+class WebhookAndLoggingHardeningTests(unittest.TestCase):
+    def test_configure_logging_silences_httpx_and_httpcore(self) -> None:
+        import logging
+        from backend.core import configure_logging
+
+        root = logging.getLogger()
+        orig_level = root.level
+        orig_httpx = logging.getLogger("httpx").level
+        orig_httpcore = logging.getLogger("httpcore").level
+        try:
+            configure_logging("INFO")
+            self.assertGreaterEqual(logging.getLogger("httpx").level, logging.WARNING)
+            self.assertGreaterEqual(
+                logging.getLogger("httpcore").level, logging.WARNING
+            )
+            configure_logging("DEBUG")
+            self.assertGreaterEqual(logging.getLogger("httpx").level, logging.WARNING)
+        finally:
+            root.setLevel(orig_level)
+            logging.getLogger("httpx").setLevel(orig_httpx)
+            logging.getLogger("httpcore").setLevel(orig_httpcore)
+
+    def test_ensure_webhook_registered_restores_empty_url_and_skips_valid(self) -> None:
+        from backend import main as main_mod
+
+        state = MagicMock()
+        state.public_base_url = "https://setcast.example/"
+        state.webhook_secret = "sec"
+        state.store.get_telegram_credentials.return_value = ("tok", "-100123")
+
+        with (
+            patch.object(
+                main_mod,
+                "telegram_request",
+                return_value={"url": "https://setcast.example/webhook/telegram"},
+            ),
+            patch.object(main_mod, "_auto_register_webhook") as mock_reg,
+        ):
+            self.assertFalse(main_mod._ensure_webhook_registered(state))
+            mock_reg.assert_not_called()
+
+        with (
+            patch.object(main_mod, "telegram_request", return_value={"url": ""}),
+            patch.object(main_mod, "_auto_register_webhook") as mock_reg,
+        ):
+            self.assertTrue(main_mod._ensure_webhook_registered(state))
+            mock_reg.assert_called_once_with(state)
+
+    def test_audio_with_tracklist_does_not_post_into_channel_when_linked_chat_times_out(
+        self,
+    ) -> None:
+        from backend.modules.delivery import publisher as pub_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            audio = Path(tmp) / "mix.mp3"
+            audio.write_bytes(b"audio")
+            details = TracklistDetails(
+                id="ov1",
+                url="https://www.1001tracklists.com/tracklist/ov1/set.html",
+                title="DJ - Overflow",
+                performer="DJ",
+                set_title="Overflow",
+                tracks=[
+                    TrackItem(
+                        position=f"{i:02d}",
+                        cue_seconds=i * 60,
+                        cue_formatted=f"{i:02d}:00",
+                        title=f"Artist {i} - Very Long Track Title Extended Mix",
+                    )
+                    for i in range(1, 35)
+                ],
+            )
+            with (
+                patch.object(
+                    pub_mod, "fetch_channel_chat_info", return_value=("-1001", "-1009")
+                ),
+                patch.object(
+                    pub_mod, "telegram_multipart_upload", return_value={"message_id": 50}
+                ),
+                patch.object(pub_mod, "telegram_request") as mock_req,
+            ):
+                res = pub_mod.publish_to_telegram(
+                    token="tok",
+                    channel_id="@ch",
+                    details=details,
+                    audio_paths=[str(audio)],
+                    cover_hq_path=None,
+                    thumb_path=None,
+                    duration_seconds=3600,
+                    publish_mode="audio_with_tracklist",
+                    settings=AppSettings(),
+                    forward_resolver=lambda ch, mid: None,
+                )
+            self.assertIsNone(res["tracklistTarget"])
+            mock_req.assert_not_called()
+
+    def test_attach_audio_warns_when_forward_resolver_returns_none(self) -> None:
+        from backend.modules.delivery import publisher as pub_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            audio = Path(tmp) / "late.mp3"
+            audio.write_bytes(b"audio")
+            rec = _sample_record("messages", [20], audio_message_id=None)
+            rec.publish_mode = "photo_then_audio"
+            details = TracklistDetails(
+                id="tl1",
+                url=rec.tracklist_url,
+                title=rec.title,
+                performer=rec.performer,
+                set_title="Live Set",
+                tracks=[
+                    TrackItem(
+                        position="01",
+                        cue_seconds=0,
+                        cue_formatted="00:00",
+                        title="Track A",
+                    )
+                ],
+            )
+            with (
+                patch.object(
+                    pub_mod, "fetch_channel_chat_info", return_value=("-100123", "-100999")
+                ),
+                patch.object(
+                    pub_mod, "telegram_multipart_upload", return_value={"message_id": 88}
+                ),
+                patch.object(pub_mod, "safe_edit_caption"),
+            ):
+                res = pub_mod.attach_audio_to_published_post(
+                    token="tok",
+                    channel_id="-100123",
+                    record=rec,
+                    details=details,
+                    audio_paths=[str(audio)],
+                    thumb_path=None,
+                    duration_seconds=300,
+                    settings=AppSettings(),
+                    forward_resolver=lambda ch, mid: None,
+                )
+            self.assertTrue(
+                any("автопересылки" in w.lower() for w in res["warnings"]),
+                f"Expected forward timeout warning, got: {res['warnings']}",
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

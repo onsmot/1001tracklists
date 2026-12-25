@@ -385,12 +385,17 @@ def publish_to_telegram(
                 tracklist_html=tracklist_html,
                 wait_for_forward=wait_for_forward,
             )
-            if tracklist_target is None:
+            if tracklist_target is None and not linked_chat_id:
                 tracklist_target = _send_comment_chunks(
                     token,
                     numeric_channel_id or channel_id,
                     first_audio_msg_id,
                     tracklist_html,
+                )
+            elif tracklist_target is None:
+                logger.warning(
+                    "Не удалось отправить длинный треклист в комментарии для поста %s (пересылка не пришла); публикация в ленту канала пропущена.",
+                    first_audio_msg_id,
                 )
 
     else:
@@ -595,16 +600,38 @@ def attach_audio_to_published_post(
                     logger.warning("%s", msg)
 
         # 2) Duplicate tracklist + 1001Tracklists link into the new audio's comments WITHOUT deleting cover comment.
-        if tracklist_html and linked_chat_id and forward_resolver is not None:
-            forwarded = forward_resolver(numeric_channel_id, first_audio_msg_id)
-            if forwarded:
-                d_chat, d_msg = forwarded
-                try:
-                    next_target = _send_comment_chunks(
-                        token, d_chat, d_msg, tracklist_html
+        if tracklist_html:
+            if not linked_chat_id:
+                msg = (
+                    f"Комментарий к позднему аудио ({first_audio_msg_id}) пропущен: "
+                    "у канала не привязана группа обсуждений."
+                )
+                warnings.append(msg)
+                logger.warning("%s", msg)
+            elif forward_resolver is None:
+                msg = (
+                    f"Комментарий к позднему аудио ({first_audio_msg_id}) пропущен: "
+                    "не настроен обработчик автопересылок."
+                )
+                warnings.append(msg)
+                logger.warning("%s", msg)
+            else:
+                forwarded = forward_resolver(numeric_channel_id, first_audio_msg_id)
+                if forwarded:
+                    d_chat, d_msg = forwarded
+                    try:
+                        next_target = _send_comment_chunks(
+                            token, d_chat, d_msg, tracklist_html
+                        )
+                    except Exception as exc:
+                        msg = f"Не удалось продублировать комментарий к аудио ({d_chat}): {exc}"
+                        warnings.append(msg)
+                        logger.warning("%s", msg)
+                else:
+                    msg = (
+                        f"Таймаут ожидания автопересылки для позднего аудио "
+                        f"({first_audio_msg_id}) — комментарий не отправлен."
                     )
-                except Exception as exc:
-                    msg = f"Не удалось продублировать комментарий к аудио ({d_chat}): {exc}"
                     warnings.append(msg)
                     logger.warning("%s", msg)
     elif use_caption and first_audio_msg_id:
