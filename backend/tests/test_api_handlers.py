@@ -165,7 +165,7 @@ class AdminHandlersTests(unittest.TestCase):
                     admin_handlers.verify_telegram_webhook_secret(state, "wrong")
                 )
                 state.webhook_secret = ""
-                self.assertTrue(
+                self.assertFalse(
                     admin_handlers.verify_telegram_webhook_secret(state, "")
                 )
                 state.webhook_secret = "wh-secret"

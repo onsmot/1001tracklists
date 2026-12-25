@@ -430,10 +430,13 @@ class HttpApiTests(unittest.TestCase):
                 self.assertEqual(code, 200)
 
                 bot_tok = "123456:TEST_BOT_TOKEN_FOR_UNIT_TEST"
-                with patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": bot_tok}):
+                with (
+                    patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": bot_tok}),
+                    patch.object(state, "admin_chat_id", "111"),
+                ):
                     pairs = {
                         "auth_date": str(int(time.time())),
-                        "user": json.dumps({"id": 42, "username": "dj"}),
+                        "user": json.dumps({"id": 111, "username": "dj"}),
                     }
                     dcs = "\n".join(f"{k}={pairs[k]}" for k in sorted(pairs))
                     sk = hmac.new(

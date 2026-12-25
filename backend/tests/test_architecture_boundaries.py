@@ -140,34 +140,51 @@ class ArchitectureBoundariesTests(unittest.TestCase):
             tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
 
             for node in _iter_runtime_imports(tree):
-                if not isinstance(node, ast.ImportFrom):
-                    continue
-                tgt_parts = _resolve_target_parts(rel, node)
-                if not tgt_parts:
-                    continue
-                tgt_top = tgt_parts[0]
-                if tgt_top != src_top:
-                    if tgt_top == "modules":
-                        # Cross-layer imports must stop at backend.modules.<name>
-                        if len(tgt_parts) > 2:
+                target_lists: list[list[str]] = []
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        if alias.name.startswith("backend."):
+                            target_lists.append(alias.name.split(".")[1:])
+                else:
+                    tgt_parts = _resolve_target_parts(rel, node)
+                    if tgt_parts:
+                        target_lists.append(tgt_parts)
+                for tgt_parts in target_lists:
+                    tgt_top = tgt_parts[0]
+                    if tgt_top != src_top:
+                        if tgt_top == "modules":
+                            if len(tgt_parts) > 2:
+                                deep_imports.append(
+                                    f"{rel}:{node.lineno} imports backend.{'.'.join(tgt_parts)}"
+                                )
+                        elif len(tgt_parts) > 1:
                             deep_imports.append(
                                 f"{rel}:{node.lineno} imports backend.{'.'.join(tgt_parts)}"
                             )
-                    elif len(tgt_parts) > 1:
+                    elif (
+                        src_top == "modules"
+                        and src_mod
+                        and len(tgt_parts) >= 2
+                        and tgt_parts[1] != src_mod
+                        and len(tgt_parts) > 2
+                    ):
                         deep_imports.append(
                             f"{rel}:{node.lineno} imports backend.{'.'.join(tgt_parts)}"
                         )
-                elif (
-                    src_top == "modules"
-                    and src_mod
-                    and len(tgt_parts) >= 2
-                    and tgt_parts[1] != src_mod
+
+            for call in ast.walk(tree):
+                if (
+                    isinstance(call, ast.Call)
+                    and isinstance(call.func, ast.Attribute)
+                    and call.func.attr == "import_module"
+                    and call.args
+                    and isinstance(call.args[0], ast.Constant)
+                    and isinstance(call.args[0].value, str)
+                    and call.args[0].value.startswith("backend.")
                 ):
-                    # Cross-module imports inside backend/modules/ must stop at backend.modules.<name>
-                    if len(tgt_parts) > 2:
-                        deep_imports.append(
-                            f"{rel}:{node.lineno} imports backend.{'.'.join(tgt_parts)}"
-                        )
+                    deep_imports.append(
+                        f"{rel}:{call.lineno} dynamic import_module({call.args[0].value!r})"
+                    )
 
         self.assertEqual(
             deep_imports,

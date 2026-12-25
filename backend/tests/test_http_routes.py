@@ -88,6 +88,7 @@ class HttpRoutesTests(unittest.TestCase):
             enrich_mode="hybrid",
             allowed_origin="https://panel.example.com",
             webhook_secret="wh-sec",
+            admin_chat_id="7",
         )
         self.server = create_http_server("127.0.0.1", 0, self.state)
         self.port = self.server.server_address[1]
@@ -328,6 +329,15 @@ class HttpRoutesTests(unittest.TestCase):
                 headers={"X-Telegram-Init-Data": init_data},
             )
             self.assertEqual(code, 200)
+            unauth_init = _make_tg_init_data("123:ABC", user_id=999, username="stranger")
+            code_unauth, _, _ = _req(
+                self.port,
+                "PUT",
+                "/api/cue-points/tlcue1",
+                body={"tracks": []},
+                headers={"X-Telegram-Init-Data": unauth_init},
+            )
+            self.assertEqual(code_unauth, 403)
 
         code, body, _ = _req(
             self.port, "GET", "/api/cue-points/tlcue1", headers=self.admin_hdr

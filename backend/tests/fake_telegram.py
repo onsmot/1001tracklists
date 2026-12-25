@@ -63,20 +63,29 @@ class FakeTelegram:
             key = (chat_id, msg_id)
             if key not in self.messages:
                 raise RuntimeError("Telegram API (editMessageCaption): message not found")
-            self.messages[key]["caption"] = str(body.get("caption", ""))
+            caption = str(body.get("caption", ""))
+            if len(caption) > 1024:
+                raise RuntimeError("Telegram API (editMessageCaption): caption too long")
+            self.messages[key]["caption"] = caption
             return {"message_id": msg_id, "caption": self.messages[key]["caption"]}
         if method == "editMessageText":
             msg_id = int(body["message_id"])
             key = (chat_id, msg_id)
             if key not in self.messages:
                 raise RuntimeError("Telegram API (editMessageText): message not found")
-            self.messages[key]["text"] = str(body.get("text", ""))
+            text = str(body.get("text", ""))
+            if len(text) > 4096:
+                raise RuntimeError("Telegram API (editMessageText): message is too long")
+            self.messages[key]["text"] = text
             return {"message_id": msg_id, "text": self.messages[key]["text"]}
         if method == "sendMessage":
+            text = str(body.get("text", ""))
+            if len(text) > 4096:
+                raise RuntimeError("Telegram API (sendMessage): message is too long")
             msg_id = self.next_message_id
             self.next_message_id += 1
             self.messages[(chat_id, msg_id)] = {
-                "text": str(body.get("text", "")),
+                "text": text,
                 "caption": "",
             }
             return {"message_id": msg_id, "text": self.messages[(chat_id, msg_id)]["text"]}

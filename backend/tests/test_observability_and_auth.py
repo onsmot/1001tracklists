@@ -61,6 +61,11 @@ class AuthTests(unittest.TestCase):
         )
         self.assertIsNone(verify_telegram_init_data(expired, token))
 
+        future = _build_signed_init_data(
+            token, user={"id": 42}, auth_date=int(time.time()) + 3600
+        )
+        self.assertIsNone(verify_telegram_init_data(future, token))
+
         valid = _build_signed_init_data(token, user={"id": 42, "username": "dj"})
         self.assertIsNone(verify_telegram_init_data(valid, "wrong:TOKEN"))
         res = verify_telegram_init_data(valid, token)

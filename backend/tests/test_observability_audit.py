@@ -23,9 +23,10 @@ from backend.core import (
     inc_telegram_forward_saved,
     inc_tracked_check,
     record_publish_success,
+    redact_secrets,
     set_telegram_webhook_health,
 )
-from backend.modules.audio.download.ffmpeg_tools import probe_duration_seconds
+from backend.modules.audio.download.ffmpeg_tools import probe_duration_seconds, run_cmd
 from backend.modules.catalog.parsing.listing_parser import parse_rss_tracklists_xml
 from backend.modules.delivery.bot_api import (
     delete_telegram_messages,
@@ -118,7 +119,7 @@ class ObservabilityAuditTests(unittest.TestCase):
             code, payload = alerts.handle_grafana_alert(
                 fake_state, {"status": "firing", "title": "Test"}
             )
-        self.assertEqual(code, 200)
+        self.assertEqual(code, 502)
         self.assertFalse(payload["ok"])
         self.assertEqual(payload["delivered"], 1)
         self.assertEqual(payload["failed"], 1)
@@ -338,6 +339,185 @@ class ObservabilityAuditTests(unittest.TestCase):
             "setcast_last_publish_timestamp_seconds",
         ):
             self.assertIn(expected, text)
+
+    def test_alerts_truncation_and_unconfigured_skip_no_counter_loop(self) -> None:
+        many = [
+            {
+                "status": "firing",
+                "labels": {"alertname": f"Alert{i}"},
+                "annotations": {"summary": "test"},
+            }
+            for i in range(9)
+        ]
+        rendered = alerts.format_grafana_alert_telegram_html({"alerts": many})
+        self.assertIn("и ещё 3 алерт(ов)", rendered)
+
+        fake_state = SimpleNamespace(
+            store=SimpleNamespace(get_telegram_credentials=lambda: ("", "")),
+            admin_chat_id="",
+        )
+        with patch.object(alerts, "inc_alerts_delivery_failed") as mock_inc:
+            code, payload = alerts.handle_grafana_alert(fake_state, {"alerts": []})
+        self.assertEqual(code, 200)
+        self.assertEqual(payload.get("skipped"), "telegram_admin_unconfigured")
+        mock_inc.assert_not_called()
+
+    def test_redact_secrets_and_cookies_metric_filenames(self) -> None:
+        raw = "GET https://api.telegram.org/bot123456:ABC_def-99/getMe via http://user:secret@proxy:8080"
+        cleaned = redact_secrets(raw)
+        self.assertNotIn("123456:ABC_def-99", cleaned)
+        self.assertNotIn("user:secret", cleaned)
+        self.assertIn("bot<token>", cleaned)
+        self.assertIn("://<redacted>@proxy:8080", cleaned)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            data_dir = Path(tmpdir)
+            (data_dir / "youtube-cookies.txt").write_text("yt-cookie", encoding="utf-8")
+            (data_dir / "mixcloud-cookies.txt").write_text("mc-cookie-data", encoding="utf-8")
+            sizes = metrics._measure_storage_bytes(data_dir)
+            self.assertEqual(
+                sizes["cookies"], len("yt-cookie") + len("mc-cookie-data")
+            )
+
+    def test_run_cmd_drains_large_stderr_and_redacts_proxy_creds(self) -> None:
+        import sys
+
+        run_cmd(
+            [sys.executable, "-c", "import sys; sys.stderr.write('x' * 131072)"],
+            timeout_s=10,
+            on_stdout_line=None,
+        )
+        with self.assertRaises(RuntimeError) as ctx:
+            run_cmd(
+                [
+                    sys.executable,
+                    "-c",
+                    "import sys; sys.stderr.write('http://alice:pw123@p:8080'); sys.exit(1)",
+                ],
+                timeout_s=10,
+                on_stdout_line=None,
+            )
+        self.assertNotIn("alice:pw123", str(ctx.exception))
+        self.assertIn("://<redacted>@p:8080", str(ctx.exception))
+
+    def test_grafana_logs_component_variable_covers_real_loggers(self) -> None:
+        import json
+        import re
+
+        root = Path(__file__).resolve().parent.parent.parent
+        backend_loggers = set()
+        for py_file in (root / "backend").rglob("*.py"):
+            if "tests" in py_file.parts:
+                continue
+            for m in re.finditer(
+                r'getLogger\(["\']([^"\']+)["\']\)',
+                py_file.read_text(encoding="utf-8", errors="ignore"),
+            ):
+                backend_loggers.add(m.group(1))
+        dashboard = json.loads(
+            (
+                root
+                / "deploy/monitoring/grafana/provisioning/dashboards/json/setcast-logs.json"
+            ).read_text(encoding="utf-8")
+        )
+        comp_var = next(
+            v for v in dashboard["templating"]["list"] if v["name"] == "component"
+        )
+        listed = {c.strip() for c in comp_var["query"].split(",") if c.strip()}
+        self.assertEqual(sorted(backend_loggers - listed), [])
+
+    def test_tracked_preserves_manual_cue_points_and_retry_external_mode(self) -> None:
+        from backend.core import PublishedRecord, TrackItem, TrackedRelease, TracklistDetails
+        from backend.modules.pipeline import JobRunner
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = LocalStore(Path(tmpdir))
+            try:
+                scraper = MagicMock()
+                runner = JobRunner(store=store, scraper=scraper)
+                rec = PublishedRecord(
+                    id="job_1",
+                    tracklist_id="tl_man",
+                    tracklist_url="https://www.1001tracklists.com/tracklist/tl_man/set.html",
+                    title="Manual Set",
+                    performer="DJ",
+                    genres="House",
+                    artwork_url="",
+                    format="mp3",
+                    bitrate_kbps=192,
+                    file_size_bytes=100,
+                    duration_seconds=3600,
+                    track_count=1,
+                    source_platform="soundcloud",
+                    published_at="2026-01-01T00:00:00Z",
+                    cue_status="manual",
+                    telegram_channel_id="-1001",
+                    telegram_audio_message_id=10,
+                    tracks=[
+                        TrackItem(
+                            position="01",
+                            cue_seconds=60,
+                            cue_formatted="01:00",
+                            title="Manual Track",
+                        )
+                    ],
+                )
+                store.save_history_record(rec)
+                store.save_cue_points(
+                    "tl_man",
+                    tracks=rec.tracks,
+                    cue_status="manual",
+                    source="admin",
+                )
+                rel = TrackedRelease(
+                    tracklist_id="tl_man",
+                    url=rec.tracklist_url,
+                    title=rec.title,
+                    performer=rec.performer,
+                    artwork_url="",
+                    has_audio=True,
+                    has_timecodes=False,
+                    updated_at="2026-01-01T00:00:00Z",
+                )
+                store.save_tracked_release(rel)
+                scraped_details = TracklistDetails(
+                    id="tl_man",
+                    url=rec.tracklist_url,
+                    title="Manual Set",
+                    performer="DJ",
+                    set_title="Manual Set",
+                    tracks=[
+                        TrackItem(
+                            position="01",
+                            cue_seconds=120,
+                            cue_formatted="02:00",
+                            title="Scraped Track",
+                        )
+                    ],
+                )
+                with patch.object(
+                    store, "get_telegram_credentials", return_value=("tok", "-1001")
+                ):
+                    outcome = runner.process_tracked_release(
+                        rel, details_override=scraped_details, allow_remote_scrape=False
+                    )
+                self.assertEqual(outcome, "resolved")
+                updated = store.get_history_record("tl_man")
+                self.assertIsNotNone(updated)
+                assert updated is not None
+                self.assertEqual(updated.tracks[0].title, "Manual Track")
+                self.assertEqual(updated.cue_status, "manual")
+
+                job = runner.enqueue_publish_job(
+                    tracklist_url="https://www.1001tracklists.com/tracklist/tl_ext/set.html",
+                    initial_status="failed",
+                )
+                retried = runner.retry_job(job.id, external_mode=True)
+                self.assertIsNotNone(retried)
+                assert retried is not None
+                self.assertEqual(retried.status, "discovered")
+            finally:
+                store.close()
 
 
 if __name__ == "__main__":
