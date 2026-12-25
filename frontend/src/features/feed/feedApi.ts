@@ -26,6 +26,7 @@ export async function fetchTracklists(params: {
 	genre: string;
 	onlyAudio: boolean;
 	forceRefresh?: boolean;
+	signal?: AbortSignal;
 }): Promise<{
 	items: TracklistSummary[];
 	updatedAt: string | null;
@@ -35,7 +36,10 @@ export async function fetchTracklists(params: {
 	if (params.genre) qs.set("genre", params.genre);
 	qs.set("onlyAudio", params.onlyAudio ? "1" : "0");
 	if (params.forceRefresh) qs.set("refresh", "1");
-	return apiFetch(`/api/tracklists?${qs.toString()}`, { method: "GET" });
+	return apiFetch(`/api/tracklists?${qs.toString()}`, {
+		method: "GET",
+		signal: params.signal,
+	});
 }
 
 export async function inspectTracklist(

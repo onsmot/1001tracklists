@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
 	type AppSettings,
 	DEFAULT_SETTINGS,
@@ -137,6 +137,29 @@ export function useWorkspaceData(authenticated: boolean, activeTab: NavTab) {
 	);
 	const hasActiveJobs = activeJobsCount > 0;
 
+	const prevActiveIdsRef = useRef<Set<string>>(new Set());
+
+	useEffect(() => {
+		if (!authenticated) {
+			prevActiveIdsRef.current = new Set();
+			return;
+		}
+		const prevActive = prevActiveIdsRef.current;
+		const nextActive = new Set<string>();
+		let newlyCompleted = false;
+		for (const j of jobs) {
+			if (j.status !== "completed" && j.status !== "failed") {
+				nextActive.add(j.id);
+			} else if (j.status === "completed" && prevActive.has(j.id)) {
+				newlyCompleted = true;
+			}
+		}
+		prevActiveIdsRef.current = nextActive;
+		if (newlyCompleted) {
+			refreshHistory();
+		}
+	}, [authenticated, jobs, refreshHistory]);
+
 	useEffect(() => {
 		if (!authenticated || activeTab !== "history") return;
 		refreshHistory();
@@ -146,12 +169,9 @@ export function useWorkspaceData(authenticated: boolean, activeTab: NavTab) {
 		if (!authenticated || (!hasActiveJobs && activeTab !== "jobs")) return;
 		const timer = setInterval(() => {
 			refreshJobs();
-			if (hasActiveJobs) {
-				refreshHistory();
-			}
 		}, 3500);
 		return () => clearInterval(timer);
-	}, [authenticated, hasActiveJobs, activeTab, refreshJobs, refreshHistory]);
+	}, [authenticated, hasActiveJobs, activeTab, refreshJobs]);
 
 	const upsertJob = useCallback((job: PublishJob, stats?: QueueStats) => {
 		setJobs((prev) => [job, ...prev.filter((j) => j.id !== job.id)]);

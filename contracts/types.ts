@@ -9,7 +9,7 @@ export type AudioPlatform =
 	| "spotify"
 	| "direct";
 
-/** Полнота таймкодов треклиста. */
+/** Полнота таймкодов треклиста (в Prometheus-метриках `none` нормализуется в label `missing`). */
 export type CueStatus = "none" | "partial" | "complete" | "manual";
 
 /** Ссылка на источник аудио, найденная на 1001Tracklists или внешним поиском. */
@@ -126,6 +126,8 @@ export interface PublishJob {
 	retryCount?: number;
 	maxRetries?: number;
 	nextRetryAt?: string;
+	enrichRateLimitHits?: number;
+	enrichPreferLocal?: boolean;
 	createdAt: string;
 	updatedAt: string;
 }

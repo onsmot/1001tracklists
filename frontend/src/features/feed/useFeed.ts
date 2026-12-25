@@ -19,9 +19,13 @@ export function useFeed(authenticated: boolean) {
 	const [feedLoading, setFeedLoading] = useState(true);
 	const [feedError, setFeedError] = useState<string | null>(null);
 	const feedRequestKeyRef = useRef(0);
+	const abortControllerRef = useRef<AbortController | null>(null);
 
 	const loadFeed = useCallback(
 		async (genre: string, audioFilter: boolean, forceRefresh = false) => {
+			abortControllerRef.current?.abort();
+			const controller = new AbortController();
+			abortControllerRef.current = controller;
 			const reqKey = ++feedRequestKeyRef.current;
 			setFeedLoading(true);
 			setFeedError(null);
@@ -31,12 +35,19 @@ export function useFeed(authenticated: boolean) {
 					genre,
 					onlyAudio: audioFilter,
 					forceRefresh,
+					signal: controller.signal,
 				});
 				if (reqKey !== feedRequestKeyRef.current) return;
 				setReleases(data.items);
 				setFeedUpdatedAt(data.updatedAt);
 			} catch (err) {
-				if (reqKey !== feedRequestKeyRef.current) return;
+				if (
+					controller.signal.aborted ||
+					(err instanceof DOMException && err.name === "AbortError") ||
+					reqKey !== feedRequestKeyRef.current
+				) {
+					return;
+				}
 				setFeedError(
 					err instanceof Error
 						? err.message
@@ -61,6 +72,9 @@ export function useFeed(authenticated: boolean) {
 	useEffect(() => {
 		if (!authenticated) return;
 		void loadFeed(selectedGenre, onlyAudio);
+		return () => {
+			abortControllerRef.current?.abort();
+		};
 	}, [authenticated, selectedGenre, onlyAudio, loadFeed]);
 
 	const filteredReleases = useMemo(() => {
