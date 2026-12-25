@@ -388,3 +388,88 @@ class BrowserFallbackTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 sc._http_request("GET", "https://www.1001tracklists.com/", {})
             self.assertEqual(fake_cffi.request.call_count, 1)
+
+    def test_remote_camoucat_sidecar_availability_and_fetch(self) -> None:
+        import json
+
+        from backend.modules.catalog.scraping import browser_fetcher
+
+        url = "https://www.1001tracklists.com/tracklist/svjxzb9/test-set.html"
+        proxy = "http://100.102.210.104:8080"
+        with patch.dict(
+            os.environ,
+            {
+                "ENABLE_BROWSER_FALLBACK": "1",
+                "CAMOUCAT_BASE_URL": "http://127.0.0.1:8191/",
+                "CAMOUCAT_AUTH_TOKEN": "tok-secret",
+            },
+            clear=False,
+        ):
+            with patch(
+                "backend.modules.catalog.scraping.browser_fetcher.importlib.util.find_spec",
+                return_value=None,
+            ):
+                self.assertTrue(is_browser_fallback_available())
+
+            fake_resp = MagicMock()
+            fake_resp.read.return_value = json.dumps(
+                {
+                    "status": 200,
+                    "final_url": url,
+                    "html": '<div class="tlpItem">Track 1</div>',
+                    "cookies": {"cf_clearance": "sidecar_cf", "guid": "g9"},
+                    "user_agent": "Mozilla/5.0 Firefox/135.0",
+                }
+            ).encode("utf-8")
+            fake_resp.__enter__.return_value = fake_resp
+            fake_resp.__exit__.return_value = False
+
+            with patch(
+                "backend.modules.catalog.scraping.browser_fetcher.urllib.request.urlopen",
+                return_value=fake_resp,
+            ) as mock_open:
+                status, final_url, html = fetch_html_with_browser(
+                    url, proxy_url=proxy, timeout_s=45.0
+                )
+            self.assertEqual(status, 200)
+            self.assertEqual(final_url, url)
+            self.assertIn("tlpItem", html)
+            req = mock_open.call_args.args[0]
+            self.assertEqual(req.full_url, "http://127.0.0.1:8191/fetch")
+            self.assertEqual(req.get_header("X-camoucat-token"), "tok-secret")
+            sess = browser_fetcher.get_last_browser_session_cookies(proxy_url=proxy)
+            self.assertEqual(sess["cookies"].get("cf_clearance"), "sidecar_cf")
+            self.assertEqual(sess["user_agent"], "Mozilla/5.0 Firefox/135.0")
+
+        with browser_fetcher._SESSION_LOCK:
+            browser_fetcher._LAST_SESSION.update(
+                {"cookies": {}, "user_agent": "", "proxy_url": "", "updated_at": 0.0}
+            )
+
+    def test_camoucat_geoip_precedence_and_service_validation(self) -> None:
+        from deploy import camoucat_service
+
+        proxy = {"server": "http://100.102.210.104:8080"}
+        with patch.dict(
+            os.environ, {"CAMOUCAT_GEOIP": "1", "CAMOUFOX_GEOIP": "0"}, clear=False
+        ):
+            self.assertTrue(_should_use_geoip(proxy))
+        with patch.dict(
+            os.environ, {"CAMOUCAT_GEOIP": "0", "CAMOUFOX_GEOIP": "1"}, clear=False
+        ):
+            self.assertFalse(_should_use_geoip(proxy))
+
+        self.assertEqual(
+            camoucat_service.validate_target_url(
+                "https://www.1001tracklists.com/tracklist/abc/set.html"
+            ),
+            "https://www.1001tracklists.com/tracklist/abc/set.html",
+        )
+        for bad in (
+            "http://127.0.0.1:8000/api/bootstrap",
+            "https://evil.example.com/",
+            "file:///etc/passwd",
+        ):
+            with self.assertRaises(ValueError):
+                camoucat_service.validate_target_url(bad)
+

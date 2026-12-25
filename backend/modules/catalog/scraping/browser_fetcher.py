@@ -15,11 +15,14 @@ GitHub Actions collector) keep working with zero extra dependencies.
 from __future__ import annotations
 
 import importlib.util
+import json
 import logging
+import os
 import re
 import threading
 import time
 import urllib.parse
+import urllib.request
 from typing import Any
 
 from backend.core import env_bool
@@ -58,10 +61,16 @@ _FATAL_PAGE_ERRORS = (
 )
 
 
+def _camoucat_base_url() -> str:
+    return (os.environ.get("CAMOUCAT_BASE_URL") or "").strip().rstrip("/")
+
+
 def is_browser_fallback_available() -> bool:
-    """Return ``True`` when Camoufox/Camoucat fallback is enabled and installed."""
+    """Return ``True`` when Camoucat/Camoufox fallback is enabled and configured or installed."""
     if not env_bool("ENABLE_BROWSER_FALLBACK", True):
         return False
+    if _camoucat_base_url():
+        return True
     return (
         importlib.util.find_spec("camoufox") is not None
         or importlib.util.find_spec("camoucat") is not None
@@ -216,12 +225,13 @@ def _import_camoufox():
 def _should_use_geoip(proxy_cfg: dict[str, str] | None) -> bool:
     """GeoIP is used only when a proxy is configured and explicitly enabled.
 
-    Default is OFF: a bare ``camoufox`` install without GeoIP extras would
-    otherwise fail at launch. Set ``CAMOUFOX_GEOIP=1`` in the container env
-    once the GeoIP database/dependency is present.
+    Checks ``CAMOUCAT_GEOIP`` first, falling back to legacy ``CAMOUFOX_GEOIP``.
+    Default is OFF so bare installs without GeoIP extras fail gracefully.
     """
     if proxy_cfg is None:
         return False
+    if (os.environ.get("CAMOUCAT_GEOIP") or "").strip():
+        return env_bool("CAMOUCAT_GEOIP", False)
     return env_bool("CAMOUFOX_GEOIP", False)
 
 
@@ -289,22 +299,81 @@ def _is_fatal_page_error(exc: Exception) -> bool:
     return any(k in msg for k in _FATAL_PAGE_ERRORS)
 
 
+def _fetch_html_via_sidecar(
+    base_url: str,
+    target_url: str,
+    *,
+    proxy_url: str = "",
+    timeout_s: float = 60.0,
+) -> tuple[int, str, str]:
+    endpoint = f"{base_url}/fetch"
+    payload = json.dumps(
+        {
+            "url": target_url,
+            "proxy_url": proxy_url,
+            "timeout_s": float(timeout_s),
+        }
+    ).encode("utf-8")
+    headers = {"Content-Type": "application/json"}
+    auth_token = (os.environ.get("CAMOUCAT_AUTH_TOKEN") or "").strip()
+    if auth_token:
+        headers["X-Camoucat-Token"] = auth_token
+    req = urllib.request.Request(endpoint, data=payload, headers=headers, method="POST")
+    http_timeout = max(20.0, float(timeout_s) + 20.0)
+    with urllib.request.urlopen(req, timeout=http_timeout) as resp:
+        raw = resp.read().decode("utf-8", errors="replace")
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise RuntimeError("Invalid JSON response from Camoucat service")
+    status = int(data.get("status") or 0)
+    final_url = str(data.get("final_url") or target_url)
+    html = str(data.get("html") or "")
+    cookies = data.get("cookies")
+    user_agent = str(data.get("user_agent") or "").strip()
+    if isinstance(cookies, dict) and cookies:
+        clean_cookies = {
+            str(k).strip(): str(v)
+            for k, v in cookies.items()
+            if str(k or "").strip() and str(v or "")
+        }
+        _save_browser_session_cookies(
+            cookies=clean_cookies,
+            user_agent=user_agent,
+            proxy_url=proxy_url,
+        )
+    return status, final_url, html
+
+
 def fetch_html_with_browser(
     target_url: str,
     *,
     proxy_url: str = "",
     timeout_s: float = 60.0,
 ) -> tuple[int, str, str]:
-    """Fetch *target_url* in Camoufox (virtual Xvfb display) and wait for Turnstile.
+    """Fetch *target_url* via remote Camoucat sidecar or local Camoucat/Camoufox.
 
-    Returns ``(status_code, final_url, html)``. Serialized with a module lock so
-    only one browser process runs at a time on the VPS. Captures resolved
-    session cookies (including ``cf_clearance`` and ``guid``) for safe reuse
-    via :func:`get_last_browser_session_cookies`.
+    When ``CAMOUCAT_BASE_URL`` is set, delegates to the dedicated Docker sidecar
+    service. Otherwise launches the local package inside a virtual Xvfb display.
+    Returns ``(status_code, final_url, html)`` and caches resolved session
+    cookies (including ``cf_clearance`` and ``guid``) for reuse by
+    :class:`~backend.modules.catalog.scraping.scraper.ScraperClient`.
     """
+    sidecar_url = _camoucat_base_url()
+    if sidecar_url:
+        return _fetch_html_via_sidecar(
+            sidecar_url,
+            target_url,
+            proxy_url=proxy_url,
+            timeout_s=timeout_s,
+        )
+
     Camoufox = _import_camoufox()
 
-    disable_coop = env_bool("CAMOUFOX_DISABLE_COOP", False)
+    disable_coop = (
+        env_bool("CAMOUCAT_DISABLE_COOP", False)
+        if (os.environ.get("CAMOUCAT_DISABLE_COOP") or "").strip()
+        else env_bool("CAMOUFOX_DISABLE_COOP", False)
+    )
     proxy_cfg = parse_proxy_for_playwright(proxy_url)
     kwargs: dict[str, Any] = {
         "headless": "virtual",

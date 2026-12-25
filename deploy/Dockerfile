@@ -44,12 +44,7 @@ RUN mkdir -p /app/bin/ytdlp-plugins/bgutil \
 
 COPY backend/requirements.txt /app/backend/requirements.txt
 RUN pip install --upgrade pip \
-    && pip install -r /app/backend/requirements.txt \
-    && apt-get update && apt-get install -y --no-install-recommends xvfb \
-    && pip install --no-cache-dir "camoufox[geoip]" \
-    && python3 -m playwright install-deps firefox \
-    && python3 -m camoufox fetch \
-    && rm -rf /var/lib/apt/lists/*
+    && pip install -r /app/backend/requirements.txt
 
 COPY backend/ /app/backend/
 COPY --from=frontend /app/frontend/dist /app/dist

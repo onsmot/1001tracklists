@@ -15,6 +15,29 @@ services:
         max-size: "20m"
         max-file: "5"
 
+  camoucat:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.camoucat
+    container_name: setcast-camoucat
+    hostname: camoucat
+    restart: unless-stopped
+    init: true
+    shm_size: "1gb"
+    ports:
+      - "127.0.0.1:8191:8191"
+    environment:
+      CAMOUCAT_HOST: "0.0.0.0"
+      CAMOUCAT_PORT: "8191"
+      CAMOUCAT_GEOIP: ${CAMOUCAT_GEOIP:-${CAMOUFOX_GEOIP:-}}
+      CAMOUCAT_DISABLE_COOP: ${CAMOUCAT_DISABLE_COOP:-${CAMOUFOX_DISABLE_COOP:-}}
+      CAMOUCAT_AUTH_TOKEN: ${CAMOUCAT_AUTH_TOKEN:-}
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
   setcast:
     build:
       context: ..
@@ -22,13 +45,14 @@ services:
     container_name: setcast
     restart: unless-stopped
     network_mode: host
-    shm_size: "1gb"
     depends_on:
       - bgutil
+      - camoucat
     env_file:
       - ../.env
     environment:
       BGUTIL_BASE_URL: http://127.0.0.1:4416
+      CAMOUCAT_BASE_URL: http://127.0.0.1:8191
       HOST: 127.0.0.1
       PORT: ${PORT:-8000}
       DATA_DIR: /app/data
