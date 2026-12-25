@@ -576,6 +576,72 @@ class ScraperUnitTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "HTTP 500"):
                 sc.fetch_tracklist_details(url)
 
+    def test_hourly_request_budget_blocks_and_slides(self) -> None:
+        sc = ScraperClient(hourly_budget=2)
+        now = [1000.0]
+        with patch.object(scraper_mod.time, "monotonic", side_effect=lambda: now[0]):
+            self.assertEqual(sc.hourly_budget_remaining(), 2)
+            self.assertEqual(sc.hourly_budget_wait_seconds(), 0.0)
+            sc._record_request_attempt()
+            now[0] = 1100.0
+            sc._record_request_attempt()
+            self.assertEqual(sc.hourly_budget_remaining(), 0)
+            self.assertAlmostEqual(sc.hourly_budget_wait_seconds(), 3500.0)
+            self.assertAlmostEqual(sc.rate_limit_remaining_seconds(), 3500.0)
+            self.assertIn("часовой лимит", sc._format_cooldown_message("тест"))
+
+            with self.assertRaises(RateLimitError):
+                sc.fetch_tracklist_details(
+                    "https://www.1001tracklists.com/tracklist/bgt1/set.html"
+                )
+
+            # Once the oldest request falls outside the 1-hour window, a slot opens.
+            now[0] = 4601.0
+            self.assertEqual(sc.hourly_budget_remaining(), 1)
+            self.assertEqual(sc.hourly_budget_wait_seconds(), 0.0)
+
+    def test_overuse_cooldown_escalates_45m_2h_3h(self) -> None:
+        sc = ScraperClient()
+        self.assertEqual(
+            sc._record_subpage_rate_limit("HTTP 403, limited due to overuse"),
+            45 * 60,
+        )
+        self.assertTrue(sc.had_recent_anti_bot(3600.0))
+        self.assertEqual(
+            sc._record_subpage_rate_limit("HTTP 403, limited due to overuse"),
+            120 * 60,
+        )
+        self.assertEqual(
+            sc._record_subpage_rate_limit("HTTP 403, limited due to overuse"),
+            180 * 60,
+        )
+        # Non-overuse challenge keeps gentler 15m step and does not shrink active overuse cooldown.
+        sc2 = ScraperClient()
+        self.assertEqual(sc2._record_subpage_rate_limit("Cloudflare Turnstile"), 15 * 60)
+
+    def test_proxy_circuit_breaker_trips_and_resets(self) -> None:
+        sc = ScraperClient(proxy_url="http://100.102.210.104:8080")
+        now = [2000.0]
+        with patch.object(scraper_mod.time, "monotonic", side_effect=lambda: now[0]):
+            sc._record_proxy_error("enricher")
+            sc._record_proxy_error("enricher")
+            self.assertEqual(sc.rate_limit_remaining_seconds(), 0.0)
+
+            sc._record_proxy_error("enricher")
+            self.assertAlmostEqual(sc.rate_limit_remaining_seconds(), 300.0)
+            self.assertIn("circuit-breaker", sc._format_cooldown_message("тест"))
+
+            # Repeated trip escalates to 10m
+            now[0] = 2400.0
+            for _ in range(3):
+                sc._record_proxy_error("enricher")
+            self.assertAlmostEqual(sc.rate_limit_remaining_seconds(), 600.0)
+
+            # Successful HTTP response via proxy resets consecutive errors and trip counter
+            sc._record_http_outcome("enricher", "proxy", 200, "<html>ok</html>")
+            self.assertEqual(sc._consecutive_proxy_errors, 0)
+            self.assertEqual(sc._proxy_breaker_trips, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

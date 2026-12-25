@@ -15,6 +15,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import deque
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
@@ -22,6 +23,16 @@ from typing import Any
 from backend.core import env_bool, redact_secrets
 
 logger = logging.getLogger("scraper")
+
+HOURLY_WINDOW_S = 3600.0
+DEFAULT_HOURLY_REQUEST_BUDGET = 12
+ANTI_BOT_RECENT_WINDOW_S = 3600.0
+POST_CAMOUFOX_REST_S = 5 * 60.0
+OVERUSE_COOLDOWN_STEPS_S = (45 * 60, 120 * 60, 180 * 60)
+CHALLENGE_COOLDOWN_STEPS_S = (15 * 60, 30 * 60, 60 * 60)
+PROXY_CIRCUIT_BREAKER_THRESHOLD = 3
+PROXY_CIRCUIT_BREAKER_BASE_S = 5 * 60.0
+PROXY_CIRCUIT_BREAKER_MAX_S = 10 * 60.0
 
 try:
     from curl_cffi import requests as cffi_requests  # type: ignore
@@ -73,7 +84,9 @@ from ..parsing import (  # noqa: F401 - re-exported for compatibility
 class ScraperClient:
     """Rate-limited 1001Tracklists HTTP client using curl_cffi (primary) + httpx fallback."""
 
-    def __init__(self, proxy_url: str = "") -> None:
+    def __init__(
+        self, proxy_url: str = "", hourly_budget: int = DEFAULT_HOURLY_REQUEST_BUDGET
+    ) -> None:
         self._proxy_url = ""
         self.set_proxy_url(proxy_url)
         self._lock = threading.Lock()
@@ -83,6 +96,13 @@ class ScraperClient:
         self._subpage_rate_limited_until = 0.0
         self._subpage_rate_limit_hits = 0
         self._last_anti_bot_reason = ""
+        self._last_anti_bot_at = 0.0
+        self._post_camoufox_rest_until = 0.0
+        self._hourly_budget = max(1, int(hourly_budget))
+        self._request_timestamps: deque[float] = deque()
+        self._consecutive_proxy_errors = 0
+        self._proxy_breaker_trips = 0
+        self._proxy_cooldown_until = 0.0
         self._listings_cache: dict[str, tuple[float, list[TracklistSummary]]] = {}
         self._details_cache: dict[str, tuple[float, TracklistDetails]] = {}
         self._rss_cache: tuple[float, list[TracklistSummary]] | None = None
@@ -105,6 +125,41 @@ class ScraperClient:
         finally:
             self._role_local.role = prev
 
+    def _prune_request_timestamps_locked(self, now: float) -> None:
+        cutoff = now - HOURLY_WINDOW_S
+        while self._request_timestamps and self._request_timestamps[0] <= cutoff:
+            self._request_timestamps.popleft()
+
+    def _record_request_attempt(self) -> None:
+        now = time.monotonic()
+        with self._metrics_lock:
+            self._prune_request_timestamps_locked(now)
+            self._request_timestamps.append(now)
+
+    def hourly_budget_remaining(self) -> int:
+        """Return remaining outgoing requests allowed in the current sliding 1-hour window."""
+        now = time.monotonic()
+        with self._metrics_lock:
+            self._prune_request_timestamps_locked(now)
+            return max(0, self._hourly_budget - len(self._request_timestamps))
+
+    def hourly_budget_wait_seconds(self) -> float:
+        """Return seconds until the next outgoing request slot opens in the 1-hour window."""
+        now = time.monotonic()
+        with self._metrics_lock:
+            self._prune_request_timestamps_locked(now)
+            if len(self._request_timestamps) < self._hourly_budget:
+                return 0.0
+            oldest = self._request_timestamps[0]
+            return max(0.0, (oldest + HOURLY_WINDOW_S) - now)
+
+    def had_recent_anti_bot(self, window_s: float = ANTI_BOT_RECENT_WINDOW_S) -> bool:
+        """Return True if a Turnstile, rate-limit, or overuse event occurred within *window_s*."""
+        last_at = self._last_anti_bot_at
+        if last_at <= 0.0:
+            return False
+        return (time.monotonic() - last_at) < max(0.0, float(window_s))
+
     def _record_http_outcome(
         self, role: str, route: str, status_code: int, body: str
     ) -> None:
@@ -120,19 +175,49 @@ class ScraperClient:
             outcome = "ok"
         else:
             outcome = "http_error"
+        now = time.monotonic()
         with self._metrics_lock:
             key = (role, route, outcome)
             self._req_counts[key] = self._req_counts.get(key, 0) + 1
+            if outcome in ("overuse", "rate_limit", "turnstile"):
+                self._last_anti_bot_at = now
+            if route == "proxy":
+                self._consecutive_proxy_errors = 0
+                self._proxy_breaker_trips = 0
 
     def _record_proxy_error(self, role: str) -> None:
+        now = time.monotonic()
+        trip_cooldown_s = 0.0
         with self._metrics_lock:
             key = (role, "proxy", "proxy_error")
             self._req_counts[key] = self._req_counts.get(key, 0) + 1
+            self._consecutive_proxy_errors += 1
+            if self._consecutive_proxy_errors >= PROXY_CIRCUIT_BREAKER_THRESHOLD:
+                self._proxy_breaker_trips = min(self._proxy_breaker_trips + 1, 2)
+                trip_cooldown_s = min(
+                    PROXY_CIRCUIT_BREAKER_MAX_S,
+                    PROXY_CIRCUIT_BREAKER_BASE_S * self._proxy_breaker_trips,
+                )
+                self._proxy_cooldown_until = max(
+                    self._proxy_cooldown_until, now + trip_cooldown_s
+                )
+                self._consecutive_proxy_errors = 0
+        if trip_cooldown_s > 0:
+            logger.warning(
+                "Proxy circuit-breaker tripped (%d consecutive errors, role=%s, via=%s); paused ~%sm",
+                PROXY_CIRCUIT_BREAKER_THRESHOLD,
+                role,
+                self.route_label(),
+                max(1, (int(trip_cooldown_s) + 59) // 60),
+            )
 
     def _record_camoufox_outcome(self, role: str, outcome: str) -> None:
+        now = time.monotonic()
         with self._metrics_lock:
             key = (role, outcome)
             self._camoufox_counts[key] = self._camoufox_counts.get(key, 0) + 1
+            if outcome in ("resolved", "blocked", "overuse"):
+                self._last_anti_bot_at = now
 
     def metrics_snapshot(self) -> dict[str, Any]:
         """Return a thread-safe copy of HTTP and Camoufox outcome counters."""
@@ -147,9 +232,29 @@ class ScraperClient:
         return mask_proxy_url(self._proxy_url) if self._proxy_url else "direct"
 
     def _format_cooldown_message(self, scope: str) -> str:
+        now = time.monotonic()
         rem_min = max(1, (int(self.rate_limit_remaining_seconds()) + 59) // 60)
-        if self._last_anti_bot_reason:
-            return f"1001Tracklists на паузе (~{rem_min} мин) после: {self._last_anti_bot_reason}."
+        if now < self._subpage_rate_limited_until:
+            if self._last_anti_bot_reason:
+                return f"1001Tracklists на паузе (~{rem_min} мин) после: {self._last_anti_bot_reason}."
+            return (
+                f"1001Tracklists временно ограничил {scope} "
+                f"(пауза ~{rem_min} мин, антибот-проверка)."
+            )
+        if now < self._proxy_cooldown_until:
+            return (
+                f"Прокси на паузе (~{rem_min} мин) после серии транспортных ошибок "
+                f"(circuit-breaker)."
+            )
+        if now < self._post_camoufox_rest_until:
+            return (
+                f"1001Tracklists на паузе (~{rem_min} мин) — отдых после обхода Camoufox."
+            )
+        if self.hourly_budget_wait_seconds() > 0:
+            return (
+                f"Достигнут часовой лимит запросов к 1001Tracklists "
+                f"({self._hourly_budget}/ч, пауза ~{rem_min} мин)."
+            )
         return (
             f"1001Tracklists временно ограничил {scope} "
             f"(пауза ~{rem_min} мин, антибот-проверка)."
@@ -331,6 +436,7 @@ class ScraperClient:
             else (_do_httpx if httpx is not None else None)
         )
         if runner is None:
+            self._record_request_attempt()
             code, final_u, body = _do_urllib()
             self._record_http_outcome(role, "direct", code, body)
             logger.info(
@@ -345,6 +451,7 @@ class ScraperClient:
 
         used_proxy = bool(self._proxy_url)
         route = "proxy" if used_proxy else "direct"
+        self._record_request_attempt()
         try:
             code, final_u, body = runner(used_proxy)
             self._record_http_outcome(role, route, code, body)
@@ -464,7 +571,7 @@ class ScraperClient:
         if cached and (time.monotonic() - cached[0]) < 15 * 60:
             return cached[1], ""
         is_home = target_url == "https://www.1001tracklists.com/"
-        if not is_home and time.monotonic() < self._subpage_rate_limited_until:
+        if not is_home and self.rate_limit_remaining_seconds() > 0:
             if cached:
                 return cached[1], ""
             raise RateLimitError(self._format_cooldown_message("запросы жанров"))
@@ -646,19 +753,29 @@ class ScraperClient:
         return merge_summary_lists(home_items, rss_items)
 
     def _record_subpage_rate_limit(self, reason: str = "") -> int:
-        self._subpage_rate_limit_hits = min(self._subpage_rate_limit_hits + 1, 4)
-        # Escalating cooldown so repeated hits let 1001Tracklists' IP overuse window expire cleanly:
-        # 15m -> 30m -> 60m -> 60m
-        cooldown_s = min(
-            60 * 60, (15 * 60) * (2 ** (self._subpage_rate_limit_hits - 1))
+        self._subpage_rate_limit_hits = min(self._subpage_rate_limit_hits + 1, 3)
+        is_overuse = "overuse" in (reason or "").lower()
+        steps = OVERUSE_COOLDOWN_STEPS_S if is_overuse else CHALLENGE_COOLDOWN_STEPS_S
+        # Overuse escalates 45m -> 2h -> 3h; other anti-bot hits escalate 15m -> 30m -> 60m.
+        cooldown_s = steps[min(self._subpage_rate_limit_hits - 1, len(steps) - 1)]
+        now = time.monotonic()
+        self._subpage_rate_limited_until = max(
+            self._subpage_rate_limited_until, now + cooldown_s
         )
-        self._subpage_rate_limited_until = time.monotonic() + cooldown_s
+        self._last_anti_bot_at = now
         if reason:
             self._last_anti_bot_reason = reason
         return cooldown_s
 
     def rate_limit_remaining_seconds(self) -> float:
-        return max(0.0, self._subpage_rate_limited_until - time.monotonic())
+        now = time.monotonic()
+        return max(
+            0.0,
+            self._subpage_rate_limited_until - now,
+            self._proxy_cooldown_until - now,
+            self._post_camoufox_rest_until - now,
+            self.hourly_budget_wait_seconds(),
+        )
 
     def fetch_tracklist_details(
         self, raw_url: str, force_refresh: bool = False
@@ -677,7 +794,7 @@ class ScraperClient:
                 }
             )
 
-        if time.monotonic() < self._subpage_rate_limited_until:
+        if self.rate_limit_remaining_seconds() > 0:
             if cached:
                 return cached[1]
             raise RateLimitError(
@@ -738,8 +855,12 @@ class ScraperClient:
                                 anti_bot_reason = ""
                                 self._apply_browser_session(self._proxy_url)
                                 self._record_camoufox_outcome(role, "resolved")
+                                self._post_camoufox_rest_until = max(
+                                    self._post_camoufox_rest_until,
+                                    time.monotonic() + POST_CAMOUFOX_REST_S,
+                                )
                                 logger.info(
-                                    "Camoufox resolved %s role=%s via=%s (len=%s, tlpItem=%s, cf_clearance=%s)",
+                                    "Camoufox resolved %s role=%s via=%s (len=%s, tlpItem=%s, cf_clearance=%s); resting %sm before next request",
                                     safe_url,
                                     role,
                                     via,
@@ -748,6 +869,7 @@ class ScraperClient:
                                     "yes"
                                     if self._cookies.get("cf_clearance")
                                     else "no",
+                                    int(POST_CAMOUFOX_REST_S // 60),
                                 )
                             else:
                                 actual_reason = b_reason or f"HTTP {b_status}"

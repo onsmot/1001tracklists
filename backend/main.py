@@ -4,6 +4,7 @@ Telegram webhook, strict Publisher thread, and Collector/Enricher scheduler."""
 from __future__ import annotations
 
 import logging
+import random
 import signal
 import threading
 import time
@@ -23,6 +24,17 @@ from backend.modules.pipeline import (
 from backend.storage import LocalStore
 
 logger = logging.getLogger("main")
+
+_ENRICHER_BASE_WAIT_RANGE_S = (60.0, 90.0)
+_ENRICHER_JITTER_RANGE_S = (15.0, 45.0)
+_TRACKED_SKIP_LOG_INTERVAL_S = 900.0
+
+
+def _enricher_wait_seconds() -> float:
+    """Return calm pacing delay (60-90s base + 15-45s random jitter)."""
+    return random.uniform(*_ENRICHER_BASE_WAIT_RANGE_S) + random.uniform(
+        *_ENRICHER_JITTER_RANGE_S
+    )
 
 
 def _auto_register_webhook(state: SetCastServerState) -> None:
@@ -86,6 +98,7 @@ def _publisher_loop(state: SetCastServerState, stop_event: threading.Event) -> N
     """Worker 3 (Publisher): strictly drains the head ``ready`` job in ``queue_order ASC``."""
     state.worker_running = True
     last_tracked_check = 0.0
+    last_tracked_skip_log = 0.0
     last_webhook_check = 0.0
     logger.info("Publisher thread started (strict queue_order ASC, head-of-line)")
     while not stop_event.is_set():
@@ -119,24 +132,55 @@ def _publisher_loop(state: SetCastServerState, stop_event: threading.Event) -> N
                 and settings.tracked_max_per_run > 0
                 and (time.time() - last_tracked_check) >= tracked_interval_s
             ):
-                last_tracked_check = time.time()
-                try:
-                    state.runner.run_tracked_releases_check_once(
-                        allow_remote_scrape=(effective_mode != "external"),
-                        limit=settings.tracked_max_per_run,
-                        min_age_seconds=max(1, int(settings.tracked_min_age_hours or 6))
-                        * 3600,
-                        should_stop=lambda: (
-                            stop_event.is_set()
-                            or state.store.get_next_runnable_job(
-                                strict_head_of_line=True
-                            )
-                            is not None
-                        ),
-                        wait_fn=stop_event.wait,
+                skip_reason = ""
+                if effective_mode != "external":
+                    discovered_count = int(
+                        state.store.queue_stats().get("discovered", 0)
                     )
-                except Exception as exc:
-                    logger.warning("Tracked releases check warning: %s", exc)
+                    if discovered_count > 0:
+                        skip_reason = f"discovered={discovered_count}"
+                    elif state.scraper.rate_limit_remaining_seconds() > 0:
+                        rem_m = max(
+                            1,
+                            (int(state.scraper.rate_limit_remaining_seconds()) + 59)
+                            // 60,
+                        )
+                        skip_reason = f"scraper_cooldown~{rem_m}m"
+                    elif state.scraper.had_recent_anti_bot(3600.0):
+                        skip_reason = "recent_anti_bot_1h"
+                if skip_reason:
+                    if (
+                        last_tracked_skip_log == 0.0
+                        or (now_mono - last_tracked_skip_log)
+                        >= _TRACKED_SKIP_LOG_INTERVAL_S
+                    ):
+                        last_tracked_skip_log = now_mono
+                        logger.info(
+                            "Deferring Tracked check (%s) to avoid 1001Tracklists overuse",
+                            skip_reason,
+                        )
+                else:
+                    last_tracked_check = time.time()
+                    last_tracked_skip_log = 0.0
+                    try:
+                        state.runner.run_tracked_releases_check_once(
+                            allow_remote_scrape=(effective_mode != "external"),
+                            limit=settings.tracked_max_per_run,
+                            min_age_seconds=max(
+                                1, int(settings.tracked_min_age_hours or 6)
+                            )
+                            * 3600,
+                            should_stop=lambda: (
+                                stop_event.is_set()
+                                or state.store.get_next_runnable_job(
+                                    strict_head_of_line=True
+                                )
+                                is not None
+                            ),
+                            wait_fn=stop_event.wait,
+                        )
+                    except Exception as exc:
+                        logger.warning("Tracked releases check warning: %s", exc)
         except Exception as exc:
             logger.exception("Unexpected publisher loop error: %s", exc)
 
@@ -242,7 +286,7 @@ def _collector_enricher_loop(
                 ):
                     if state.runner.enrich_next_discovered_job(prefer_local_only=True):
                         state.wake_event.set()
-                        stop_event.wait(20.0)
+                        stop_event.wait(_enricher_wait_seconds())
                         continue
 
                 if dispatched_any or mode == "external":
@@ -281,7 +325,7 @@ def _collector_enricher_loop(
             # Local Enricher (Worker 2) — calm pacing, independent of Publisher downloads
             if state.runner.enrich_next_discovered_job():
                 state.wake_event.set()
-                stop_event.wait(20.0)
+                stop_event.wait(_enricher_wait_seconds())
                 continue
         except Exception as exc:
             logger.exception("Unexpected collector/enricher error: %s", exc)

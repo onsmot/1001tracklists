@@ -118,6 +118,7 @@ class MainLoopsEdgeTests(unittest.TestCase):
                 scraper = MagicMock()
                 scraper.proxy_url = ""
                 scraper.rate_limit_remaining_seconds.return_value = 0
+                scraper.had_recent_anti_bot.return_value = False
                 runner = MagicMock()
                 state = SetCastServerState(
                     store=store,

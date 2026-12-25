@@ -228,7 +228,10 @@ class BrowserFallbackTests(unittest.TestCase):
             m_browser.assert_called_once_with(
                 url, proxy_url="http://100.102.210.104:8080"
             )
-            self.assertEqual(sc.rate_limit_remaining_seconds(), 0.0)
+            rem = sc.rate_limit_remaining_seconds()
+            self.assertGreater(rem, 290.0)
+            self.assertLessEqual(rem, 300.0)
+            self.assertTrue(sc.had_recent_anti_bot(3600.0))
 
     def test_scraper_rate_limits_when_browser_fallback_still_blocked(self) -> None:
         url = "https://www.1001tracklists.com/tracklist/svjxzb9/test-set.html"
@@ -353,8 +356,9 @@ class BrowserFallbackTests(unittest.TestCase):
             self.assertEqual(imp, "firefox")
             self.assertIn("Firefox/128.0", ua)
 
-        # Next challenge on an uncached URL clears stale cf_clearance and restores chrome profile
+        # Next challenge on an uncached URL (after post-Camoufox rest) clears stale cf_clearance and restores chrome profile
         sc._details_cache.clear()
+        sc._post_camoufox_rest_until = 0.0
         with (
             patch.object(sc, "throttled_fetch", return_value=(206, url, mc_html)),
             patch(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import random
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -408,9 +409,15 @@ class TrackedReleasesMixin:
             if outcome == "rate_limited":
                 break
             if idx + 1 < len(due):
+                if (
+                    allow_remote_scrape
+                    and self.scraper.rate_limit_remaining_seconds() > 0
+                ):
+                    break
                 if should_stop is not None and should_stop():
                     break
+                delay_s = random.uniform(60.0, 120.0)
                 if wait_fn is not None:
-                    wait_fn(15.0)
+                    wait_fn(delay_s)
                 else:
-                    time.sleep(15.0)
+                    time.sleep(delay_s)

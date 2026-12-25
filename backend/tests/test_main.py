@@ -53,6 +53,8 @@ class MainModuleTests(unittest.TestCase):
                 state.store = store
                 state.wake_event = threading.Event()
                 state.effective_enrich_mode.return_value = "local"
+                state.scraper.rate_limit_remaining_seconds.return_value = 0
+                state.scraper.had_recent_anti_bot.return_value = False
                 stop = threading.Event()
 
                 def _side_effect_run() -> bool:
@@ -74,6 +76,32 @@ class MainModuleTests(unittest.TestCase):
                 self.assertEqual(state.runner.run_next_job.call_count, 2)
                 state.runner.run_tracked_releases_check_once.assert_called_once()
                 self.assertFalse(state.worker_running)
+
+                # Deferred when recent anti-bot event occurred within 1 hour
+                state.runner.reset_mock()
+                state.runner.run_next_job.side_effect = None
+                state.runner.run_next_job.return_value = False
+                state.scraper.had_recent_anti_bot.return_value = True
+                stop_ab = threading.Event()
+                with patch.object(
+                    state.wake_event, "wait", side_effect=lambda **_: stop_ab.set()
+                ):
+                    backend_main._publisher_loop(state, stop_ab)
+                state.runner.run_tracked_releases_check_once.assert_not_called()
+
+                # Deferred when discovered jobs are waiting in queue
+                state.scraper.had_recent_anti_bot.return_value = False
+                with patch.object(
+                    store, "queue_stats", return_value={"discovered": 2, "pending": 2}
+                ):
+                    stop_disc = threading.Event()
+                    with patch.object(
+                        state.wake_event,
+                        "wait",
+                        side_effect=lambda **_: stop_disc.set(),
+                    ):
+                        backend_main._publisher_loop(state, stop_disc)
+                state.runner.run_tracked_releases_check_once.assert_not_called()
             finally:
                 store.close()
 
@@ -113,7 +141,7 @@ class MainModuleTests(unittest.TestCase):
                     mock_c.assert_called_once()
                     mock_e.assert_called_once()
 
-                # Local mode polls collector & runs enricher
+                # Local mode polls collector & runs enricher with calm 75-135s wait
                 auto_state = store.get_auto_poll_state()
                 auto_state.last_poll_at = ""
                 store.save_auto_poll_state(auto_state)
@@ -124,16 +152,26 @@ class MainModuleTests(unittest.TestCase):
                 }
                 state.runner.enrich_next_discovered_job.return_value = True
                 stop2 = threading.Event()
+                waited: list[float] = []
+
+                def _record_wait(sec: float) -> bool:
+                    waited.append(sec)
+                    stop2.set()
+                    return True
+
                 with (
                     patch.object(
                         backend_main, "get_gha_dispatch_config", return_value=None
                     ),
-                    patch.object(stop2, "wait", side_effect=lambda *_: stop2.set()),
+                    patch.object(stop2, "wait", side_effect=_record_wait),
                 ):
                     backend_main._collector_enricher_loop(state, stop2)
                     state.runner.run_auto_poll_once.assert_called_once()
                     state.runner.enrich_next_discovered_job.assert_called_once()
                     self.assertTrue(state.wake_event.is_set())
+                    self.assertEqual(len(waited), 1)
+                    self.assertGreaterEqual(waited[0], 75.0)
+                    self.assertLessEqual(waited[0], 135.0)
 
                 # External mode without GHA waits passively
                 state.effective_enrich_mode.return_value = "external"

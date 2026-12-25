@@ -615,7 +615,10 @@ class TrackedReleasesTests(unittest.TestCase):
                             limit=2, min_age_seconds=3600
                         )
                     self.assertEqual(mock_proc.call_count, 2)
-                    mock_sleep.assert_called_once_with(15.0)
+                    mock_sleep.assert_called_once()
+                    sleep_s = mock_sleep.call_args.args[0]
+                    self.assertGreaterEqual(sleep_s, 60.0)
+                    self.assertLessEqual(sleep_s, 120.0)
             finally:
                 store.close()
 
