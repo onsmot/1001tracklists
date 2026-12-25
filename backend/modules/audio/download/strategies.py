@@ -152,7 +152,9 @@ def build_download_strategies(
             )
         return strategies
 
-    return [{"label": platform_kind, "cookies": None, "clients": None, "use_proxy": False}]
+    return [
+        {"label": platform_kind, "cookies": None, "clients": None, "use_proxy": False}
+    ]
 
 
 def inspect_youtube_cookies_file(file_path: str | Path) -> dict[str, Any]:
@@ -190,8 +192,12 @@ def inspect_youtube_cookies_file(file_path: str | Path) -> dict[str, Any]:
                 if name in YOUTUBE_AUTH_COOKIE_NAMES:
                     has_auth = True
     except OSError as exc:
-        logger.debug("Could not inspect YouTube cookies file %s: %s", cookies_path, exc)
-    return {"total_rows": total_rows, "youtube_rows": youtube_rows, "has_auth_cookies": has_auth}
+        logger.debug("Could not inspect YouTube cookies file %s: %s", file_path, exc)
+    return {
+        "total_rows": total_rows,
+        "youtube_rows": youtube_rows,
+        "has_auth_cookies": has_auth,
+    }
 
 
 def find_yt_dlp_cmd(root_dir: Path | None = None) -> list[str]:

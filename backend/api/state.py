@@ -10,28 +10,30 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from backend.core import SessionManager, mask_secret, verify_password
-from backend.core import env_str
-from backend.modules.pipeline import get_gha_dispatch_config
-from backend.modules.pipeline import JobRunner
-from backend.storage import LocalStore
-from backend.core import TrackItem
-from backend.modules.catalog import mask_proxy_url
-from backend.modules.catalog import ScraperClient
+from backend.core import (
+    SessionManager,
+    TrackItem,
+    env_str,
+    mask_secret,
+    normalize_chat_key,
+    verify_password,
+)
+from backend.modules.catalog import ScraperClient, mask_proxy_url
 from backend.modules.delivery import telegram_request
-from backend.core import normalize_chat_key
+from backend.modules.pipeline import JobRunner, get_gha_dispatch_config
+from backend.storage import LocalStore
 
 logger = logging.getLogger("api")
 
 
 def parse_tracks_from_payload(raw_tracks: Any) -> list[TrackItem]:
-    """Convert a JSON list of track dicts into validated :class:`~worker.models.TrackItem` objects.
+    """Convert a JSON list of track dicts into validated :class:`~backend.core.models.TrackItem` objects.
 
     Args:
         raw_tracks: Untrusted JSON field from an API request body.
 
     Returns:
-        List of non-empty :class:`~worker.models.TrackItem` instances with default positions.
+        List of non-empty :class:`~backend.core.models.TrackItem` instances with default positions.
     """
     if not isinstance(raw_tracks, list):
         return []
@@ -70,6 +72,11 @@ class SetCastServerState:
     telegram_meta_cache: dict[str, Any] = field(default_factory=dict)
     telegram_meta_checked_at: float = 0.0
     setup_lock: threading.Lock = field(default_factory=threading.Lock)
+    cue_analysis_lock: threading.Lock = field(default_factory=threading.Lock)
+    cue_analysis_jobs: dict[str, dict[str, Any]] = field(default_factory=dict)
+    media_signing_secret: str = field(
+        default_factory=lambda: __import__("secrets").token_hex(32)
+    )
 
     def effective_enrich_mode(self) -> str:
         """Return active enrich mode: SQLite UI override if set, otherwise ``ENRICH_MODE`` env."""
@@ -79,7 +86,9 @@ class SetCastServerState:
         """Return non-secret runtime info showing which source of truth is active."""
         settings = self.store.get_settings()
         env_clean = (self.enrich_mode or "local").strip().lower()
-        env_mode = env_clean if env_clean in ("hybrid", "external", "local") else "local"
+        env_mode = (
+            env_clean if env_clean in ("hybrid", "external", "local") else "local"
+        )
         eff_mode = settings.effective_enrich_mode(env_mode)
         eff_proxy = self.scraper.proxy_url or ""
         return {
@@ -88,7 +97,9 @@ class SetCastServerState:
             "envProxyConfigured": bool(self.env_proxy_url),
             "effectiveProxyMasked": mask_proxy_url(eff_proxy),
             "ghaDispatchConfigured": get_gha_dispatch_config() is not None,
-            "activeSource": "ui" if settings.enrich_mode in ("hybrid", "external", "local") else "env",
+            "activeSource": "ui"
+            if settings.enrich_mode in ("hybrid", "external", "local")
+            else "env",
         }
 
     def is_auth_configured(self) -> bool:
@@ -132,12 +143,12 @@ class SetCastServerState:
         Returns ``(http_status, error_message)`` where ``200`` indicates success.
         """
         if not self.ingest_secret:
-            return 503, "INGEST_SECRET не задан на сервере."
+            return 503, "INGEST_SECRET is not configured on the server."
         if not auth_header.startswith("Bearer "):
-            return 401, "Требуется заголовок Authorization: Bearer."
+            return 401, "Authorization: Bearer header is required."
         token = auth_header[7:].strip()
         if not token or not hmac.compare_digest(token, self.ingest_secret):
-            return 401, "Неверный INGEST_SECRET."
+            return 401, "Invalid INGEST_SECRET."
         return 200, ""
 
     def get_telegram_status(self, force: bool = False) -> dict[str, Any]:
@@ -152,7 +163,11 @@ class SetCastServerState:
             }
         now = time.time()
         with self.telegram_cache_lock:
-            if not force and self.telegram_meta_cache and (now - self.telegram_meta_checked_at) < 300:
+            if (
+                not force
+                and self.telegram_meta_cache
+                and (now - self.telegram_meta_checked_at) < 300
+            ):
                 return dict(self.telegram_meta_cache)
         status: dict[str, Any] = {
             "configured": True,
@@ -162,7 +177,9 @@ class SetCastServerState:
         }
         try:
             me = telegram_request(token, "getMe", {}, timeout_s=15.0)
-            chat = telegram_request(token, "getChat", {"chat_id": channel_id}, timeout_s=15.0)
+            chat = telegram_request(
+                token, "getChat", {"chat_id": channel_id}, timeout_s=15.0
+            )
             status["botUsername"] = me.get("username") or ""
             status["channelTitle"] = chat.get("title") or channel_id
             if chat.get("linked_chat_id"):
@@ -172,22 +189,48 @@ class SetCastServerState:
                 wh = telegram_request(token, "getWebhookInfo", {}, timeout_s=10.0)
                 if isinstance(wh, dict):
                     status["webhookUrl"] = str(wh.get("url") or "")
-                    status["webhookPendingCount"] = int(wh.get("pending_update_count") or 0)
+                    pending_cnt = int(wh.get("pending_update_count") or 0)
+                    status["webhookPendingCount"] = pending_cnt
                     if wh.get("last_error_message"):
                         status["webhookLastError"] = str(wh["last_error_message"])
+                    from backend.core import set_telegram_webhook_health
+
+                    expected_base = self.public_base_url.rstrip("/")
+                    if expected_base.startswith("https://"):
+                        set_telegram_webhook_health(
+                            status["webhookUrl"].strip()
+                            == f"{expected_base}/webhook/telegram",
+                            pending_cnt,
+                        )
             except Exception as wh_exc:
-                logger.debug("Failed to read Telegram webhook info: %s", wh_exc)
+                logger.warning("Failed to read Telegram webhook info: %s", wh_exc)
         except Exception as exc:
             status["connectionError"] = str(exc)
+            logger.warning("Telegram status check failed channel=%s: %s", channel_id, exc)
+            with self.telegram_cache_lock:
+                prev = self.telegram_meta_cache if isinstance(self.telegram_meta_cache, dict) else {}
+                for k in ("botUsername", "channelTitle", "linkedChatId", "numericChannelId"):
+                    if prev.get(k) and k not in status:
+                        status[k] = prev[k]
+                self.telegram_meta_cache = dict(status)
+                # Retry failed Telegram status checks after 30s instead of holding errors for 5 min.
+                self.telegram_meta_checked_at = now - 270.0
+            return status
         with self.telegram_cache_lock:
             self.telegram_meta_cache = dict(status)
             self.telegram_meta_checked_at = now
         return status
 
-    def is_authorized_tg_chat(self, chat_id: str | int, user_id: str | int | None = None) -> bool:
+    def is_authorized_tg_chat(
+        self, chat_id: str | int, user_id: str | int | None = None
+    ) -> bool:
         """Return ``True`` if a Telegram chat/user is allowed to issue webhook actions."""
         if self.admin_chat_id:
-            allowed_keys = {normalize_chat_key(x) for x in self.admin_chat_id.split(",") if x.strip()}
+            allowed_keys = {
+                normalize_chat_key(x)
+                for x in self.admin_chat_id.split(",")
+                if x.strip()
+            }
             if normalize_chat_key(chat_id) in allowed_keys:
                 return True
             if user_id is not None and normalize_chat_key(user_id) in allowed_keys:

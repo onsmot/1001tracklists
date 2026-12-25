@@ -1,0 +1,178 @@
+name: 1001tracklists
+
+services:
+  bgutil:
+    image: brainicism/bgutil-ytdlp-pot-provider:2.0.2
+    container_name: setcast-bgutil
+    hostname: bgutil
+    restart: unless-stopped
+    init: true
+    ports:
+      - "127.0.0.1:4416:4416"
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+  camoucat:
+    build:
+      context: ./services/camoucat
+      dockerfile: Dockerfile
+    container_name: setcast-camoucat
+    hostname: camoucat
+    restart: unless-stopped
+    init: true
+    shm_size: "1gb"
+    ports:
+      - "127.0.0.1:8191:8191"
+    environment:
+      CAMOUCAT_HOST: "0.0.0.0"
+      CAMOUCAT_PORT: "8191"
+      CAMOUCAT_GEOIP: ${CAMOUCAT_GEOIP:-${CAMOUFOX_GEOIP:-}}
+      CAMOUCAT_DISABLE_COOP: ${CAMOUCAT_DISABLE_COOP:-${CAMOUFOX_DISABLE_COOP:-}}
+      CAMOUCAT_AUTH_TOKEN: ${CAMOUCAT_AUTH_TOKEN:-}
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+  setcast:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: setcast
+    restart: unless-stopped
+    network_mode: host
+    depends_on:
+      - bgutil
+      - camoucat
+    env_file:
+      - .env
+    environment:
+      BGUTIL_BASE_URL: http://127.0.0.1:4416
+      CAMOUCAT_BASE_URL: http://127.0.0.1:8191
+      HOST: 127.0.0.1
+      PORT: ${PORT:-8000}
+      DATA_DIR: /app/data
+      DIST_DIR: /app/dist
+      MAX_PER_RUN: ${MAX_PER_RUN:-8}
+      SPLITTER_IMAGE: ${SPLITTER_IMAGE:-setcast-splitter:arm64}
+      SPLITTER_WORK_DIR: ${SPLITTER_WORK_DIR:-/tmp/plex_split_jobs}
+      SPLITTER_HOST_DIR: ${SPLITTER_HOST_DIR:-/tmp/plex_split_jobs}
+    volumes:
+      - setcast_data:/app/data
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /tmp/plex_split_jobs:/tmp/plex_split_jobs
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+  loki:
+    image: grafana/loki:3.3.2
+    container_name: setcast-loki
+    restart: unless-stopped
+    network_mode: host
+    command: ["-config.file=/etc/loki/local-config.yml"]
+    volumes:
+      - ./services/monitoring/loki/loki-config.yml:/etc/loki/local-config.yml:ro
+      - loki_data:/loki
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  promtail:
+    image: grafana/promtail:3.3.2
+    container_name: setcast-promtail
+    restart: unless-stopped
+    network_mode: host
+    depends_on:
+      - loki
+    command: ["-config.file=/etc/promtail/config.yml"]
+    volumes:
+      - ./services/monitoring/promtail/promtail-config.yml:/etc/promtail/config.yml:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - promtail_positions:/positions
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  prometheus:
+    image: prom/prometheus:v3.1.0
+    container_name: setcast-prometheus
+    restart: unless-stopped
+    network_mode: host
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=15d"
+      - "--web.listen-address=127.0.0.1:9090"
+      - "--web.enable-lifecycle"
+    volumes:
+      - ./services/monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  node-exporter:
+    image: prom/node-exporter:v1.8.2
+    container_name: setcast-node-exporter
+    restart: unless-stopped
+    network_mode: host
+    pid: host
+    command:
+      - "--web.listen-address=127.0.0.1:9100"
+      - "--path.rootfs=/host"
+    volumes:
+      - /:/host:ro,rslave
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  grafana:
+    image: grafana/grafana-oss:11.4.0
+    container_name: setcast-grafana
+    restart: unless-stopped
+    network_mode: host
+    depends_on:
+      - loki
+      - prometheus
+    environment:
+      GF_SERVER_HTTP_ADDR: "127.0.0.1"
+      GF_SERVER_HTTP_PORT: ${GRAFANA_PORT:-3001}
+      GF_SERVER_ROOT_URL: ${GRAFANA_ROOT_URL:-https://setcast.duckdns.org/logs/}
+      GF_SERVER_SERVE_FROM_SUB_PATH: "true"
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Set GRAFANA_ADMIN_PASSWORD in .env}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./services/monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  setcast_data:
+  loki_data:
+  promtail_positions:
+  prometheus_data:
+  grafana_data:

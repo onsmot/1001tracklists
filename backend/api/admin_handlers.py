@@ -8,6 +8,7 @@ from typing import Any
 
 from backend.core import hash_password
 from backend.modules.delivery import handle_telegram_update, telegram_request
+
 from .state import SetCastServerState
 
 
@@ -27,19 +28,19 @@ def handle_auth_post(
     if path == "/api/auth/setup":
         with state.setup_lock:
             if state.is_auth_configured():
-                return 409, {"error": "Пароль администратора уже задан."}
+                return 409, {"error": "Admin password is already configured."}
             pw = str(payload.get("password") or "")
             if len(pw) < 8:
-                return 400, {"error": "Пароль должен содержать минимум 8 символов."}
+                return 400, {"error": "Password must be at least 8 characters long."}
             state.store.set_admin_password_hash(hash_password(pw))
         token, exp = state.sessions.create()
         return 200, {"token": token, "expiresAt": exp, "mode": "password"}
 
     if not state.is_auth_configured():
-        return 409, {"error": "Требуется первичная настройка пароля администратора."}
+        return 409, {"error": "Initial admin password setup is required."}
     if not state.verify_admin_password(str(payload.get("password") or "")):
         time.sleep(0.35)
-        return 401, {"error": "Неверный пароль"}
+        return 401, {"error": "Invalid password"}
     token, exp = state.sessions.create()
     return 200, {"token": token, "expiresAt": exp, "mode": state.auth_mode()}
 
@@ -50,13 +51,15 @@ def handle_telegram_verify(
 ) -> tuple[int, dict[str, Any]]:
     channel_id = str(body.get("channelId") or "").strip()
     if not channel_id:
-        return 400, {"error": "Укажите Telegram Channel ID или @username."}
+        return 400, {"error": "Specify a Telegram Channel ID or @username."}
     token, _ = state.store.get_telegram_credentials()
     if not token:
-        return 400, {"error": "TELEGRAM_BOT_TOKEN не задан в .env на сервере."}
+        return 400, {"error": "TELEGRAM_BOT_TOKEN is not set in server .env."}
     try:
         me = telegram_request(token, "getMe", {}, timeout_s=15.0)
-        chat = telegram_request(token, "getChat", {"chat_id": channel_id}, timeout_s=15.0)
+        chat = telegram_request(
+            token, "getChat", {"chat_id": channel_id}, timeout_s=15.0
+        )
         state.store.set_telegram_channel_id(channel_id)
         cfg = state.get_telegram_status(force=True)
         return 200, {
@@ -76,12 +79,19 @@ def handle_telegram_setup_webhook(
 ) -> tuple[int, dict[str, Any]]:
     token, _ = state.store.get_telegram_credentials()
     if not token:
-        return 400, {"error": "TELEGRAM_BOT_TOKEN не задан в .env."}
-    base = (str(body.get("publicBaseUrl") or "").strip() or state.public_base_url).rstrip("/")
+        return 400, {"error": "TELEGRAM_BOT_TOKEN is not set in .env."}
+    base = (
+        str(body.get("publicBaseUrl") or "").strip() or state.public_base_url
+    ).rstrip("/")
     if not base.startswith("https://"):
-        return 400, {"error": "Для Telegram webhook нужен HTTPS URL (например https://ictrl.duckdns.org)."}
+        return 400, {
+            "error": "Telegram webhook requires an HTTPS URL (for example https://ictrl.duckdns.org)."
+        }
     webhook_url = f"{base}/webhook/telegram"
-    req_body: dict[str, Any] = {"url": webhook_url, "allowed_updates": ["message", "channel_post"]}
+    req_body: dict[str, Any] = {
+        "url": webhook_url,
+        "allowed_updates": ["message", "channel_post"],
+    }
     if state.webhook_secret:
         req_body["secret_token"] = state.webhook_secret
     try:
@@ -92,13 +102,17 @@ def handle_telegram_setup_webhook(
         return 400, {"error": str(exc)}
 
 
-def verify_telegram_webhook_secret(state: SetCastServerState, secret_header: str) -> bool:
+def verify_telegram_webhook_secret(
+    state: SetCastServerState, secret_header: str
+) -> bool:
     if not state.webhook_secret:
-        return True
+        return False
     return hmac.compare_digest((secret_header or "").strip(), state.webhook_secret)
 
 
-def dispatch_telegram_webhook(state: SetCastServerState, update: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def dispatch_telegram_webhook(
+    state: SetCastServerState, update: dict[str, Any]
+) -> tuple[int, dict[str, Any]]:
     handle_telegram_update(
         update,
         store=state.store,

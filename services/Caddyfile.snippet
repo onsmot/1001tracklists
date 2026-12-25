@@ -1,0 +1,29 @@
+{
+    metrics
+}
+
+setcast.duckdns.org {
+    redir /logs /logs/ 308
+
+    handle /logs* {
+        reverse_proxy 127.0.0.1:3001
+    }
+
+    # Optional: serve the unified MkDocs Material portal from /srv/setcast-docs.
+    # Build into site/, copy contents to /srv/setcast-docs, generate hash with `caddy hash-password`, then uncomment:
+    # redir /docs /docs/ 308
+    # handle_path /docs/* {
+    #     basic_auth {
+    #         admin $2a$14$REPLACE_WITH_HASH
+    #     }
+    #     root * /srv/setcast-docs
+    #     file_server
+    # }
+
+    respond /metrics 403
+    respond /api/internal/alerts* 403
+
+    handle {
+        reverse_proxy 127.0.0.1:8000
+    }
+}

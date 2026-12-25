@@ -8,7 +8,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
+from collections.abc import Callable
 
 from .ffmpeg_tools import run_cmd
 from .hearthis import download_direct_audio_stream
@@ -43,7 +44,9 @@ def normalize_bbc_url(raw_url: str) -> tuple[str, str | None]:
     return f"https://www.bbc.co.uk/programmes/{pid}", pid
 
 
-def bbc_fetch_json(url: str, proxy_url: str = "", timeout_s: float = 20.0) -> dict[str, Any]:
+def bbc_fetch_json(
+    url: str, proxy_url: str = "", timeout_s: float = 20.0
+) -> dict[str, Any]:
     """Fetch a JSON object from BBC API endpoints with optional proxy routing."""
     req = urllib.request.Request(
         url,
@@ -54,7 +57,9 @@ def bbc_fetch_json(url: str, proxy_url: str = "", timeout_s: float = 20.0) -> di
         },
     )
     opener = (
-        urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url}))
+        urllib.request.build_opener(
+            urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url})
+        )
         if proxy_url
         else urllib.request.build_opener()
     )
@@ -102,7 +107,11 @@ def resolve_bbc_audio_stream(pid: str, proxy_url: str = "") -> dict[str, Any]:
             versions = playlist.get(key)
             if isinstance(versions, list):
                 for item in versions:
-                    if isinstance(item, dict) and isinstance(item.get("pid"), str) and item["pid"].strip():
+                    if (
+                        isinstance(item, dict)
+                        and isinstance(item.get("pid"), str)
+                        and item["pid"].strip()
+                    ):
                         vpid = item["pid"].strip()
                         break
             if vpid:
@@ -174,7 +183,11 @@ def resolve_bbc_audio_stream(pid: str, proxy_url: str = "") -> dict[str, Any]:
                     stream_kind = "direct"
                     kind_rank = 0
                     path_lower = urllib.parse.urlsplit(href).path.lower()
-                    if path_lower.endswith(".m4a") or "mp4" in mime_raw or "aac" in mime_raw:
+                    if (
+                        path_lower.endswith(".m4a")
+                        or "mp4" in mime_raw
+                        or "aac" in mime_raw
+                    ):
                         ext = "m4a"
                     elif path_lower.endswith(".ogg"):
                         ext = "ogg"

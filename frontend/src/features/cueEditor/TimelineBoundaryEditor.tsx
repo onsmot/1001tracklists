@@ -32,6 +32,10 @@ import {
 interface TimelineBoundaryEditorProps {
 	tracks: EditorTrack[];
 	durationSeconds: number;
+	serverAudioUrl?: string | null;
+	serverWaveformPeaks?: number[] | null;
+	isAnalyzing?: boolean;
+	onRequestAnalyze?: () => void;
 	onChangeTracks: (next: EditorTrack[]) => void;
 	onDurationChange: (nextSeconds: number) => void;
 	onAudioFileNameChange?: (name: string) => void;
@@ -42,6 +46,10 @@ const ZOOM_LEVELS = [1, 2, 4, 8] as const;
 export function TimelineBoundaryEditor({
 	tracks,
 	durationSeconds,
+	serverAudioUrl,
+	serverWaveformPeaks,
+	isAnalyzing = false,
+	onRequestAnalyze,
 	onChangeTracks,
 	onDurationChange,
 	onAudioFileNameChange,
@@ -51,13 +59,19 @@ export function TimelineBoundaryEditor({
 	const [draggingIndex, setDraggingIndex] = useState<number | null>(null);
 	const [undoStack, setUndoStack] = useState<EditorTrack[][]>([]);
 
-	// Local audio playback + Web Audio waveform peaks
-	const [audioUrl, setAudioUrl] = useState<string | null>(null);
+	// Local audio playback + Web Audio waveform peaks (or server-cached stream/peaks)
+	const [localAudioUrl, setLocalAudioUrl] = useState<string | null>(null);
 	const [audioFileName, setAudioFileName] = useState<string>("");
-	const [waveformPeaks, setWaveformPeaks] = useState<number[] | null>(null);
+	const [localPeaks, setLocalPeaks] = useState<number[] | null>(null);
 	const [waveformLoading, setWaveformLoading] = useState(false);
 	const [isPlaying, setIsPlaying] = useState(false);
 	const [currentTime, setCurrentTime] = useState(0);
+	const [audioError, setAudioError] = useState<string | null>(null);
+	const [audioPromptOpen, setAudioPromptOpen] = useState(false);
+	const [activeFragmentIdx, setActiveFragmentIdx] = useState<number | null>(null);
+
+	const audioUrl = localAudioUrl || serverAudioUrl || null;
+	const waveformPeaks = localAudioUrl ? localPeaks : (serverWaveformPeaks ?? localPeaks);
 
 	// Inline timecode text drafts keyed by track uid
 	const [cueDrafts, setCueDrafts] = useState<Record<string, string>>({});
@@ -66,7 +80,9 @@ export function TimelineBoundaryEditor({
 	const canvasRef = useRef<HTMLCanvasElement | null>(null);
 	const audioRef = useRef<HTMLAudioElement | null>(null);
 	const audioFileInputRef = useRef<HTMLInputElement | null>(null);
+	const playerBarRef = useRef<HTMLDivElement | null>(null);
 	const tracksBeforeDragRef = useRef<EditorTrack[] | null>(null);
+	const stopAtSecondsRef = useRef<number | null>(null);
 
 	const safeDuration = Math.max(
 		60,
@@ -74,11 +90,21 @@ export function TimelineBoundaryEditor({
 		tracks.length > 0 ? tracks[tracks.length - 1].startSeconds + 1 : 60,
 	);
 
-	// Revoke object URL when unmounting or changing file.
+	// Revoke local blob object URL when unmounting or changing file.
 	useEffect(() => {
 		return () => {
-			if (audioUrl) URL.revokeObjectURL(audioUrl);
+			if (localAudioUrl?.startsWith("blob:")) URL.revokeObjectURL(localAudioUrl);
 		};
+	}, [localAudioUrl]);
+
+	// Reset playback position when switching to a different audio source.
+	useEffect(() => {
+		setCurrentTime(0);
+		setIsPlaying(false);
+		setAudioError(null);
+		setActiveFragmentIdx(null);
+		stopAtSecondsRef.current = null;
+		if (audioUrl) setAudioPromptOpen(false);
 	}, [audioUrl]);
 
 	// Keep canvas waveform synced with peaks, zoom, and container width.
@@ -148,14 +174,14 @@ export function TimelineBoundaryEditor({
 		e.target.value = "";
 		if (!file) return;
 
-		if (audioUrl) URL.revokeObjectURL(audioUrl);
+		if (localAudioUrl?.startsWith("blob:")) URL.revokeObjectURL(localAudioUrl);
 		const nextUrl = URL.createObjectURL(file);
-		setAudioUrl(nextUrl);
+		setLocalAudioUrl(nextUrl);
 		setAudioFileName(file.name);
 		onAudioFileNameChange?.(file.name);
 		setCurrentTime(0);
 		setIsPlaying(false);
-		setWaveformPeaks(null);
+		setLocalPeaks(null);
 
 		// Decode waveform asynchronously (skip very large > 250 MB files to keep browser memory safe).
 		if (file.size <= 250 * 1024 * 1024) {
@@ -185,12 +211,12 @@ export function TimelineBoundaryEditor({
 					if (localMax > maxPeak) maxPeak = localMax;
 					peaks.push(localMax);
 				}
-				setWaveformPeaks(peaks.map((p) => p / maxPeak));
+				setLocalPeaks(peaks.map((p) => p / maxPeak));
 				onDurationChange(Math.max(60, Math.round(decoded.duration)));
 				await ctx.close();
 			} catch {
 				// Audio playback still works via <audio> even if Web Audio decode fails.
-				setWaveformPeaks(null);
+				setLocalPeaks(null);
 			} finally {
 				setWaveformLoading(false);
 			}
@@ -208,14 +234,74 @@ export function TimelineBoundaryEditor({
 		[safeDuration],
 	);
 
-	const togglePlay = () => {
+	const notifyAudioMissing = useCallback(() => {
+		setAudioPromptOpen(true);
+		playerBarRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+	}, []);
+
+	const togglePlayFullSet = () => {
+		if (!audioUrl) {
+			notifyAudioMissing();
+			return;
+		}
 		const el = audioRef.current;
-		if (!el || !audioUrl) return;
+		if (!el) return;
+		stopAtSecondsRef.current = null;
+		setActiveFragmentIdx(null);
 		if (el.paused) {
-			void el.play().catch(() => {});
+			if (el.currentTime >= safeDuration - 1) {
+				el.currentTime = 0;
+				setCurrentTime(0);
+			}
+			setAudioError(null);
+			void el.play().catch(() => {
+				setAudioError("Браузер не смог начать воспроизведение. Попробуйте ещё раз или подключите локальный MP3.");
+			});
 		} else {
 			el.pause();
 		}
+	};
+
+	const playTrackFragment = (idx: number) => {
+		if (!audioUrl) {
+			notifyAudioMissing();
+			return;
+		}
+		const el = audioRef.current;
+		const tr = tracks[idx];
+		if (!el || !tr) return;
+		if (activeFragmentIdx === idx && !el.paused) {
+			el.pause();
+			return;
+		}
+		const endSec =
+			idx + 1 < tracks.length ? tracks[idx + 1].startSeconds : safeDuration;
+		setSelectedIndex(idx);
+		setActiveFragmentIdx(idx);
+		stopAtSecondsRef.current = endSec;
+		setAudioError(null);
+		seekTo(tr.startSeconds);
+		void el.play().catch(() => {
+			setAudioError("Не удалось воспроизвести фрагмент. Попробуйте подключить локальный MP3.");
+		});
+	};
+
+	const playTransitionPreview = (idx: number) => {
+		if (!audioUrl) {
+			notifyAudioMissing();
+			return;
+		}
+		const el = audioRef.current;
+		const tr = tracks[idx];
+		if (!el || !tr) return;
+		setSelectedIndex(idx);
+		setActiveFragmentIdx(null);
+		stopAtSecondsRef.current = null;
+		setAudioError(null);
+		seekTo(Math.max(0, tr.startSeconds - 5));
+		void el.play().catch(() => {
+			setAudioError("Не удалось воспроизвести переход.");
+		});
 	};
 
 	const pointerToSeconds = useCallback(
@@ -399,34 +485,21 @@ export function TimelineBoundaryEditor({
 						className="h-9 px-3 rounded-lg text-xs font-medium bg-white dark:bg-[#121721] hover:bg-slate-100 dark:hover:bg-white/5 border border-slate-200 dark:border-white/10 text-slate-800 dark:text-slate-200 inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
 					>
 						<AudioWaveform className="w-3.5 h-3.5 text-sky-500" />
-						{audioFileName ? "Сменить аудио" : "Подключить аудио (волна)"}
+						{audioFileName
+							? "Сменить аудио"
+							: serverAudioUrl
+								? "Заменить на локальное аудио"
+								: "Подключить аудио (волна)"}
 					</button>
-
-					{audioUrl && (
-						<button
-							type="button"
-							onClick={togglePlay}
-							className="h-9 px-3 rounded-lg text-xs font-medium bg-sky-500 hover:bg-sky-400 text-white inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
-						>
-							{isPlaying ? (
-								<Pause className="w-3.5 h-3.5" />
-							) : (
-								<Play className="w-3.5 h-3.5" />
-							)}
-							<span className="font-mono tabular-nums">
-								{formatCueSeconds(currentTime) || "00:00"}
-							</span>
-						</button>
-					)}
 
 					{waveformLoading && (
 						<span className="text-xs text-slate-500 dark:text-slate-400">
 							Строим волну...
 						</span>
 					)}
-					{audioFileName && !waveformLoading && (
+					{!waveformLoading && (audioFileName || serverAudioUrl) && (
 						<span className="text-xs text-slate-500 dark:text-slate-400 truncate max-w-[220px]">
-							{audioFileName}
+							{audioFileName || "Аудио кэшировано на сервере"}
 						</span>
 					)}
 				</div>
@@ -524,6 +597,110 @@ export function TimelineBoundaryEditor({
 				</div>
 			</div>
 
+			{/* Always-visible player bar for whole set & fragment status */}
+			<div
+				ref={playerBarRef}
+				className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#121721] p-3 space-y-2.5"
+			>
+				<div className="flex flex-wrap items-center gap-3">
+					<button
+						type="button"
+						onClick={togglePlayFullSet}
+						className={`h-9 px-4 rounded-lg text-xs font-medium inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 ${
+							audioUrl
+								? "bg-sky-500 hover:bg-sky-400 text-white"
+								: "bg-slate-100 dark:bg-[#0B0E14] hover:bg-slate-200 dark:hover:bg-white/10 border border-slate-200 dark:border-white/10 text-slate-700 dark:text-slate-200"
+						}`}
+					>
+						{isPlaying && activeFragmentIdx === null ? (
+							<Pause className="w-3.5 h-3.5" />
+						) : (
+							<Play className="w-3.5 h-3.5" />
+						)}
+						{isPlaying && activeFragmentIdx === null ? "Пауза" : "Играть сет"}
+					</button>
+
+					<span className="text-xs font-mono tabular-nums text-slate-600 dark:text-slate-300 whitespace-nowrap shrink-0">
+						{formatCueSeconds(currentTime) || "00:00"} /{" "}
+						{formatDuration(safeDuration)}
+					</span>
+
+					<input
+						type="range"
+						min={0}
+						max={safeDuration}
+						step={1}
+						value={Math.min(safeDuration, Math.round(currentTime))}
+						disabled={!audioUrl}
+						onChange={(e) => {
+							stopAtSecondsRef.current = null;
+							setActiveFragmentIdx(null);
+							seekTo(Number(e.target.value));
+						}}
+						aria-label="Позиция воспроизведения сета"
+						className="flex-1 min-w-[140px] accent-sky-500 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+					/>
+
+					{activeFragmentIdx !== null && tracks[activeFragmentIdx] && (
+						<button
+							type="button"
+							onClick={() => {
+								stopAtSecondsRef.current = null;
+								setActiveFragmentIdx(null);
+							}}
+							className="text-[11px] font-mono tabular-nums px-2 py-1 rounded-md bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-500/25 transition-colors whitespace-nowrap shrink-0"
+							title="Убрать ограничение фрагмента и продолжить воспроизведение всего сета"
+						>
+							Фрагмент #{String(activeFragmentIdx + 1).padStart(2, "0")} · до{" "}
+							{formatCueSeconds(
+								activeFragmentIdx + 1 < tracks.length
+									? tracks[activeFragmentIdx + 1].startSeconds
+									: safeDuration,
+							)}
+						</button>
+					)}
+				</div>
+
+				{audioError && (
+					<div className="text-xs text-red-600 dark:text-red-400">
+						{audioError}
+					</div>
+				)}
+
+				{!audioUrl && (audioPromptOpen || !serverAudioUrl) && (
+					<div
+						className={`flex flex-wrap items-center justify-between gap-2 pt-2 border-t text-xs ${
+							audioPromptOpen
+								? "border-amber-200 dark:border-amber-500/30 text-amber-800 dark:text-amber-200"
+								: "border-slate-100 dark:border-white/5 text-slate-500 dark:text-slate-400"
+						}`}
+					>
+						<span>
+							Для прослушивания сета и фрагментов нужно кэшированное аудио с сервера или локальный MP3-файл.
+						</span>
+						<div className="flex flex-wrap items-center gap-2">
+							{onRequestAnalyze && (
+								<button
+									type="button"
+									disabled={isAnalyzing}
+									onClick={onRequestAnalyze}
+									className="h-8 px-3 rounded-lg text-xs font-medium bg-sky-500 hover:bg-sky-400 disabled:opacity-40 text-white transition-colors whitespace-nowrap"
+								>
+									{isAnalyzing ? "Скачивание и анализ..." : "Скачать аудио и проанализировать"}
+								</button>
+							)}
+							<button
+								type="button"
+								onClick={() => audioFileInputRef.current?.click()}
+								className="h-8 px-3 rounded-lg text-xs font-medium bg-slate-100 dark:bg-[#0B0E14] hover:bg-slate-200 dark:hover:bg-white/10 border border-slate-200 dark:border-white/10 text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap"
+							>
+								Выбрать MP3 с диска
+							</button>
+						</div>
+					</div>
+				)}
+			</div>
+
 			{audioUrl && (
 				<audio
 					ref={audioRef}
@@ -535,10 +712,31 @@ export function TimelineBoundaryEditor({
 							onDurationChange(Math.round(d));
 						}
 					}}
-					onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+					onTimeUpdate={(e) => {
+						const now = e.currentTarget.currentTime;
+						setCurrentTime(now);
+						if (
+							stopAtSecondsRef.current !== null &&
+							now >= stopAtSecondsRef.current
+						) {
+							e.currentTarget.pause();
+							stopAtSecondsRef.current = null;
+							setActiveFragmentIdx(null);
+						}
+					}}
 					onPlay={() => setIsPlaying(true)}
 					onPause={() => setIsPlaying(false)}
-					onEnded={() => setIsPlaying(false)}
+					onEnded={() => {
+						setIsPlaying(false);
+						setActiveFragmentIdx(null);
+						stopAtSecondsRef.current = null;
+					}}
+					onError={() => {
+						setIsPlaying(false);
+						setAudioError(
+							"Не удалось загрузить аудио с сервера. Попробуйте переанализировать сет или выбрать MP3 с диска.",
+						);
+					}}
 					className="hidden"
 				/>
 			)}
@@ -709,7 +907,7 @@ export function TimelineBoundaryEditor({
 								<th className="py-2.5 px-3 w-28">Старт</th>
 								<th className="py-2.5 px-3 w-24 text-right">Длит.</th>
 								<th className="py-2.5 px-3">Трек</th>
-								<th className="py-2.5 px-3 w-40 text-right">Действия</th>
+								<th className="py-2.5 px-3 w-56 text-right">Действия</th>
 							</tr>
 						</thead>
 						<tbody className="divide-y divide-slate-100 dark:divide-white/5 text-xs">
@@ -767,34 +965,63 @@ export function TimelineBoundaryEditor({
 										</td>
 										<td className="py-1.5 px-3">
 											<div className="flex items-center justify-end gap-1">
-												{audioUrl && (
-													<>
-														<button
-															type="button"
-															onClick={(e) => {
-																e.stopPropagation();
-																seekTo(Math.max(0, tr.startSeconds - 5));
-																void audioRef.current?.play().catch(() => {});
-															}}
-															className="h-7 px-2 rounded-md text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-white/10 transition-colors"
-															title="Послушать за 5 сек до начала трека"
-														>
-															-5с
-														</button>
-														{idx > 0 && (
-															<button
-																type="button"
-																onClick={(e) => {
-																	e.stopPropagation();
-																	handleSnapToPlayhead(idx);
-																}}
-																className="h-7 px-2 rounded-md text-[11px] text-sky-600 dark:text-sky-400 hover:bg-sky-500/15 transition-colors whitespace-nowrap"
-																title="Поставить границу на текущую позицию плеера"
-															>
-																Курсор
-															</button>
-														)}
-													</>
+												<button
+													type="button"
+													onClick={(e) => {
+														e.stopPropagation();
+														playTrackFragment(idx);
+													}}
+													className={`h-7 px-2 rounded-md inline-flex items-center gap-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+														activeFragmentIdx === idx && isPlaying
+															? "bg-sky-500 text-white"
+															: audioUrl
+																? "text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-500/15 hover:bg-sky-100 dark:hover:bg-sky-500/25"
+																: "text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-white/5 hover:bg-slate-200 dark:hover:bg-white/10"
+													}`}
+													title={
+														audioUrl
+															? `Играть фрагмент #${String(idx + 1).padStart(2, "0")} (${formatCueSeconds(tr.startSeconds) || "00:00"} — ${formatCueSeconds(nextSec)})`
+															: "Подключите аудио или запустите анализ, чтобы прослушать фрагмент"
+													}
+													aria-label={
+														activeFragmentIdx === idx && isPlaying
+															? `Пауза трека ${idx + 1}`
+															: `Играть фрагмент трека ${idx + 1}`
+													}
+												>
+													{activeFragmentIdx === idx && isPlaying ? (
+														<Pause className="w-3 h-3" />
+													) : (
+														<Play className="w-3 h-3" />
+													)}
+												</button>
+												<button
+													type="button"
+													onClick={(e) => {
+														e.stopPropagation();
+														playTransitionPreview(idx);
+													}}
+													className={`h-7 px-2 rounded-md text-[11px] font-mono tabular-nums transition-colors whitespace-nowrap ${
+														audioUrl
+															? "text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-white/10"
+															: "text-slate-400 dark:text-slate-500 hover:bg-slate-100 dark:hover:bg-white/5"
+													}`}
+													title="Послушать переход за 5 сек до начала трека"
+												>
+													-5с
+												</button>
+												{audioUrl && idx > 0 && (
+													<button
+														type="button"
+														onClick={(e) => {
+															e.stopPropagation();
+															handleSnapToPlayhead(idx);
+														}}
+														className="h-7 px-2 rounded-md text-[11px] text-sky-600 dark:text-sky-400 hover:bg-sky-500/15 transition-colors whitespace-nowrap"
+														title="Поставить границу на текущую позицию плеера"
+													>
+														Курсор
+													</button>
 												)}
 												<button
 													type="button"

@@ -20,6 +20,7 @@ from .formatting import (
     genre_hashtags,
     has_tracklist_timecodes,
     split_telegram_chunks,
+    truncate_telegram_html,
 )
 from .post_manager import (
     _safe_edit_caption,
@@ -28,11 +29,18 @@ from .post_manager import (
     safe_edit_text,
     update_published_telegram_post,
 )
-from .publisher import _send_single_audio, attach_audio_to_published_post, publish_to_telegram
+from .publisher import (
+    _send_single_audio,
+    attach_audio_to_published_post,
+    publish_to_telegram,
+)
 from .webhook import handle_telegram_update
 
 __all__ = [
     "BOT_API_SAFE_LIMIT_BYTES",
+    "_safe_edit_caption",
+    "_safe_edit_text",
+    "_send_single_audio",
     "attach_audio_to_published_post",
     "build_telegram_message_url",
     "build_telegram_post_texts",
@@ -52,8 +60,6 @@ __all__ = [
     "split_telegram_chunks",
     "telegram_multipart_upload",
     "telegram_request",
+    "truncate_telegram_html",
     "update_published_telegram_post",
-    "_safe_edit_caption",
-    "_safe_edit_text",
-    "_send_single_audio",
 ]

@@ -1,0 +1,929 @@
+{
+  "uid": "setcast-metrics",
+  "title": "SetCast — Metrics and VPS Health",
+  "tags": ["setcast", "prometheus", "metrics", "vps"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 3,
+  "refresh": "5s",
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 100,
+      "type": "row",
+      "title": "SetCast status and queue",
+      "collapsed": false,
+      "gridPos": { "x": 0, "y": 0, "w": 24, "h": 1 },
+      "panels": []
+    },
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "API server",
+      "description": "Whether the SetCast web server and API are responding.",
+      "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
+      "gridPos": { "x": 0, "y": 1, "w": 3, "h": 4 },
+      "targets": [
+        { "refId": "A", "expr": "setcast_up" }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            { "type": "value", "options": { "0": { "text": "DOWN", "color": "red" }, "1": { "text": "UP", "color": "green" } } }
+          ],
+          "noValue": "DOWN",
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "red", "value": null },
+              { "color": "green", "value": 1 }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value"
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Worker",
+      "description": "Whether the background download and publishing worker thread is running.",
+      "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
+      "gridPos": { "x": 3, "y": 1, "w": 3, "h": 4 },
+      "targets": [
+        { "refId": "A", "expr": "setcast_worker_running" }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            { "type": "value", "options": { "0": { "text": "STOP", "color": "red" }, "1": { "text": "OK", "color": "green" } } }
+          ],
+          "noValue": "UNKNOWN",
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "red", "value": null },
+              { "color": "green", "value": 1 }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value"
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "1001TL proxy",
+      "description": "Live TCP reachability of the 1001Tracklists proxy (PROXY = reachable, DOWN = configured but unreachable, DIRECT = no proxy).",
+      "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
+      "gridPos": { "x": 6, "y": 1, "w": 3, "h": 4 },
+      "targets": [
+        { "refId": "A", "expr": "setcast_proxy_configured + setcast_proxy_reachable" }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": { "text": "DIRECT", "color": "orange" },
+                "1": { "text": "DOWN", "color": "red" },
+                "2": { "text": "PROXY", "color": "green" }
+              }
+            }
+          ],
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "orange", "value": null },
+              { "color": "red", "value": 1 },
+              { "color": "green", "value": 2 }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value"
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "In queue now",
+      "description": "Sets waiting for enrichment, download, or currently being published.",
+      "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
+      "gridPos": { "x": 9, "y": 1, "w": 3, "h": 4 },
+      "targets": [
+        { "refId": "A", "expr": "setcast_queue_jobs{status=\"pending\"} + setcast_queue_jobs{status=\"active\"}" }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 0,
+          "noValue": "0",
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "blue", "value": null },
+              { "color": "orange", "value": 15 },
+              { "color": "red", "value": 30 }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "Queue failures",
+      "description": "Jobs in failed status after exhausting retries.",
+      "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
+      "gridPos": { "x": 12, "y": 1, "w": 4, "h": 4 },
+      "targets": [
+        { "refId": "A", "expr": "setcast_queue_jobs{status=\"failed\"}" }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 0,
+          "noValue": "0",
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "red", "value": 1 }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 22,
+      "type": "stat",
+      "title": "Total published",
+      "description": "Total number of published releases in history.",
+      "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
+      "gridPos": { "x": 16, "y": 1, "w": 4, "h": 4 },
+      "targets": [
+        { "refId": "A", "expr": "setcast_history_total" }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 0,
+          "color": { "mode": "fixed", "fixedColor": "green" }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Tracked releases",
+      "description": "Published posts still waiting for audio or timecodes.",
+      "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
+      "gridPos": { "x": 20, "y": 1, "w": 4, "h": 4 },
+      "targets": [
+        { "refId": "A", "expr": "setcast_tracked_releases_total" }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 0,
+          "color": { "mode": "fixed", "fixedColor": "purple" }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Active job queue (excluding completed archive)",
+      "description": "Discovered — awaiting set details. Ready — awaiting audio download. Active — downloading/publishing now.",
+      "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
+      "gridPos": { "x": 0, "y": 5, "w": 12, "h": 8 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "setcast_queue_jobs{status=\"discovered\"}",
+          "legendFormat": "1. Discovered (awaiting enrichment)"
+        },
+        {
+          "refId": "B",
+          "expr": "setcast_queue_jobs{status=\"ready\"}",
+          "legendFormat": "2. Ready (awaiting download)"
+        },
+        {
+          "refId": "C",
+          "expr": "setcast_queue_jobs{status=\"active\"}",
+          "legendFormat": "3. Active now"
+        },
+        {
+          "refId": "D",
+          "expr": "setcast_queue_jobs{status=\"failed\"}",
+          "legendFormat": "Errors (failed)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 0,
+          "min": 0,
+          "custom": { "drawStyle": "line", "lineWidth": 2, "fillOpacity": 15 }
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "1. Discovered (awaiting enrichment)" },
+            "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "orange" } }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "2. Ready (awaiting download)" },
+            "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "blue" } }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "3. Active now" },
+            "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "green" } }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "Errors (failed)" },
+            "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "red" } }]
+          }
+        ]
+      },
+      "options": {
+        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull", "max"], "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      }
+    },
+    {
+      "id": 8,
+      "type": "gauge",
+      "title": "1001Tracklists anti-bot cooldowns (countdown)",
+      "description": "VPS scraper — HTTP client pause after captcha/overuse. GHA / Local enrich — pause on starting enricher from GitHub Actions or VPS.",
+      "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
+      "gridPos": { "x": 12, "y": 5, "w": 12, "h": 8 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "setcast_scraper_cooldown_seconds",
+          "legendFormat": "VPS scraper"
+        },
+        {
+          "refId": "B",
+          "expr": "setcast_enrich_cooldown_seconds{source=\"gha\"}",
+          "legendFormat": "GHA enrich"
+        },
+        {
+          "refId": "C",
+          "expr": "setcast_enrich_cooldown_seconds{source=\"local\"}",
+          "legendFormat": "Local enrich"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "clocks",
+          "decimals": 0,
+          "min": 0,
+          "max": 3600,
+          "mappings": [
+            { "type": "value", "options": { "0": { "text": "Ready", "color": "green" } } }
+          ],
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "orange", "value": 1 },
+              { "color": "red", "value": 1800 }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "orientation": "auto",
+        "showThresholdLabels": false,
+        "showThresholdMarkers": true,
+        "sizing": "auto"
+      }
+    },
+    {
+      "id": 101,
+      "type": "row",
+      "title": "1001Tracklists requests and anti-bot bypass (Camoufox)",
+      "collapsed": false,
+      "gridPos": { "x": 0, "y": 13, "w": 24, "h": 1 },
+      "panels": []
+    },
+    {
+      "id": 19,
+      "type": "timeseries",
+      "title": "1001Tracklists requests — success and blocks (15m)",
+      "description": "Shows which role calls 1001Tracklists (Collector, Enricher, Tracked) and how many requests succeeded or hit protection.",
+      "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
+      "gridPos": { "x": 0, "y": 14, "w": 12, "h": 8 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "round(sum(increase(setcast_scraper_requests_total{role=\"collector\",outcome=\"ok\"}[15m])))",
+          "legendFormat": "Collector: OK"
+        },
+        {
+          "refId": "B",
+          "expr": "round(sum(increase(setcast_scraper_requests_total{role=\"enricher\",outcome=\"ok\"}[15m])))",
+          "legendFormat": "Enricher: OK"
+        },
+        {
+          "refId": "C",
+          "expr": "round(sum(increase(setcast_scraper_requests_total{role=\"tracked\",outcome=\"ok\"}[15m])))",
+          "legendFormat": "Tracked: OK"
+        },
+        {
+          "refId": "D",
+          "expr": "round(sum(increase(setcast_scraper_requests_total{outcome=\"turnstile\"}[15m])))",
+          "legendFormat": "Turnstile (captcha)"
+        },
+        {
+          "refId": "E",
+          "expr": "round(sum(increase(setcast_scraper_requests_total{outcome=\"overuse\"}[15m])))",
+          "legendFormat": "Overuse (IP limit)"
+        },
+        {
+          "refId": "F",
+          "expr": "round(sum(increase(setcast_scraper_requests_total{outcome=~\"proxy_error|http_error|rate_limit\"}[15m])))",
+          "legendFormat": "Proxy / HTTP failures"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 0,
+          "min": 0,
+          "custom": { "drawStyle": "bars", "fillOpacity": 75, "lineWidth": 1, "stacking": { "mode": "none" } }
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "Collector: OK" },
+            "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "green" } }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "Enricher: OK" },
+            "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "blue" } }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "Tracked: OK" },
+            "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "purple" } }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "Turnstile (captcha)" },
+            "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "orange" } }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "Overuse (IP limit)" },
+            "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "red" } }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "Proxy / HTTP failures" },
+            "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "dark-red" } }]
+          }
+        ]
+      },
+      "options": {
+        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull", "max"], "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      }
+    },
+    {
+      "id": 23,
+      "type": "timeseries",
+      "title": "Camoufox browser — anti-bot bypass (15m)",
+      "description": "Triggered automatically on Cloudflare Turnstile. Overuse means the proxy IP is temporarily banned.",
+      "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
+      "gridPos": { "x": 12, "y": 14, "w": 12, "h": 8 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "round(sum(increase(setcast_camoufox_total{outcome=\"resolved\"}[15m])))",
+          "legendFormat": "Passed captcha (resolved)"
+        },
+        {
+          "refId": "B",
+          "expr": "round(sum(increase(setcast_camoufox_total{outcome=\"blocked\"}[15m])))",
+          "legendFormat": "Blocked (blocked)"
+        },
+        {
+          "refId": "C",
+          "expr": "round(sum(increase(setcast_camoufox_total{outcome=\"overuse\"}[15m])))",
+          "legendFormat": "Overuse (IP limit)"
+        },
+        {
+          "refId": "D",
+          "expr": "round(sum(increase(setcast_camoufox_total{outcome=\"error\"}[15m])))",
+          "legendFormat": "Browser error"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 0,
+          "min": 0,
+          "custom": { "drawStyle": "bars", "fillOpacity": 75, "lineWidth": 1, "stacking": { "mode": "none" } }
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "Passed captcha (resolved)" },
+            "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "green" } }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "Blocked (blocked)" },
+            "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "orange" } }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "Overuse (IP limit)" },
+            "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "red" } }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "Browser error" },
+            "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "purple" } }]
+          }
+        ]
+      },
+      "options": {
+        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull", "max"], "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      }
+    },
+    {
+      "id": 102,
+      "type": "row",
+      "title": "SetCast memory, SQLite database, and web traffic (Caddy)",
+      "collapsed": false,
+      "gridPos": { "x": 0, "y": 22, "w": 24, "h": 1 },
+      "panels": []
+    },
+    {
+      "id": 14,
+      "type": "stat",
+      "title": "SetCast uptime",
+      "description": "How long the process has been running without a restart.",
+      "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
+      "gridPos": { "x": 0, "y": 23, "w": 6, "h": 4 },
+      "targets": [
+        { "refId": "A", "expr": "time() - setcast_process_start_time_seconds" }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 0,
+          "color": { "mode": "fixed", "fixedColor": "green" }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 15,
+      "type": "stat",
+      "title": "Python RAM (SetCast)",
+      "description": "Memory usage of the main SetCast process.",
+      "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
+      "gridPos": { "x": 6, "y": 23, "w": 6, "h": 4 },
+      "targets": [
+        { "refId": "A", "expr": "setcast_process_resident_memory_bytes" }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "decimals": 1,
+          "color": { "mode": "fixed", "fixedColor": "blue" }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 16,
+      "type": "stat",
+      "title": "Child RAM (Camoufox / yt-dlp / FFmpeg)",
+      "description": "Transient memory used by the browser and media tools while active.",
+      "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
+      "gridPos": { "x": 12, "y": 23, "w": 6, "h": 4 },
+      "targets": [
+        { "refId": "A", "expr": "setcast_process_children_resident_memory_bytes" }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "decimals": 1,
+          "color": { "mode": "fixed", "fixedColor": "purple" }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 17,
+      "type": "stat",
+      "title": "SQLite DB (+WAL)",
+      "description": "Size of the database file and write-ahead log.",
+      "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
+      "gridPos": { "x": 18, "y": 23, "w": 6, "h": 4 },
+      "targets": [
+        { "refId": "A", "expr": "sum(setcast_storage_bytes{kind=~\"db|wal\"})" }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "decimals": 2,
+          "color": { "mode": "fixed", "fixedColor": "orange" }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 18,
+      "type": "timeseries",
+      "title": "SetCast memory and temporary download cache",
+      "description": "If /app/data/downloads does not shrink after publishing, check for stale temporary files.",
+      "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
+      "gridPos": { "x": 0, "y": 27, "w": 12, "h": 8 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "setcast_process_resident_memory_bytes",
+          "legendFormat": "Python RSS"
+        },
+        {
+          "refId": "B",
+          "expr": "setcast_process_children_resident_memory_bytes",
+          "legendFormat": "Camoufox / FFmpeg / yt-dlp"
+        },
+        {
+          "refId": "C",
+          "expr": "setcast_storage_bytes{kind=\"downloads\"}",
+          "legendFormat": "Download cache (/app/data/downloads)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "min": 0,
+          "custom": { "drawStyle": "line", "lineWidth": 2, "fillOpacity": 15 }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      }
+    },
+    {
+      "id": 21,
+      "type": "timeseries",
+      "title": "Site requests via Caddy (5m)",
+      "description": "2xx — success, 4xx — client errors/404/bots, 5xx — server errors.",
+      "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
+      "gridPos": { "x": 12, "y": 27, "w": 12, "h": 8 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "round(sum(increase(caddy_http_requests_total{status=~\"2..\"}[5m])))",
+          "legendFormat": "Success (2xx)"
+        },
+        {
+          "refId": "B",
+          "expr": "round(sum(increase(caddy_http_requests_total{status=~\"3..\"}[5m])))",
+          "legendFormat": "Redirects (3xx)"
+        },
+        {
+          "refId": "C",
+          "expr": "round(sum(increase(caddy_http_requests_total{status=~\"4..\"}[5m])))",
+          "legendFormat": "Client errors / 404 (4xx)"
+        },
+        {
+          "refId": "D",
+          "expr": "round(sum(increase(caddy_http_requests_total{status=~\"5..\"}[5m])))",
+          "legendFormat": "Server errors (5xx)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 0,
+          "min": 0,
+          "custom": { "drawStyle": "bars", "fillOpacity": 70, "lineWidth": 1 }
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "Success (2xx)" },
+            "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "green" } }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "Redirects (3xx)" },
+            "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "blue" } }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "Client errors / 404 (4xx)" },
+            "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "orange" } }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "Server errors (5xx)" },
+            "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "red" } }]
+          }
+        ]
+      },
+      "options": {
+        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      }
+    },
+    {
+      "id": 103,
+      "type": "row",
+      "title": "VPS hardware (CPU, RAM, Disk, Network)",
+      "collapsed": false,
+      "gridPos": { "x": 0, "y": 35, "w": 24, "h": 1 },
+      "panels": []
+    },
+    {
+      "id": 9,
+      "type": "gauge",
+      "title": "CPU VPS",
+      "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
+      "gridPos": { "x": 0, "y": 36, "w": 6, "h": 5 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "100 - (avg(rate(node_cpu_seconds_total{mode=\"idle\"}[5m])) * 100)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 1,
+          "min": 0,
+          "max": 100,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "orange", "value": 70 },
+              { "color": "red", "value": 90 }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 10,
+      "type": "gauge",
+      "title": "RAM VPS",
+      "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
+      "gridPos": { "x": 6, "y": 36, "w": 6, "h": 5 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) * 100"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 1,
+          "min": 0,
+          "max": 100,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "orange", "value": 75 },
+              { "color": "red", "value": 90 }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 11,
+      "type": "gauge",
+      "title": "VPS disk (/)",
+      "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
+      "gridPos": { "x": 12, "y": 36, "w": 6, "h": 5 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(1 - (node_filesystem_avail_bytes{mountpoint=\"/\",fstype!=\"tmpfs\"} / node_filesystem_size_bytes{mountpoint=\"/\",fstype!=\"tmpfs\"})) * 100"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 1,
+          "min": 0,
+          "max": 100,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "orange", "value": 75 },
+              { "color": "red", "value": 90 }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 24,
+      "type": "stat",
+      "title": "Load Average (1m)",
+      "description": "Average runnable task queue length. On 4 cores, normal is up to 2.0.",
+      "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
+      "gridPos": { "x": 18, "y": 36, "w": 6, "h": 5 },
+      "targets": [
+        { "refId": "A", "expr": "node_load1" }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 2,
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "orange", "value": 2 },
+              { "color": "red", "value": 4 }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "VPS CPU and RAM history (%)",
+      "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
+      "gridPos": { "x": 0, "y": 41, "w": 8, "h": 8 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "100 - (avg(rate(node_cpu_seconds_total{mode=\"idle\"}[5m])) * 100)",
+          "legendFormat": "CPU %"
+        },
+        {
+          "refId": "B",
+          "expr": "(1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) * 100",
+          "legendFormat": "RAM %"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100,
+          "custom": { "drawStyle": "line", "lineWidth": 2, "fillOpacity": 15 }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      }
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "VPS network (bytes/s)",
+      "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
+      "gridPos": { "x": 8, "y": 41, "w": 8, "h": 8 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(node_network_receive_bytes_total{device!=\"lo\"}[5m]))",
+          "legendFormat": "Inbound (Rx)"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(rate(node_network_transmit_bytes_total{device!=\"lo\"}[5m]))",
+          "legendFormat": "Outbound (Tx)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "Bps",
+          "min": 0,
+          "custom": { "drawStyle": "line", "lineWidth": 2, "fillOpacity": 15 }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      }
+    },
+    {
+      "id": 20,
+      "type": "timeseries",
+      "title": "VPS disk — read and write",
+      "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
+      "gridPos": { "x": 16, "y": 41, "w": 8, "h": 8 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(node_disk_read_bytes_total[5m]))",
+          "legendFormat": "Read"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(rate(node_disk_written_bytes_total[5m]))",
+          "legendFormat": "Write"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "Bps",
+          "min": 0,
+          "custom": { "drawStyle": "line", "lineWidth": 2, "fillOpacity": 15 }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      }
+    }
+  ]
+}

@@ -12,9 +12,10 @@ import re
 import threading
 from typing import Any
 
-from backend.modules.audio import validate_external_media_url
 from backend.core import MediaSource, TracklistDetails, TracklistSummary
+from backend.modules.audio import validate_external_media_url
 from backend.modules.catalog import assert_safe_tracklist_url, sanitize_tracklist_cues
+
 from .state import SetCastServerState, parse_tracks_from_payload
 
 logger = logging.getLogger("internal")
@@ -46,15 +47,21 @@ def _sanitize_summary_item(raw: Any) -> TracklistSummary | None:
     return item
 
 
-def _sanitize_details_payload(raw: dict[str, Any], fallback_id: str, fallback_url: str) -> TracklistDetails:
+def _sanitize_details_payload(
+    raw: dict[str, Any], fallback_id: str, fallback_url: str
+) -> TracklistDetails:
     raw_url = str(raw.get("url") or fallback_url or "").strip()
     safe_url = assert_safe_tracklist_url(raw_url)
     tid = str(raw.get("id") or fallback_id or "").strip()
     if not tid or not _SAFE_ID_RE.match(tid):
-        raise ValueError("Некорректный tracklist ID в details.")
+        raise ValueError("Invalid tracklist ID in details.")
 
     tracks_raw = raw.get("tracks")
-    tracks = sanitize_tracklist_cues(parse_tracks_from_payload(tracks_raw[:_MAX_TRACKS] if isinstance(tracks_raw, list) else []))
+    tracks = sanitize_tracklist_cues(
+        parse_tracks_from_payload(
+            tracks_raw[:_MAX_TRACKS] if isinstance(tracks_raw, list) else []
+        )
+    )
 
     media_sources: list[MediaSource] = []
     raw_sources = raw.get("mediaSources")
@@ -67,13 +74,21 @@ def _sanitize_details_payload(raw: dict[str, Any], fallback_id: str, fallback_ur
                 continue
             try:
                 safe_src = validate_external_media_url(src_url)
-            except ValueError:
+            except ValueError as exc:
+                logger.debug(
+                    "Skipping invalid media source url=%s tid=%s: %s",
+                    src_url,
+                    tid,
+                    exc,
+                )
                 continue
             media_sources.append(
                 MediaSource(
                     platform=str(entry.get("platform") or "direct")[:32],
                     url=safe_src,
-                    label=str(entry.get("label") or entry.get("platform") or "Audio")[:80],
+                    label=str(entry.get("label") or entry.get("platform") or "Audio")[
+                        :80
+                    ],
                     downloadable=bool(entry.get("downloadable", True)),
                 )
             )
@@ -94,7 +109,9 @@ def _sanitize_details_payload(raw: dict[str, Any], fallback_id: str, fallback_ur
         artwork_url=art,
         tracks=tracks,
         media_sources=media_sources,
-        partial_reason=str(raw["partialReason"])[:200] if raw.get("partialReason") else None,
+        partial_reason=str(raw["partialReason"])[:200]
+        if raw.get("partialReason")
+        else None,
     )
 
 
@@ -110,7 +127,9 @@ def handle_internal_config(state: SetCastServerState) -> tuple[int, dict[str, An
         "enrichIntervalMinutes": int(settings.enrich_interval_minutes),
         "enrichMaxPerRun": int(settings.enrich_max_per_run),
         "enrichMaxAhead": int(settings.enrich_max_ahead),
-        "enrichRateLimitCooldownMinutes": int(settings.enrich_rate_limit_cooldown_minutes),
+        "enrichRateLimitCooldownMinutes": int(
+            settings.enrich_rate_limit_cooldown_minutes
+        ),
         "trackedEnabled": bool(settings.tracked_enabled),
         "trackedIntervalMinutes": int(settings.tracked_interval_minutes),
         "trackedMinAgeHours": int(settings.tracked_min_age_hours),
@@ -144,11 +163,13 @@ def handle_internal_status(state: SetCastServerState) -> tuple[int, dict[str, An
     }
 
 
-def handle_internal_feed_ingest(state: SetCastServerState, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def handle_internal_feed_ingest(
+    state: SetCastServerState, body: dict[str, Any]
+) -> tuple[int, dict[str, Any]]:
     """Accept a ``Last Added`` list from a stateless collector and enqueue unseen sets."""
     raw_items = body.get("items")
     if not isinstance(raw_items, list):
-        return 400, {"error": "Поле items должно быть списком."}
+        return 400, {"error": "Field items must be a list."}
     if len(raw_items) > _MAX_INGEST_ITEMS:
         raw_items = raw_items[:_MAX_INGEST_ITEMS]
 
@@ -157,19 +178,30 @@ def handle_internal_feed_ingest(state: SetCastServerState, body: dict[str, Any])
     for entry in raw_items:
         try:
             parsed = _sanitize_summary_item(entry)
-        except ValueError:
+        except ValueError as exc:
             skipped += 1
+            logger.debug("Skipping invalid ingest item: %s", exc)
             continue
         if parsed is None:
             skipped += 1
             continue
         items.append(parsed)
+    if skipped > 0:
+        logger.warning(
+            "Internal feed ingest skipped %d/%d invalid item(s)",
+            skipped,
+            len(raw_items),
+        )
 
     raw_source = str(body.get("source") or "gha").strip().lower()
     source = raw_source if raw_source in ("gha", "cf", "vps", "external") else "gha"
     settings = state.store.get_settings()
     try:
-        max_enq = int(body.get("maxEnqueue") or settings.collector_max_enqueue or state.max_per_run)
+        max_enq = int(
+            body.get("maxEnqueue")
+            or settings.collector_max_enqueue
+            or state.max_per_run
+        )
     except (TypeError, ValueError):
         max_enq = settings.collector_max_enqueue or state.max_per_run
     update_cursor = bool(body.get("updateCursor", True))
@@ -193,7 +225,9 @@ def handle_internal_feed_ingest(state: SetCastServerState, body: dict[str, Any])
     }
 
 
-def handle_internal_enrich_next(state: SetCastServerState, limit: int = 8) -> tuple[int, dict[str, Any]]:
+def handle_internal_enrich_next(
+    state: SetCastServerState, limit: int = 8
+) -> tuple[int, dict[str, Any]]:
     """Atomically lease the earliest ``discovered`` jobs within the head-of-line window."""
     cd_rem = state.store.get_enrich_cooldown_remaining_seconds(source="gha")
     if cd_rem > 0:
@@ -207,11 +241,15 @@ def handle_internal_enrich_next(state: SetCastServerState, limit: int = 8) -> tu
         }
     settings = state.store.get_settings()
     try:
-        lease_s = max(120, min(1800, int(limit) * 120))
+        safe_limit = int(limit)
+        # Budget ~2 min per leased job so large batches do not expire mid-run.
+        lease_s = max(120, min(1800, safe_limit * 120))
     except Exception:
+        safe_limit = 8
         lease_s = 900
+    # Exclude jobs handed off to the local VPS enricher so GHA does not keep hitting blocks.
     leased = state.store.lease_jobs_for_enrich(
-        limit=limit,
+        limit=safe_limit,
         lease_seconds=max(600, lease_s),
         include_local_preferred=False,
         max_ahead=settings.enrich_max_ahead,
@@ -234,14 +272,16 @@ def handle_internal_enrich_next(state: SetCastServerState, limit: int = 8) -> tu
     }
 
 
-def handle_internal_enrich_result(state: SetCastServerState, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def handle_internal_enrich_result(
+    state: SetCastServerState, body: dict[str, Any]
+) -> tuple[int, dict[str, Any]]:
     """Accept enriched details (or rate-limit/release/error feedback) for a leased job."""
     job_id = str(body.get("jobId") or "").strip()
     if not job_id or not _SAFE_ID_RE.match(job_id):
-        return 400, {"error": "Некорректный jobId."}
+        return 400, {"error": "Invalid jobId."}
     job = state.store.get_job(job_id)
     if not job:
-        return 404, {"error": "Задача не найдена."}
+        return 404, {"error": "Job not found."}
 
     release_only = bool(body.get("releaseOnly", False))
     rate_limited = bool(body.get("rateLimited", False))
@@ -251,10 +291,14 @@ def handle_internal_enrich_result(state: SetCastServerState, body: dict[str, Any
 
     if isinstance(raw_details, dict):
         try:
-            details = _sanitize_details_payload(raw_details, job.tracklist_id, job.tracklist_url)
+            details = _sanitize_details_payload(
+                raw_details, job.tracklist_id, job.tracklist_url
+            )
         except ValueError as exc:
             return 400, {"error": str(exc)}
-        updated = state.runner.apply_enrich_result(job_id, details=details, source="gha")
+        updated = state.runner.apply_enrich_result(
+            job_id, details=details, source="gha"
+        )
         state.wake_event.set()
         return 200, {
             "ok": True,
@@ -264,8 +308,14 @@ def handle_internal_enrich_result(state: SetCastServerState, body: dict[str, Any
         }
 
     if release_only:
-        updated = state.runner.apply_enrich_result(job_id, release_only=True, source="gha")
-        return 200, {"ok": True, "released": True, "job": updated.to_dict() if updated else None}
+        updated = state.runner.apply_enrich_result(
+            job_id, release_only=True, source="gha"
+        )
+        return 200, {
+            "ok": True,
+            "released": True,
+            "job": updated.to_dict() if updated else None,
+        }
 
     if rate_limited:
         default_cd = state.store.get_settings().enrich_rate_limit_cooldown_minutes * 60
@@ -274,6 +324,8 @@ def handle_internal_enrich_result(state: SetCastServerState, body: dict[str, Any
         except (TypeError, ValueError):
             cooldown_s = default_cd
         eff_mode = state.effective_enrich_mode()
+        # In hybrid mode, hand off to the local VPS after the first GHA block;
+        # in external mode, retry on GHA up to 3 times before giving up.
         updated = state.runner.apply_enrich_result(
             job_id,
             rate_limited=True,
@@ -290,14 +342,20 @@ def handle_internal_enrich_result(state: SetCastServerState, body: dict[str, Any
             "ok": True,
             "job": updated.to_dict() if updated else None,
             "handedOffToLocal": bool(updated and updated.enrich_prefer_local),
-            "enrichRateLimitHits": int(updated.enrich_rate_limit_hits or 0) if updated else 0,
+            "enrichRateLimitHits": int(updated.enrich_rate_limit_hits or 0)
+            if updated
+            else 0,
         }
 
-    updated = state.runner.apply_enrich_result(job_id, error=error_text or "Ошибка парсинга", source="gha")
+    updated = state.runner.apply_enrich_result(
+        job_id, error=error_text or "Parsing error", source="gha"
+    )
     return 200, {"ok": True, "job": updated.to_dict() if updated else None}
 
 
-def handle_internal_tracked_next(state: SetCastServerState, limit: int | None = None) -> tuple[int, dict[str, Any]]:
+def handle_internal_tracked_next(
+    state: SetCastServerState, limit: int | None = None
+) -> tuple[int, dict[str, Any]]:
     """Return up to *limit* tracked releases older than configured min age for GHA refresh."""
     cd_rem = state.store.get_enrich_cooldown_remaining_seconds(source="gha")
     if cd_rem > 0:
@@ -317,7 +375,9 @@ def handle_internal_tracked_next(state: SetCastServerState, limit: int | None = 
         return 200, {"ok": True, "releases": []}
     cap = max(1, min(10, eff_limit))
     min_age_s = max(1, int(settings.tracked_min_age_hours)) * 3600
-    due = state.runner.get_due_tracked_releases(limit=cap, min_age_seconds=min_age_s, touch_updated_at=True)
+    due = state.runner.get_due_tracked_releases(
+        limit=cap, min_age_seconds=min_age_s, touch_updated_at=True
+    )
     return 200, {
         "ok": True,
         "cooldownActive": False,
@@ -334,20 +394,24 @@ def handle_internal_tracked_next(state: SetCastServerState, limit: int | None = 
     }
 
 
-def handle_internal_tracked_result(state: SetCastServerState, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def handle_internal_tracked_result(
+    state: SetCastServerState, body: dict[str, Any]
+) -> tuple[int, dict[str, Any]]:
     """Accept refreshed tracklist details for a tracked release and process it on the VPS."""
     tid = str(body.get("tracklistId") or "").strip()
     if not tid or not _SAFE_ID_RE.match(tid):
-        return 400, {"error": "Некорректный tracklistId."}
+        return 400, {"error": "Invalid tracklistId."}
 
     tracked_list = state.store.get_tracked_releases()
     rel = next((r for r in tracked_list if r.tracklist_id == tid), None)
     if rel is None:
-        return 404, {"error": "Отслеживаемый релиз не найден."}
+        return 404, {"error": "Tracked release not found."}
 
     if bool(body.get("rateLimited", False)):
         if bool(body.get("setGlobalCooldown", False)):
-            default_cd = state.store.get_settings().enrich_rate_limit_cooldown_minutes * 60
+            default_cd = (
+                state.store.get_settings().enrich_rate_limit_cooldown_minutes * 60
+            )
             try:
                 cooldown_s = int(body.get("cooldownSeconds") or default_cd)
             except (TypeError, ValueError):
@@ -361,7 +425,7 @@ def handle_internal_tracked_result(state: SetCastServerState, body: dict[str, An
 
     raw_details = body.get("details")
     if not isinstance(raw_details, dict):
-        return 400, {"error": "Поле details должно быть объектом."}
+        return 400, {"error": "Field details must be an object."}
     try:
         details = _sanitize_details_payload(raw_details, rel.tracklist_id, rel.url)
     except ValueError as exc:
@@ -369,6 +433,7 @@ def handle_internal_tracked_result(state: SetCastServerState, body: dict[str, An
 
     state.store.save_tracklist_details(details)
     sync_exec = bool(body.get("sync", False))
+    # Never scrape 1001Tracklists from the VPS here; GHA already fetched these details.
     if sync_exec:
         outcome = state.runner.process_tracked_release(
             rel, details_override=details, allow_remote_scrape=False
@@ -380,6 +445,7 @@ def handle_internal_tracked_result(state: SetCastServerState, body: dict[str, An
             "mediaSourceCount": len(details.media_sources),
         }
 
+    # Run audio/Telegram updates off the HTTP thread so the GHA callback returns promptly.
     def _run_bg() -> None:
         try:
             outcome = state.runner.process_tracked_release(

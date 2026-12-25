@@ -3,16 +3,24 @@
 from __future__ import annotations
 
 import logging
+import random
 import time
 from collections.abc import Callable
 from pathlib import Path
 
-from .helpers import compute_cue_status
-from backend.modules.audio import download_and_prepare_audio
-from backend.core import TrackedRelease, TracklistDetails
+from typing import Any
+
+from backend.core import (
+    TrackedRelease,
+    TrackItem,
+    TracklistDetails,
+    parse_iso_timestamp,
+)
+from backend.modules.audio import (
+    download_and_prepare_audio,
+    search_external_media_sources,
+)
 from backend.modules.catalog import RateLimitError, ScraperClient
-from backend.modules.audio import search_external_media_sources
-from backend.storage import LocalStore
 from backend.modules.delivery import (
     attach_audio_to_published_post,
     build_telegram_post_texts,
@@ -20,7 +28,9 @@ from backend.modules.delivery import (
     has_tracklist_timecodes,
     update_published_telegram_post,
 )
-from backend.core import parse_iso_timestamp
+from backend.storage import LocalStore
+
+from .helpers import compute_cue_status
 
 logger = logging.getLogger("tracked")
 
@@ -85,7 +95,9 @@ class TrackedReleasesMixin:
 
         settings = self.store.get_settings()
         mt_creds = self.store.get_mtproto_credentials()
-        next_has_audio = rel.has_audio or bool(record.file_size_bytes > 0 and record.telegram_audio_message_id)
+        next_has_audio = rel.has_audio or bool(
+            record.file_size_bytes > 0 and record.telegram_audio_message_id
+        )
         next_has_tc = rel.has_timecodes or has_tracklist_timecodes(record.tracks or [])
 
         cached_details = self.store.get_cached_tracklist_details(rel.tracklist_id)
@@ -105,18 +117,49 @@ class TrackedReleasesMixin:
         else:
             try:
                 with self.scraper.role_scope("tracked"):
-                    details = self.scraper.fetch_tracklist_details(rel.url, force_refresh=not next_has_tc)
+                    details = self.scraper.fetch_tracklist_details(
+                        rel.url, force_refresh=not next_has_tc
+                    )
                 self.store.save_tracklist_details(details)
-            except RateLimitError:
+            except RateLimitError as exc:
+                logger.warning(
+                    "Tracked release rate-limited tracklist=%s cached=%s: %s",
+                    rel.tracklist_id,
+                    cached_details is not None,
+                    exc,
+                )
                 if cached_details is None:
                     return "rate_limited"
                 details = cached_details
-            except Exception:
+            except Exception as exc:
+                logger.warning(
+                    "Tracked release scrape failed tracklist=%s cached=%s: %s",
+                    rel.tracklist_id,
+                    cached_details is not None,
+                    exc,
+                )
                 if cached_details is None:
                     return "skipped"
                 details = cached_details
 
         next_record = record
+        manual_cues = self.store.get_cue_points(rel.tracklist_id)
+        manual_tracks: list[TrackItem] = []
+        manual_cue_status = ""
+        if (
+            manual_cues
+            and isinstance(manual_cues.get("tracks"), list)
+            and manual_cues["tracks"]
+        ):
+            manual_tracks = [
+                TrackItem.from_dict(t)
+                for t in manual_cues["tracks"]
+                if isinstance(t, dict)
+            ]
+            if manual_tracks:
+                manual_cue_status = str(manual_cues.get("cueStatus") or "manual")
+                details.tracks = manual_tracks
+                next_has_tc = next_has_tc or has_tracklist_timecodes(manual_tracks)
 
         if not next_has_audio:
             temp_id = f"upd_{rel.tracklist_id}_{int(time.time() * 1000)}"
@@ -147,63 +190,100 @@ class TrackedReleasesMixin:
                         proxy_url=self.scraper.proxy_url,
                         data_dir=self.store.data_dir,
                     )
-                    if prep.audio_paths:
-                        attached = attach_audio_to_published_post(
-                            token=token,
-                            channel_id=record.telegram_channel_id or channel_id,
-                            record=next_record,
-                            details=details,
-                            audio_paths=prep.audio_paths,
-                            thumb_path=prep.thumb_path,
-                            duration_seconds=prep.duration_seconds,
-                            settings=settings,
-                            mtproto=mt_creds,
-                            on_session_updated=self.store.update_mtproto_session,
-                            forward_resolver=lambda ch_id, msg_id: self.store.resolve_telegram_forward(
-                                ch_id, msg_id, timeout_s=20.0
-                            ),
-                        )
-                        with self.store.transaction():
-                            next_record = (
-                                self.store.update_history_record(
-                                    rel.tracklist_id,
-                                    bitrateKbps=prep.bitrate_kbps,
-                                    fileSizeBytes=prep.total_size_bytes,
-                                    durationSeconds=prep.duration_seconds,
-                                    sourcePlatform=prep.source_platform,
-                                    tracks=[t.to_dict() for t in (details.tracks or next_record.tracks or [])],
-                                    trackCount=len(details.tracks) if details.tracks else next_record.track_count,
-                                    cueStatus=compute_cue_status(details.tracks or next_record.tracks or []),
-                                    telegramChannelId=attached["channelId"],
-                                    telegramAudioMessageId=attached.get("audioMessageId"),
-                                    telegramTracklistTarget=(
-                                        attached["tracklistTarget"].to_dict()
-                                        if attached.get("tracklistTarget")
-                                        else None
-                                    ),
-                                )
-                                or next_record
+                    try:
+                        if prep.audio_paths:
+                            attached = attach_audio_to_published_post(
+                                token=token,
+                                channel_id=record.telegram_channel_id or channel_id,
+                                record=next_record,
+                                details=details,
+                                audio_paths=prep.audio_paths,
+                                thumb_path=prep.thumb_path,
+                                duration_seconds=prep.duration_seconds,
+                                settings=settings,
+                                mtproto=mt_creds,
+                                on_session_updated=self.store.update_mtproto_session,
+                                forward_resolver=lambda ch_id, msg_id: (
+                                    self.store.resolve_telegram_forward(
+                                        ch_id, msg_id, timeout_s=45.0
+                                    )
+                                ),
                             )
-                            next_has_audio = True
-                            if has_tracklist_timecodes(details.tracks):
-                                next_has_tc = True
-                            if next_has_audio and next_has_tc:
-                                self.store.remove_tracked_release(rel.tracklist_id)
-                            else:
-                                rel.has_audio = next_has_audio
-                                rel.has_timecodes = next_has_tc
-                                rel.telegram_audio_message_id = next_record.telegram_audio_message_id
-                                rel.telegram_tracklist_target = next_record.telegram_tracklist_target
-                                self.store.save_tracked_release(rel)
-                    for temp_f in (*prep.audio_paths, prep.cover_hq_path, prep.thumb_path):
-                        if temp_f:
-                            Path(temp_f).unlink(missing_ok=True)
+                            with self.store.transaction():
+                                next_record = (
+                                    self.store.update_history_record(
+                                        rel.tracklist_id,
+                                        bitrateKbps=prep.bitrate_kbps,
+                                        fileSizeBytes=prep.total_size_bytes,
+                                        durationSeconds=prep.duration_seconds,
+                                        sourcePlatform=prep.source_platform,
+                                        tracks=[
+                                            t.to_dict()
+                                            for t in (
+                                                manual_tracks
+                                                or details.tracks
+                                                or next_record.tracks
+                                                or []
+                                            )
+                                        ],
+                                        trackCount=len(manual_tracks or details.tracks)
+                                        if (manual_tracks or details.tracks)
+                                        else next_record.track_count,
+                                        cueStatus=(
+                                            manual_cue_status
+                                            if manual_tracks
+                                            else compute_cue_status(
+                                                details.tracks
+                                                or next_record.tracks
+                                                or []
+                                            )
+                                        ),
+                                        telegramChannelId=attached["channelId"],
+                                        telegramAudioMessageId=attached.get(
+                                            "audioMessageId"
+                                        ),
+                                        telegramTracklistTarget=(
+                                            attached["tracklistTarget"].to_dict()
+                                            if attached.get("tracklistTarget")
+                                            else None
+                                        ),
+                                    )
+                                    or next_record
+                                )
+                                next_has_audio = True
+                                if has_tracklist_timecodes(details.tracks):
+                                    next_has_tc = True
+                                if next_has_audio and next_has_tc:
+                                    self.store.remove_tracked_release(rel.tracklist_id)
+                                else:
+                                    rel.has_audio = next_has_audio
+                                    rel.has_timecodes = next_has_tc
+                                    rel.telegram_audio_message_id = (
+                                        next_record.telegram_audio_message_id
+                                    )
+                                    rel.telegram_tracklist_target = (
+                                        next_record.telegram_tracklist_target
+                                    )
+                                    self.store.save_tracked_release(rel)
+                    finally:
+                        for temp_f in (
+                            *prep.audio_paths,
+                            prep.cover_hq_path,
+                            prep.thumb_path,
+                        ):
+                            if temp_f:
+                                Path(temp_f).unlink(missing_ok=True)
                 except Exception as exc:
-                    logger.warning("Tracked audio attach failed for %s: %s", rel.tracklist_id, exc)
+                    logger.warning(
+                        "Tracked audio attach failed for %s: %s",
+                        rel.tracklist_id,
+                        exc,
+                        exc_info=True,
+                    )
 
         if not next_has_tc and has_tracklist_timecodes(details.tracks):
             try:
-                _, tracklist_html, full_caption_html = build_telegram_post_texts(
+                hdr_html, tracklist_html, full_caption_html = build_telegram_post_texts(
                     url=next_record.tracklist_url,
                     date=details.date or next_record.date or "",
                     genres=details.genres or next_record.genres,
@@ -216,32 +296,46 @@ class TrackedReleasesMixin:
                 if next_record.publish_mode == "photo_then_audio":
                     target_placement = "messages"
                 elif has_audio_msg and tracklist_html:
-                    if len(tracklist_html) <= 1024:
+                    if len(full_caption_html) <= 1024:
                         target_placement = "audio_caption"
                     else:
-                        compacted, _ = compact_tracks_text(tracklist_html, 1010)
+                        compacted, _ = compact_tracks_text(full_caption_html, 1010)
                         if len(compacted) <= 1024:
-                            tracklist_html = compacted
+                            full_caption_html = compacted
                             target_placement = "audio_caption"
                         else:
                             target_placement = "messages"
 
-                if tracklist_html and (next_record.telegram_tracklist_target or target_placement):
+                if tracklist_html and (
+                    next_record.telegram_tracklist_target or target_placement
+                ):
                     tg_upd = update_published_telegram_post(
                         token=token,
                         channel_id=next_record.telegram_channel_id or channel_id,
                         record=next_record,
                         tracklist_html=tracklist_html,
                         full_caption_html=full_caption_html,
+                        header_html=hdr_html,
                         target_placement=target_placement,
+                        reply_to_resolver=lambda ch_id, msg_id: (
+                            int(fwd[1])
+                            if (fwd := self.store.get_telegram_forward(ch_id, msg_id))
+                            else None
+                        ),
                     )
                     with self.store.transaction():
                         next_record = (
                             self.store.update_history_record(
                                 rel.tracklist_id,
-                                trackCount=len(details.tracks),
-                                tracks=[t.to_dict() for t in details.tracks],
-                                cueStatus=compute_cue_status(details.tracks),
+                                trackCount=len(manual_tracks or details.tracks),
+                                tracks=[
+                                    t.to_dict() for t in (manual_tracks or details.tracks)
+                                ],
+                                cueStatus=(
+                                    manual_cue_status
+                                    if manual_tracks
+                                    else compute_cue_status(details.tracks)
+                                ),
                                 telegramChannelId=tg_upd["channelId"],
                                 telegramPhotoMessageId=tg_upd.get("photoMessageId"),
                                 telegramAudioMessageId=tg_upd.get("audioMessageId"),
@@ -259,11 +353,20 @@ class TrackedReleasesMixin:
                         else:
                             rel.has_audio = next_has_audio
                             rel.has_timecodes = next_has_tc
-                            rel.telegram_audio_message_id = next_record.telegram_audio_message_id
-                            rel.telegram_tracklist_target = next_record.telegram_tracklist_target
+                            rel.telegram_audio_message_id = (
+                                next_record.telegram_audio_message_id
+                            )
+                            rel.telegram_tracklist_target = (
+                                next_record.telegram_tracklist_target
+                            )
                             self.store.save_tracked_release(rel)
             except Exception as exc:
-                logger.warning("Tracked timecode update failed for %s: %s", rel.tracklist_id, exc)
+                logger.warning(
+                    "Tracked timecode update failed for %s: %s",
+                    rel.tracklist_id,
+                    exc,
+                    exc_info=True,
+                )
 
         if next_has_audio and next_has_tc:
             self.store.remove_tracked_release(rel.tracklist_id)
@@ -282,6 +385,7 @@ class TrackedReleasesMixin:
         limit: int = 3,
         min_age_seconds: int = 6 * 3600,
         should_stop: Callable[[], bool] | None = None,
+        wait_fn: Callable[[float], Any] | None = None,
     ) -> None:
         token, channel_id = self.store.get_telegram_credentials()
         if not token or not channel_id or int(limit) <= 0:
@@ -293,13 +397,27 @@ class TrackedReleasesMixin:
             min_age_seconds=max(3600, int(min_age_seconds)),
             touch_updated_at=False,
         )
+        from backend.core import inc_tracked_check
+
         for idx, rel in enumerate(due):
             if should_stop is not None and should_stop():
                 break
-            outcome = self.process_tracked_release(rel, allow_remote_scrape=allow_remote_scrape)
+            outcome = self.process_tracked_release(
+                rel, allow_remote_scrape=allow_remote_scrape
+            )
+            inc_tracked_check(outcome)
             if outcome == "rate_limited":
                 break
             if idx + 1 < len(due):
+                if (
+                    allow_remote_scrape
+                    and self.scraper.rate_limit_remaining_seconds() > 0
+                ):
+                    break
                 if should_stop is not None and should_stop():
                     break
-                time.sleep(15.0)
+                delay_s = random.uniform(60.0, 120.0)
+                if wait_fn is not None:
+                    wait_fn(delay_s)
+                else:
+                    time.sleep(delay_s)

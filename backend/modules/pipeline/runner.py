@@ -2,9 +2,9 @@
 per-job retries, and expanded multi-platform audio search.
 
 Composed from focused modules:
-    - :mod:`worker.jobs.helpers` — pure media-source, cue-status, and Last Added batch helpers
-    - :mod:`worker.jobs.intake` — Worker 1 (Collector/Intake) & Worker 2 (Enricher) mixin
-    - :mod:`worker.jobs.tracked` — follow-up tracked releases mixin
+    - :mod:`backend.modules.pipeline.helpers` — pure media-source, cue-status, and Last Added batch helpers
+    - :mod:`backend.modules.pipeline.intake` — Worker 1 (Collector/Intake) & Worker 2 (Enricher) mixin
+    - :mod:`backend.modules.pipeline.tracked` — follow-up tracked releases mixin
 """
 
 from __future__ import annotations
@@ -12,6 +12,34 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 from typing import Any
+
+from backend.core import (
+    MediaSource,
+    PublishedRecord,
+    PublishJob,
+    TrackedRelease,
+    TrackItem,
+    TracklistDetails,
+    utc_now_iso,
+)
+from backend.core import iso_after_seconds as _iso_after_seconds
+from backend.modules.audio import (
+    download_and_prepare_audio,
+    prepare_artwork_files,
+    sanitize_job_file_id,
+    search_external_media_sources,
+)
+from backend.modules.catalog import (
+    RateLimitError,
+    ScraperClient,
+    split_performer_and_title,
+)
+from backend.modules.delivery import (
+    format_network_error,
+    has_tracklist_timecodes,
+    publish_to_telegram,
+)
+from backend.storage import LocalStore
 
 from .helpers import (
     build_custom_media_source as _build_custom_media_source,
@@ -22,33 +50,6 @@ from .helpers import (
 )
 from .intake import JobIntakeMixin
 from .tracked import TrackedReleasesMixin
-from backend.modules.audio import (
-    download_and_prepare_audio,
-    prepare_artwork_files,
-    sanitize_job_file_id,
-)
-from backend.core import (
-    MediaSource,
-    PublishedRecord,
-    PublishJob,
-    TrackedRelease,
-    TrackItem,
-    TracklistDetails,
-)
-from backend.modules.catalog import (
-    RateLimitError,
-    ScraperClient,
-    split_performer_and_title,
-)
-from backend.modules.audio import search_external_media_sources
-from backend.storage import LocalStore
-from backend.modules.delivery import (
-    format_network_error,
-    has_tracklist_timecodes,
-    publish_to_telegram,
-)
-from backend.core import iso_after_seconds as _iso_after_seconds
-from backend.core import utc_now_iso
 
 logger = logging.getLogger("jobRunner")
 
@@ -85,7 +86,9 @@ class JobRunner(JobIntakeMixin, TrackedReleasesMixin):
             mixcloud_cookies_path=self.store.get_mixcloud_cookies_path(),
             proxy_url=self.scraper.proxy_url,
             data_dir=self.store.data_dir,
-            on_stage=lambda st, txt: self._update_job(job_id, status=st, progress_text=txt),
+            on_stage=lambda st, txt: self._update_job(
+                job_id, status=st, progress_text=txt
+            ),
         )
 
         downloadable = [s for s in media_sources if s.downloadable]
@@ -131,7 +134,9 @@ class JobRunner(JobIntakeMixin, TrackedReleasesMixin):
             "Аудиопоток не найден ни на странице 1001Tracklists, ни на внешних площадках."
         )
 
-    def _resolve_job_details(self, job: PublishJob, cached_details: TracklistDetails | None) -> TracklistDetails:
+    def _resolve_job_details(
+        self, job: PublishJob, cached_details: TracklistDetails | None
+    ) -> TracklistDetails:
         if cached_details is not None:
             self._update_job(
                 job.id,
@@ -169,9 +174,15 @@ class JobRunner(JobIntakeMixin, TrackedReleasesMixin):
 
     def _apply_manual_cues(self, details: TracklistDetails, fallback_id: str) -> str:
         manual_cues = self.store.get_cue_points(details.id or fallback_id)
-        if manual_cues and isinstance(manual_cues.get("tracks"), list) and manual_cues["tracks"]:
+        if (
+            manual_cues
+            and isinstance(manual_cues.get("tracks"), list)
+            and manual_cues["tracks"]
+        ):
             details.tracks = [
-                TrackItem.from_dict(t) for t in manual_cues["tracks"] if isinstance(t, dict)
+                TrackItem.from_dict(t)
+                for t in manual_cues["tracks"]
+                if isinstance(t, dict)
             ]
             return str(manual_cues.get("cueStatus") or "manual")
         return compute_cue_status(details.tracks)
@@ -220,6 +231,9 @@ class JobRunner(JobIntakeMixin, TrackedReleasesMixin):
                 raise
             warning = str(audio_exc)
             result["audio_warning"] = warning
+            from backend.core import inc_audio_fallback_no_audio
+
+            inc_audio_fallback_no_audio()
             logger.warning(
                 "Audio unavailable for %s, publishing post without audio and continuing queue: %s",
                 details.id,
@@ -268,88 +282,97 @@ class JobRunner(JobIntakeMixin, TrackedReleasesMixin):
                 else "Публикация релиза в Telegram (без аудио)..."
             ),
         )
-        tg_res = publish_to_telegram(
-            token=token,
-            channel_id=channel_id,
-            details=details,
-            audio_paths=audio_paths,
-            cover_hq_path=media["cover_hq_path"],
-            thumb_path=media["thumb_path"],
-            duration_seconds=media["duration_seconds"],
-            publish_mode=job.publish_mode,
-            settings=settings,
-            mtproto=mt_creds,
-            on_session_updated=self.store.update_mtproto_session,
-            forward_resolver=lambda ch_id, msg_id: self.store.resolve_telegram_forward(
-                ch_id, msg_id, timeout_s=20.0
-            ),
-            on_progress=lambda txt: self._update_job(job.id, status="uploading", progress_text=txt),
-        )
-        tg_msg_id = tg_res["messageId"]
-        tg_msg_url = tg_res.get("messageUrl")
+        try:
+            tg_res = publish_to_telegram(
+                token=token,
+                channel_id=channel_id,
+                details=details,
+                audio_paths=audio_paths,
+                cover_hq_path=media["cover_hq_path"],
+                thumb_path=media["thumb_path"],
+                duration_seconds=media["duration_seconds"],
+                publish_mode=job.publish_mode,
+                settings=settings,
+                mtproto=mt_creds,
+                on_session_updated=self.store.update_mtproto_session,
+                forward_resolver=lambda ch_id, msg_id: self.store.resolve_telegram_forward(
+                    ch_id, msg_id, timeout_s=45.0
+                ),
+                on_progress=lambda txt: self._update_job(
+                    job.id, status="uploading", progress_text=txt
+                ),
+            )
+            tg_msg_id = tg_res["messageId"]
+            tg_msg_url = tg_res.get("messageUrl")
 
-        has_audio = len(audio_paths) > 0
-        has_tc = has_tracklist_timecodes(details.tracks)
-        with self.store.transaction():
-            self.store.save_history_record(
-                PublishedRecord(
-                    id=job.id,
-                    tracklist_id=details.id,
-                    tracklist_url=details.url,
-                    title=details.title,
-                    performer=details.performer,
-                    genres=details.genres,
-                    date=details.date,
-                    artwork_url=eff_art,
-                    format=job.format,
-                    bitrate_kbps=media["bitrate_kbps"],
-                    file_size_bytes=total_size_bytes,
-                    duration_seconds=media["duration_seconds"],
-                    track_count=len(details.tracks),
-                    source_platform=media["source_platform"],
-                    publish_mode=job.publish_mode,
-                    telegram_channel_id=tg_res["channelId"],
-                    telegram_message_id=tg_msg_id,
-                    telegram_photo_message_id=tg_res.get("photoMessageId"),
-                    telegram_audio_message_id=tg_res.get("audioMessageId"),
-                    telegram_tracklist_target=tg_res.get("tracklistTarget"),
-                    telegram_message_url=tg_msg_url,
-                    tracks=details.tracks,
-                    cue_status=cue_status,
-                    published_at=utc_now_iso(),
-                )
-            )
-            self.store.mark_tracklist_seen(
-                tracklist_id=details.id,
-                url=details.url,
-                title=details.title,
-                status="published",
-            )
-            if not has_audio or not has_tc:
-                self.store.save_tracked_release(
-                    TrackedRelease(
+            has_audio = len(audio_paths) > 0
+            has_tc = has_tracklist_timecodes(details.tracks)
+            # Commit history, seen-state, and tracked follow-up atomically so a crash
+            # cannot leave a published post unrecorded or spuriously re-queued.
+            with self.store.transaction():
+                self.store.save_history_record(
+                    PublishedRecord(
+                        id=job.id,
                         tracklist_id=details.id,
-                        url=details.url,
+                        tracklist_url=details.url,
                         title=details.title,
                         performer=details.performer,
+                        genres=details.genres,
+                        date=details.date,
                         artwork_url=eff_art,
-                        has_audio=has_audio,
-                        has_timecodes=has_tc,
-                        telegram_message_id=tg_res.get("audioMessageId") or tg_msg_id,
+                        format=job.format,
+                        bitrate_kbps=media["bitrate_kbps"],
+                        file_size_bytes=total_size_bytes,
+                        duration_seconds=media["duration_seconds"],
+                        track_count=len(details.tracks),
+                        source_platform=media["source_platform"],
+                        publish_mode=job.publish_mode,
+                        telegram_channel_id=tg_res["channelId"],
+                        telegram_message_id=tg_msg_id,
+                        telegram_photo_message_id=tg_res.get("photoMessageId"),
                         telegram_audio_message_id=tg_res.get("audioMessageId"),
                         telegram_tracklist_target=tg_res.get("tracklistTarget"),
-                        updated_at=utc_now_iso(),
+                        telegram_message_url=tg_msg_url,
+                        tracks=details.tracks,
+                        cue_status=cue_status,
+                        published_at=utc_now_iso(),
                     )
                 )
-            else:
-                self.store.remove_tracked_release(details.id)
+                self.store.mark_tracklist_seen(
+                    tracklist_id=details.id,
+                    url=details.url,
+                    title=details.title,
+                    status="published",
+                )
+                if not has_audio or not has_tc:
+                    self.store.save_tracked_release(
+                        TrackedRelease(
+                            tracklist_id=details.id,
+                            url=details.url,
+                            title=details.title,
+                            performer=details.performer,
+                            artwork_url=eff_art,
+                            has_audio=has_audio,
+                            has_timecodes=has_tc,
+                            telegram_message_id=tg_res.get("audioMessageId")
+                            or tg_msg_id,
+                            telegram_audio_message_id=tg_res.get("audioMessageId"),
+                            telegram_tracklist_target=tg_res.get("tracklistTarget"),
+                            updated_at=utc_now_iso(),
+                        )
+                    )
+                else:
+                    self.store.remove_tracked_release(details.id)
+            return tg_msg_id, tg_msg_url
+        finally:
+            # Always clean up transcoded media and artwork, even if upload or DB commit fails.
+            for temp_f in (*audio_paths, media["cover_hq_path"], media["thumb_path"]):
+                if temp_f:
+                    Path(temp_f).unlink(missing_ok=True)
 
-        for temp_f in (*audio_paths, media["cover_hq_path"], media["thumb_path"]):
-            if temp_f:
-                Path(temp_f).unlink(missing_ok=True)
-        return tg_msg_id, tg_msg_url
-
-    def _handle_job_rate_limit(self, job: PublishJob, origin_status: str, exc: RateLimitError) -> bool:
+    def _handle_job_rate_limit(
+        self, job: PublishJob, origin_status: str, exc: RateLimitError
+    ) -> bool:
         cooldown_s = max(int(self.scraper.rate_limit_remaining_seconds()), 300)
         cooldown_min = max(1, (cooldown_s + 59) // 60)
         logger.warning(
@@ -362,6 +385,8 @@ class JobRunner(JobIntakeMixin, TrackedReleasesMixin):
             job.retry_count,
             cooldown_min,
         )
+        # Anti-bot blocks are global, not job defects: keep retry_count unchanged
+        # and revert to origin_status so the queue pauses without losing order.
         self._update_job(
             job.id,
             status=origin_status,
@@ -372,7 +397,9 @@ class JobRunner(JobIntakeMixin, TrackedReleasesMixin):
         )
         return False
 
-    def _handle_job_error(self, job: PublishJob, origin_status: str, exc: Exception) -> bool:
+    def _handle_job_error(
+        self, job: PublishJob, origin_status: str, exc: Exception
+    ) -> bool:
         msg = format_network_error(exc) if "fetch" in str(exc).lower() else str(exc)
         next_attempt = int(job.retry_count or 0) + 1
         if next_attempt <= int(job.max_retries or 0):
@@ -387,6 +414,7 @@ class JobRunner(JobIntakeMixin, TrackedReleasesMixin):
                 backoff_s,
                 msg,
             )
+            # Hold the head-of-line slot on transient errors so later sets cannot overtake it.
             self._update_job(
                 job.id,
                 status=origin_status,
@@ -428,6 +456,8 @@ class JobRunner(JobIntakeMixin, TrackedReleasesMixin):
         if not job:
             return False
         cached_details = self.store.get_cached_tracklist_details(job.tracklist_id)
+        # Only pause for 1001Tracklists cooldown if this job still needs a remote scrape.
+        # Cached, ready, or custom-audio jobs can finish without hitting 1001Tracklists.
         if (
             not job.custom_audio_url
             and cached_details is None
@@ -436,7 +466,11 @@ class JobRunner(JobIntakeMixin, TrackedReleasesMixin):
         ):
             return False
 
-        origin_status = "ready" if (cached_details is not None or job.status == "ready") else "queued"
+        origin_status = (
+            "ready"
+            if (cached_details is not None or job.status == "ready")
+            else "queued"
+        )
         dl_dir = self.store.data_dir / "downloads"
         logger.info(
             "Processing job %s (order=%s, status=%s, tl=%s): %s",
@@ -450,7 +484,10 @@ class JobRunner(JobIntakeMixin, TrackedReleasesMixin):
             details = self._resolve_job_details(job, cached_details)
             cue_status = self._apply_manual_cues(details, job.tracklist_id)
             media_sources = (
-                [_build_custom_media_source(job.custom_audio_url), *details.media_sources]
+                [
+                    _build_custom_media_source(job.custom_audio_url),
+                    *details.media_sources,
+                ]
                 if job.custom_audio_url
                 else details.media_sources
             )
@@ -493,7 +530,11 @@ class JobRunner(JobIntakeMixin, TrackedReleasesMixin):
             done_text = (
                 "Опубликовано без аудио (поставлено в доотслеживание)"
                 if (job.send_to_telegram and media["audio_warning"])
-                else ("Опубликовано в Telegram-канал" if job.send_to_telegram else "Аудиофайл готов к скачиванию")
+                else (
+                    "Опубликовано в Telegram-канал"
+                    if job.send_to_telegram
+                    else "Аудиофайл готов к скачиванию"
+                )
             )
             self._update_job(
                 job.id,
@@ -504,6 +545,9 @@ class JobRunner(JobIntakeMixin, TrackedReleasesMixin):
                 telegram_message_id=tg_msg_id,
                 telegram_message_url=tg_msg_url,
             )
+            from backend.core import record_publish_success
+
+            record_publish_success()
             logger.info(
                 "Completed job %s (%s): %s%s",
                 job.id,

@@ -1,0 +1,5 @@
+{
+  "name": "SetCast — 1001Tracklists в Telegram",
+  "description": "Автоматический мониторинг новых сетов на 1001tracklists.com, загрузка MP3/M4A с обложкой и публикация в Telegram-канал с таймкодами и треклистом.",
+  "requestFramePermissions": []
+}

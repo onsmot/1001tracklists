@@ -1,23 +1,23 @@
 # SetCast
 
-Автоматический мониторинг новых сетов на 1001tracklists.com, загрузка аудио (MP3/M4A) с обложкой и публикация в Telegram-канал с таймкодами и треклистом.
+Automated monitoring of new sets on 1001tracklists.com, audio downloading (MP3/M4A) with cover art, and publishing to a Telegram channel with clickable timecodes and tracklists.
 
-## Структура проекта
+## Project Structure
 
 ```text
 setcast/
 ├── .github/workflows/           # Stateless GitHub Actions (collector / enricher)
-├── backend/                     # Python VPS-сервис (HTTP API, SQLite WAL, воркер)
+├── backend/                     # Python VPS service (HTTP API, SQLite WAL, worker)
 │   ├── core/                    # config, models, auth, logging_setup, utils
-│   ├── storage/                 # SQLite WAL, schema, транзакции, репозитории
-│   ├── api/                     # REST API, webhook Telegram, раздача SPA
-│   ├── observability/           # /metrics (Prometheus) и Grafana-алерты
+│   ├── storage/                 # SQLite WAL, schema, transactions, repositories
+│   ├── api/                     # REST API, Telegram webhook, SPA static serving
+│   ├── observability/           # /metrics (Prometheus) and Grafana alerts
 │   ├── modules/
 │   │   ├── catalog/             # 1001Tracklists: parsing, scraping, Camoufox, gha/
-│   │   ├── audio/               # поиск (search/) и загрузка/ffmpeg (download/)
-│   │   ├── delivery/            # Telegram Bot API, MTProto, форматирование, webhook
-│   │   └── pipeline/            # очередь, intake, tracked releases, gha_trigger
-│   └── tests/                   # модульные и архитектурные тесты (unittest)
+│   │   ├── audio/               # search (search/) and download/ffmpeg (download/)
+│   │   ├── delivery/            # Telegram Bot API, MTProto, formatting, webhook
+│   │   └── pipeline/            # queue, intake, tracked releases, gha_trigger
+│   └── tests/                   # unit and architecture tests (unittest)
 ├── frontend/                    # React + Vite + TypeScript SPA
 │   ├── package.json
 │   ├── index.html
@@ -26,48 +26,51 @@ setcast/
 │   ├── src/
 │   │   ├── app/                 # App, main, AuthGate, SidebarNav
 │   │   ├── features/            # feed, inspector, queue, history, settings
-│   │   └── shared/              # общие компоненты, хуки, утилиты, api-клиент
-│   └── tests/                   # тесты утилит фронта (node:test)
-├── contracts/                   # общие типы между backend и frontend (types.ts)
-├── deploy/                      # Dockerfile, docker-compose.yml, Caddyfile, monitoring/
-├── docs/                        # архитектура и планы
-├── package.json                 # корневая обёртка для AI Studio / npm workspaces
-├── server.ts                    # dev-сервер для превью в AI Studio (in-memory API)
-└── .env.example                 # список переменных окружения
+│   │   └── shared/              # shared components, hooks, utils, api client
+│   └── tests/                   # frontend utility tests (node:test)
+├── contracts/                   # shared types between backend and frontend (types.ts)
+├── services/                    # camoucat/, monitoring/, Caddyfile.snippet
+├── Dockerfile                   # Multi-stage build (frontend dist + backend)
+├── docker-compose.yml           # Compose stack (setcast, bgutil, camoucat, monitoring)
+├── docs/                        # architecture, API reference, and runbooks
+└── .env.example                 # environment variable template
 ```
 
-## Деплой на VPS
+## Deploy on VPS
 
 ```bash
 cp .env.example .env
-# заполнить переменные в .env
+# populate variables in .env
 
-docker compose -f deploy/docker-compose.yml config
-docker compose -f deploy/docker-compose.yml up -d --build
+docker compose config
+docker compose up -d --build
 ```
 
-Проверка здоровья и логов:
+Health check and logs:
 
 ```bash
 docker logs -f setcast
 curl -s http://127.0.0.1:8000/api/health
 ```
 
-## Тесты и проверки
+## Tests and Checks
 
 ```bash
-# Бэкенд (Python)
+# Backend (Python)
 python3 -m py_compile $(find backend -name '*.py')
 python3 -m unittest discover -s backend/tests -v
 
-# Фронтенд (TypeScript / Vite / node:test)
-npm run lint
-npm run build
-npm test
+# Frontend (TypeScript / Vite / node:test)
+npm --prefix frontend run lint
+npm --prefix frontend run build
+npm --prefix frontend test
 ```
 
-## Документация
+## Documentation
 
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — обзор архитектуры и потоков данных ([диаграмма](docs/architecture.mmd))
-- [backend/README.md](backend/README.md) — модульный Python-бэкенд, SQLite WAL, очередь и тесты
-- [frontend/README.md](frontend/README.md) — структура React SPA, команды сборки и тесты
+- [docs/index.md](docs/index.md) — unified documentation portal (`MkDocs Material + mkdocstrings + TypeDoc`, built via `mkdocs build`)
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — architecture overview
+- [docs/CODE_MAP.md](docs/CODE_MAP.md) — concise map of functions and execution flows
+- [docs/runbooks/index.md](docs/runbooks/index.md) — runbooks for deployment, SQLite WAL, Telegram, anti-bot, and debugging
+- [backend/README.md](backend/README.md) — modular Python backend, SQLite WAL, queue, and tests
+- [frontend/README.md](frontend/README.md) — React SPA structure, build commands, and tests

@@ -9,7 +9,11 @@ from .base import (
     parse_duration_text_to_seconds,
     score_audio_candidate,
 )
-from .engine import DEFAULT_PROVIDERS, search_audio_candidates, search_external_media_sources
+from .engine import (
+    DEFAULT_PROVIDERS,
+    search_audio_candidates,
+    search_external_media_sources,
+)
 from .providers import (
     ApplePodcastsProvider,
     HearThisProvider,
@@ -18,9 +22,9 @@ from .providers import (
 )
 
 __all__ = [
+    "DEFAULT_PROVIDERS",
     "ApplePodcastsProvider",
     "AudioSearchProvider",
-    "DEFAULT_PROVIDERS",
     "HearThisProvider",
     "MixcloudProvider",
     "SearchContext",

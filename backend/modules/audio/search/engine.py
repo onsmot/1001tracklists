@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from typing import Any, Sequence
+from typing import Any
+from collections.abc import Sequence
 
 from backend.core import MediaSource
+
 from .base import (
     AudioSearchProvider,
     SearchContext,
@@ -23,7 +25,12 @@ DEFAULT_PROVIDERS: tuple[AudioSearchProvider, ...] = (
     HearThisProvider(),
     MixcloudProvider(),
     ApplePodcastsProvider(),
-    YtDlpSearchProvider(platform="soundcloud", label="SoundCloud", search_prefix="scsearch5", platform_bonus=4.0),
+    YtDlpSearchProvider(
+        platform="soundcloud",
+        label="SoundCloud",
+        search_prefix="scsearch5",
+        platform_bonus=4.0,
+    ),
     YtDlpSearchProvider(
         platform="youtube",
         label="YouTube",
@@ -70,6 +77,16 @@ def search_audio_candidates(
 
     Returns:
         Ranked list of validated candidate dictionaries.
+
+    Example:
+        ```python
+        hits = search_audio_candidates(
+            title="Essential Mix",
+            performer="Artist Name",
+            duration="02:00:00",
+            max_results=5,
+        )
+        ```
     """
     from ..download import validate_external_media_url
 
@@ -131,7 +148,10 @@ def search_audio_candidates(
         )
 
     scored.sort(
-        key=lambda c: (c["score"] + _PLATFORM_BONUS.get(c["platform"], 0.0), c["score"]),
+        key=lambda c: (
+            c["score"] + _PLATFORM_BONUS.get(c["platform"], 0.0),
+            c["score"],
+        ),
         reverse=True,
     )
     return scored[:max_results]

@@ -11,7 +11,9 @@ from .client import api_request
 collector_log = logging.getLogger("ghaCollector")
 
 
-def run_collector(scraper: ScraperClient, base_url: str, token: str, max_enqueue: int) -> None:
+def run_collector(
+    scraper: ScraperClient, base_url: str, token: str, max_enqueue: int
+) -> None:
     try:
         items = scraper.fetch_latest_tracklists(
             genre_slug="",

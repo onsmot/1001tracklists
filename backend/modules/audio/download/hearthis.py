@@ -10,7 +10,7 @@ import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Callable
+from collections.abc import Callable
 
 from .security import BROWSER_USER_AGENT, is_safe_http_url
 
@@ -63,7 +63,9 @@ def fetch_hearthis_embed(embed_url: str) -> tuple[str | None, str | None]:
         return None, None
 
 
-def fetch_hearthis_api(artist_slug_path: str) -> tuple[list[str], str | None, str | None]:
+def fetch_hearthis_api(
+    artist_slug_path: str,
+) -> tuple[list[str], str | None, str | None]:
     """Query ``api-v2.hearthis.at`` for direct stream/download URLs.
 
     Args:
@@ -158,7 +160,9 @@ def resolve_hearthis_audio_candidates(raw_url: str) -> tuple[list[str], str | No
 
     if detail_path:
         norm = detail_path if detail_path.startswith("/") else f"/{detail_path}"
-        canonical_page_url = f"https://hearthis.at{norm if norm.endswith('/') else norm + '/'}"
+        canonical_page_url = (
+            f"https://hearthis.at{norm if norm.endswith('/') else norm + '/'}"
+        )
         api_streams, permalink, track_id = fetch_hearthis_api(norm)
         for u in api_streams:
             push_unique(u)
@@ -172,7 +176,9 @@ def resolve_hearthis_audio_candidates(raw_url: str) -> tuple[list[str], str | No
 
     if not stream_urls and not embed_m:
         try:
-            req = urllib.request.Request(raw_url, headers={"User-Agent": BROWSER_USER_AGENT})
+            req = urllib.request.Request(
+                raw_url, headers={"User-Agent": BROWSER_USER_AGENT}
+            )
             with urllib.request.urlopen(req, timeout=20.0) as resp:
                 if 200 <= resp.status < 300:
                     html = resp.read().decode("utf-8", errors="replace")
@@ -228,7 +234,9 @@ def download_direct_audio_stream(
         },
     )
     opener = (
-        urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url}))
+        urllib.request.build_opener(
+            urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url})
+        )
         if proxy_url
         else urllib.request.build_opener()
     )
@@ -251,7 +259,9 @@ def download_direct_audio_stream(
                     break
                 if not checked_head:
                     checked_head = True
-                    head_txt = chunk[:64].decode("utf-8", errors="ignore").lstrip().lower()
+                    head_txt = (
+                        chunk[:64].decode("utf-8", errors="ignore").lstrip().lower()
+                    )
                     if head_txt.startswith("<!doctype") or head_txt.startswith("<html"):
                         raise RuntimeError("Вместо аудиопотока получена HTML-страница")
                 fh.write(chunk)
@@ -263,7 +273,10 @@ def download_direct_audio_stream(
                     if total_bytes > 0:
                         pct = min(99, round((received / total_bytes) * 100))
                         total_mb = total_bytes / (1024 * 1024)
-                        on_stage("downloading", f"Загрузка с {label}: {pct}% ({mb:.1f} / {total_mb:.1f} МБ)")
+                        on_stage(
+                            "downloading",
+                            f"Загрузка с {label}: {pct}% ({mb:.1f} / {total_mb:.1f} МБ)",
+                        )
                     else:
                         on_stage("downloading", f"Загрузка с {label}: {mb:.1f} МБ")
 

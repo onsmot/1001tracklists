@@ -10,7 +10,9 @@ import subprocess
 import time
 import urllib.request
 from pathlib import Path
-from typing import Callable
+from collections.abc import Callable
+
+from backend.core import redact_secrets
 
 from .security import is_safe_http_url, resolve_safe_download_path
 
@@ -36,7 +38,7 @@ def run_cmd(
     proc = subprocess.Popen(
         cmd,
         stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT if on_stdout_line else subprocess.PIPE,
+        stderr=subprocess.STDOUT,
         text=True,
         encoding="utf-8",
         errors="replace",
@@ -58,15 +60,19 @@ def run_cmd(
                     on_stdout_line(stripped)
         ret = proc.wait(timeout=max(5, int(timeout_s - (time.monotonic() - started))))
         if ret != 0:
-            err_tail = ""
-            if proc.stderr is not None:
-                err_tail = proc.stderr.read()[-400:]
-            if not err_tail:
-                err_tail = "\n".join(tail_lines[-8:])[-400:]
+            err_tail = redact_secrets("\n".join(tail_lines[-8:])[-400:])
             raise RuntimeError(f"{cmd[0]} завершился с кодом {ret}: {err_tail}")
     finally:
         if proc.poll() is None:
             proc.kill()
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                logger.debug("Subprocess %s did not exit promptly after kill", cmd[0])
+        if proc.stdout is not None:
+            proc.stdout.close()
+        if proc.stderr is not None:
+            proc.stderr.close()
 
 
 def probe_duration_seconds(file_path: Path) -> int:
@@ -99,7 +105,12 @@ def probe_duration_seconds(file_path: Path) -> int:
         )
         val = float(res.stdout.strip())
         return max(1, round(val)) if math.isfinite(val) and val > 0 else 3600
-    except Exception:
+    except Exception as exc:
+        logger.warning(
+            "ffprobe failed for %s, falling back to 3600s duration: %s",
+            file_path.name,
+            exc,
+        )
         return 3600
 
 
@@ -119,7 +130,11 @@ def load_artwork_bytes(artwork_input: str) -> bytes:
     trimmed = (artwork_input or "").strip()
     if not trimmed:
         raise ValueError("Пустой адрес обложки")
-    m = re.match(r"^data:image/(?:jpeg|jpg|png|webp|gif);base64,([A-Za-z0-9+/=]+)$", trimmed, re.I)
+    m = re.match(
+        r"^data:image/(?:jpeg|jpg|png|webp|gif);base64,([A-Za-z0-9+/=]+)$",
+        trimmed,
+        re.I,
+    )
     if m:
         raw = base64.b64decode(m.group(1))
         if len(raw) < 32 or len(raw) > 8 * 1024 * 1024:
@@ -195,7 +210,16 @@ def prepare_artwork_files(
             str(cover_hq_path) if cover_hq_path.exists() else None,
             str(thumb_path) if thumb_path.exists() else None,
         )
-    except Exception:
+    except Exception as exc:
+        art_label = "<data-uri>" if artwork_url.startswith("data:") else artwork_url
+        logger.warning(
+            "Artwork preparation failed for %s (%s): %s", safe_id, art_label, exc
+        )
+        for p in (cover_hq_path, thumb_path):
+            try:
+                p.unlink(missing_ok=True)
+            except OSError as rm_exc:
+                logger.debug("Could not remove partial artwork file %s: %s", p, rm_exc)
         return None, None
     finally:
         if raw_path.exists():

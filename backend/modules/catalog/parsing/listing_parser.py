@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import xml.etree.ElementTree as ET
 from typing import Any
@@ -12,7 +13,10 @@ except ImportError:  # pragma: no cover
     BeautifulSoup = None  # type: ignore
 
 from backend.core import GENRE_OPTIONS, TracklistSummary
+
 from .url_utils import clean_text, normalize_artwork_url
+
+logger = logging.getLogger("catalog.parser")
 
 
 def detect_platforms_from_classes(html_fragment: str) -> list[str]:
@@ -69,7 +73,9 @@ def parse_listing_html(html: str) -> list[TracklistSummary]:
 
         m_id = re.search(r"/tracklist/([a-z0-9]+)/", href, re.I)
         parts = href.split("/")
-        safe_id = m_id.group(1) if m_id else (parts[2] if len(parts) > 2 else str(item_id))
+        safe_id = (
+            m_id.group(1) if m_id else (parts[2] if len(parts) > 2 else str(item_id))
+        )
         if not safe_id or safe_id in seen_ids:
             continue
         seen_ids.add(safe_id)
@@ -92,7 +98,10 @@ def parse_listing_html(html: str) -> list[TracklistSummary]:
         )
 
         platforms = detect_platforms_from_classes(str(item))
-        has_downloadable = any(p in platforms for p in ("soundcloud", "apple", "youtube", "hearthis", "bbc"))
+        has_downloadable = any(
+            p in platforms
+            for p in ("soundcloud", "apple", "youtube", "hearthis", "bbc")
+        )
 
         full_url = (
             href
@@ -154,12 +163,13 @@ def parse_rss_description(desc: str) -> dict[str, str]:
 
 
 def parse_rss_tracklists_xml(xml_text: str) -> list[TracklistSummary]:
-    """Parse 1001Tracklists RSS XML into :class:`~worker.models.TracklistSummary` items."""
+    """Parse 1001Tracklists RSS XML into :class:`~backend.core.models.TracklistSummary` items."""
     results: list[TracklistSummary] = []
     seen_ids: set[str] = set()
     try:
         root = ET.fromstring(xml_text.strip())
-    except ET.ParseError:
+    except ET.ParseError as exc:
+        logger.warning("Failed to parse RSS tracklists XML: %s", exc)
         return results
 
     for item in root.findall(".//item"):
@@ -177,7 +187,11 @@ def parse_rss_tracklists_xml(xml_text: str) -> list[TracklistSummary]:
 
         m_date = re.search(r"\s+(\d{4}-\d{2}-\d{2})$", raw_title)
         date = m_date.group(1) if m_date else ""
-        title = raw_title[: len(raw_title) - len(m_date.group(0))].strip() if m_date else raw_title
+        title = (
+            raw_title[: len(raw_title) - len(m_date.group(0))].strip()
+            if m_date
+            else raw_title
+        )
         parsed_desc = parse_rss_description(desc)
 
         results.append(
@@ -203,8 +217,12 @@ def matches_genre_filter(item: TracklistSummary, genre_slug: str) -> bool:
     """Return ``True`` if *item* matches the configured *genre_slug* filter."""
     if not genre_slug:
         return True
-    label = next((g["label"] for g in GENRE_OPTIONS if g["slug"] == genre_slug), genre_slug)
-    tokens = [t.strip() for t in re.split(r"[/,&]+|\s+", label.lower()) if len(t.strip()) >= 3]
+    label = next(
+        (g["label"] for g in GENRE_OPTIONS if g["slug"] == genre_slug), genre_slug
+    )
+    tokens = [
+        t.strip() for t in re.split(r"[/,&]+|\s+", label.lower()) if len(t.strip()) >= 3
+    ]
     if not tokens:
         return True
     hay = f"{item.genres} {item.title}".lower()
@@ -225,13 +243,17 @@ def matches_genre_filter(item: TracklistSummary, genre_slug: str) -> bool:
 def infer_audio_status(item: TracklistSummary) -> str:
     """Infer ``available``, ``none``, or ``unknown`` audio status for a summary."""
     if item.audio_status in ("available", "none", "unknown"):
-        if item.audio_status == "unknown" and (item.has_downloadable_source or item.platforms):
+        if item.audio_status == "unknown" and (
+            item.has_downloadable_source or item.platforms
+        ):
             return "available" if item.has_downloadable_source else "none"
         return item.audio_status
     return "available" if item.has_downloadable_source else "none"
 
 
-def merge_one_summary(existing: TracklistSummary, incoming: TracklistSummary) -> TracklistSummary:
+def merge_one_summary(
+    existing: TracklistSummary, incoming: TracklistSummary
+) -> TracklistSummary:
     """Merge two summary snapshots while keeping known platform/audio metadata."""
     ex_st = infer_audio_status(existing)
     in_st = infer_audio_status(incoming)
@@ -239,12 +261,18 @@ def merge_one_summary(existing: TracklistSummary, incoming: TracklistSummary) ->
     platforms = (
         list(existing.platforms)
         if use_ex
-        else (list(incoming.platforms) if incoming.platforms else list(existing.platforms))
+        else (
+            list(incoming.platforms) if incoming.platforms else list(existing.platforms)
+        )
     )
     has_dl = (
         existing.has_downloadable_source
         if use_ex
-        else (incoming.has_downloadable_source if in_st != "unknown" else existing.has_downloadable_source)
+        else (
+            incoming.has_downloadable_source
+            if in_st != "unknown"
+            else existing.has_downloadable_source
+        )
     )
     audio_status = ex_st if use_ex else (in_st if in_st != "unknown" else ex_st)
     return TracklistSummary(
@@ -260,7 +288,9 @@ def merge_one_summary(existing: TracklistSummary, incoming: TracklistSummary) ->
         platforms=platforms,
         has_downloadable_source=has_dl,
         audio_status=audio_status,
-        published=existing.published if existing.published is not None else incoming.published,
+        published=existing.published
+        if existing.published is not None
+        else incoming.published,
     )
 
 
@@ -272,7 +302,11 @@ def merge_summary_lists(*lists: list[TracklistSummary]) -> list[TracklistSummary
             if not item.id:
                 continue
             prev = by_id.get(item.id)
-            by_id[item.id] = merge_one_summary(prev, item) if prev else TracklistSummary(**item.__dict__)
+            by_id[item.id] = (
+                merge_one_summary(prev, item)
+                if prev
+                else TracklistSummary(**item.__dict__)
+            )
     return list(by_id.values())
 
 

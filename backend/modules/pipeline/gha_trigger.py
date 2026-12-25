@@ -18,15 +18,16 @@ from backend.core import env_str
 logger = logging.getLogger("ghaTrigger")
 
 
-def get_gha_dispatch_config(workflow_file_override: str | None = None) -> dict[str, str] | None:
+def get_gha_dispatch_config(
+    workflow_file_override: str | None = None,
+) -> dict[str, str] | None:
     """Return GitHub dispatch credentials from env, or ``None`` if unconfigured."""
     token = env_str("GITHUB_TOKEN")
     repo = env_str("GITHUB_REPO")
     if not token or not repo or "/" not in repo:
         return None
-    workflow_file = (
-        (workflow_file_override or "").strip()
-        or env_str("GITHUB_WORKFLOW_FILE", "setcast-collector.yml")
+    workflow_file = (workflow_file_override or "").strip() or env_str(
+        "GITHUB_WORKFLOW_FILE", "setcast-collector.yml"
     )
     branch = env_str("GITHUB_BRANCH", "main")
     return {
@@ -73,7 +74,9 @@ def _dispatch_workflow(
         return False
 
 
-def trigger_gha_collector(max_enqueue: int | None = None, timeout_s: float = 15.0) -> bool:
+def trigger_gha_collector(
+    max_enqueue: int | None = None, timeout_s: float = 15.0
+) -> bool:
     """Dispatch Worker 1 (Last Added Collector) workflow.
 
     When *max_enqueue* is omitted, the workflow reads live settings from VPS ``/api/internal/config``.

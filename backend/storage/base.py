@@ -1,18 +1,22 @@
 """Shared SQLite database context and generic base repository.
 
 Provides thread-safe parameterized query helpers and JSON model persistence
-reused by every concrete repository in :mod:`worker.store` (DRY & DIP).
+reused by every concrete repository in :mod:`backend.storage` (DRY & DIP).
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterator, Sequence, TypeVar
+from typing import Any, TypeVar
+from collections.abc import Callable, Iterator, Sequence
+
+logger = logging.getLogger("store")
 
 T = TypeVar("T")
 
@@ -115,7 +119,8 @@ class BaseRepository:
             return None
         try:
             return json.loads(raw)
-        except Exception:
+        except Exception as exc:
+            logger.warning("Corrupt JSON in settings key=%s: %s", key, exc)
             return None
 
     def set_setting_json(self, key: str, value: Any) -> None:
@@ -130,13 +135,18 @@ class BaseRepository:
         factory: Callable[[dict[str, Any]], T],
     ) -> T | None:
         """Fetch a single JSON-serialized dataclass model from ``table`` by primary key."""
-        row = self.fetch_one(f"SELECT data FROM {table} WHERE {pk_col} = ? LIMIT 1", (pk_value,))
+        row = self.fetch_one(
+            f"SELECT data FROM {table} WHERE {pk_col} = ? LIMIT 1", (pk_value,)
+        )
         if not row:
             return None
         try:
             raw = json.loads(row["data"])
             return factory(raw) if isinstance(raw, dict) else None
-        except Exception:
+        except Exception as exc:
+            logger.warning(
+                "Corrupt JSON model table=%s %s=%s: %s", table, pk_col, pk_value, exc
+            )
             return None
 
     def delete_by_key(self, table: str, pk_col: str, pk_value: str) -> None:

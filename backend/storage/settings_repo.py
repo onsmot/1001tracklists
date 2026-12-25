@@ -8,9 +8,17 @@ import time
 from pathlib import Path
 from typing import Any
 
-from backend.core import env_str
-from backend.core import AppSettings, AutoPollState, CookiesPayload, TracklistSummary
-from backend.core import iso_after_seconds, parse_iso_timestamp, utc_now_iso
+from backend.core import (
+    AppSettings,
+    AutoPollState,
+    CookiesPayload,
+    TracklistSummary,
+    env_str,
+    iso_after_seconds,
+    parse_iso_timestamp,
+    utc_now_iso,
+)
+
 from .base import BaseRepository
 
 logger = logging.getLogger("store")
@@ -32,7 +40,8 @@ class SettingsRepository(BaseRepository):
         raw = self.get_setting_json("app_settings")
         try:
             return AppSettings.from_dict(raw) if raw is not None else AppSettings()
-        except Exception:
+        except Exception as exc:
+            logger.warning("Corrupt app_settings payload, resetting to defaults: %s", exc)
             return AppSettings()
 
     def save_settings(self, settings: AppSettings) -> None:
@@ -44,7 +53,8 @@ class SettingsRepository(BaseRepository):
         raw = self.get_setting_json("autopoll_state")
         try:
             return AutoPollState.from_dict(raw) if raw is not None else AutoPollState()
-        except Exception:
+        except Exception as exc:
+            logger.warning("Corrupt autopoll_state payload, resetting to defaults: %s", exc)
             return AutoPollState()
 
     def save_auto_poll_state(self, state: AutoPollState) -> None:
@@ -56,7 +66,9 @@ class SettingsRepository(BaseRepository):
         data = self.get_setting_json("enrich_cooldown_state")
         return data if isinstance(data, dict) else {}
 
-    def set_enrich_cooldown(self, cooldown_seconds: int, reason: str = "", source: str = "gha") -> dict[str, Any]:
+    def set_enrich_cooldown(
+        self, cooldown_seconds: int, reason: str = "", source: str = "gha"
+    ) -> dict[str, Any]:
         """Persist a global cooldown window so stateless enricher runs stop hammering 1001Tracklists."""
         wait_s = max(60, int(cooldown_seconds))
         payload: dict[str, Any] = {
@@ -89,7 +101,9 @@ class SettingsRepository(BaseRepository):
         remaining = int(until_ts - time.time())
         return max(0, remaining)
 
-    def save_feed_cache(self, items: list[TracklistSummary], source: str = "vps") -> dict[str, Any]:
+    def save_feed_cache(
+        self, items: list[TracklistSummary], source: str = "vps"
+    ) -> dict[str, Any]:
         """Cache up to 80 latest feed summaries in SQLite for fast UI bootstrap."""
         payload = {
             "updatedAt": utc_now_iso(),
@@ -139,11 +153,22 @@ class SettingsRepository(BaseRepository):
             line.strip()
             for line in normalized.split("\n")
             if line.strip()
-            and ((line.strip().startswith("#HttpOnly_") and len(line.strip().split("\t")) >= 6)
-                 or (not line.strip().startswith("#") and "\t" in line.strip()))
+            and (
+                (
+                    line.strip().startswith("#HttpOnly_")
+                    and len(line.strip().split("\t")) >= 6
+                )
+                or (not line.strip().startswith("#") and "\t" in line.strip())
+            )
         ]
-        final_text = normalized + "\n" if normalized.startswith("#") else f"# Netscape HTTP Cookie File\n{normalized}\n"
-        return CookiesPayload(content=final_text, line_count=len(lines) or len(normalized.split("\n")))
+        final_text = (
+            normalized + "\n"
+            if normalized.startswith("#")
+            else f"# Netscape HTTP Cookie File\n{normalized}\n"
+        )
+        return CookiesPayload(
+            content=final_text, line_count=len(lines) or len(normalized.split("\n"))
+        )
 
     def _get_cookies(self, key: str, env_name: str) -> CookiesPayload | None:
         raw = self.get_setting_json(key)
@@ -156,7 +181,9 @@ class SettingsRepository(BaseRepository):
                 logger.warning("Failed to parse stored cookies %s: %s", key, exc)
         return self._parse_cookies_env(env_name)
 
-    def _save_cookies(self, key: str, payload: CookiesPayload | None, target_path: Path) -> None:
+    def _save_cookies(
+        self, key: str, payload: CookiesPayload | None, target_path: Path
+    ) -> None:
         if payload is None:
             self.delete_setting(key)
             target_path.unlink(missing_ok=True)
@@ -164,18 +191,27 @@ class SettingsRepository(BaseRepository):
         self.set_setting_json(key, payload.to_dict())
         self.sync_cookie_file(payload, target_path)
 
-    def sync_cookie_file(self, payload: CookiesPayload | None, target_path: Path) -> str | None:
+    def sync_cookie_file(
+        self, payload: CookiesPayload | None, target_path: Path
+    ) -> str | None:
         """Materialize a Netscape cookie payload to disk with ``0600`` permissions."""
         if not payload or not payload.content:
             return None
         try:
             target_path.parent.mkdir(parents=True, exist_ok=True)
-            current = target_path.read_text(encoding="utf-8") if target_path.exists() else None
+            current = (
+                target_path.read_text(encoding="utf-8")
+                if target_path.exists()
+                else None
+            )
             if current != payload.content:
                 target_path.write_text(payload.content, encoding="utf-8")
                 os.chmod(target_path, 0o600)
             return str(target_path)
-        except Exception:
+        except Exception as exc:
+            logger.warning(
+                "Failed to materialize cookies file %s: %s", target_path, exc
+            )
             return None
 
     def get_youtube_cookies(self) -> CookiesPayload | None:
@@ -196,11 +232,15 @@ class SettingsRepository(BaseRepository):
 
     def get_youtube_cookies_path(self) -> str | None:
         """Ensure YouTube cookies exist on disk and return the path, if configured."""
-        return self.sync_cookie_file(self.get_youtube_cookies(), self.ctx.youtube_cookies_path)
+        return self.sync_cookie_file(
+            self.get_youtube_cookies(), self.ctx.youtube_cookies_path
+        )
 
     def get_mixcloud_cookies_path(self) -> str | None:
         """Ensure Mixcloud cookies exist on disk and return the path, if configured."""
-        return self.sync_cookie_file(self.get_mixcloud_cookies(), self.ctx.mixcloud_cookies_path)
+        return self.sync_cookie_file(
+            self.get_mixcloud_cookies(), self.ctx.mixcloud_cookies_path
+        )
 
     def get_telegram_credentials(self) -> tuple[str, str]:
         """Return ``(bot_token, channel_id)`` from env plus optional DB channel override."""
@@ -244,5 +284,9 @@ class SettingsRepository(BaseRepository):
             return
         self.set_setting_json(
             "mtproto_config",
-            {"apiId": creds["api_id"], "apiHash": creds["api_hash"], "sessionString": session_string},
+            {
+                "apiId": creds["api_id"],
+                "apiHash": creds["api_hash"],
+                "sessionString": session_string,
+            },
         )

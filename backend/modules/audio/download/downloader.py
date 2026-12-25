@@ -8,12 +8,22 @@ import shutil
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
+from collections.abc import Callable
 
-from backend.core import env_str
-from backend.core import MediaSource
-from .bbc import download_bbc_stream_fallback, normalize_bbc_url, resolve_bbc_audio_stream
-from .ffmpeg_tools import prepare_artwork_files, probe_duration_seconds, run_cmd, select_bitrate_kbps
+from backend.core import MediaSource, env_str
+
+from .bbc import (
+    download_bbc_stream_fallback,
+    normalize_bbc_url,
+    resolve_bbc_audio_stream,
+)
+from .ffmpeg_tools import (
+    prepare_artwork_files,
+    probe_duration_seconds,
+    run_cmd,
+    select_bitrate_kbps,
+)
 from .hearthis import download_direct_audio_stream, resolve_hearthis_audio_candidates
 from .security import (
     BROWSER_USER_AGENT,
@@ -21,7 +31,11 @@ from .security import (
     sanitize_job_file_id,
     validate_external_media_url,
 )
-from .strategies import build_download_strategies, find_yt_dlp_cmd, inspect_youtube_cookies_file
+from .strategies import (
+    build_download_strategies,
+    find_yt_dlp_cmd,
+    inspect_youtube_cookies_file,
+)
 
 logger = logging.getLogger("audioPipeline")
 
@@ -82,7 +96,9 @@ def _build_yt_dlp_args(
         args.extend(["--remote-components", "ejs:github"])
         bgutil_base = env_str("BGUTIL_BASE_URL").rstrip("/")
         if bgutil_base and bgutil_base.lower().startswith(("http://", "https://")):
-            args.extend(["--extractor-args", f"youtubepot-bgutilhttp:base_url={bgutil_base}"])
+            args.extend(
+                ["--extractor-args", f"youtubepot-bgutilhttp:base_url={bgutil_base}"]
+            )
     if is_mixcloud:
         args.extend(
             [
@@ -122,7 +138,11 @@ def _build_yt_dlp_args(
     args.extend(
         [
             "-f",
-            "bestaudio/best" if allow_large_mtproto else "bestaudio[abr<=128]/bestaudio/best",
+            # Cap source bitrate when uploading via Bot API to avoid pulling huge files
+            # that will immediately be re-encoded below 47 MB anyway.
+            "bestaudio/best"
+            if allow_large_mtproto
+            else "bestaudio[abr<=128]/bestaudio/best",
             "-o",
             out_template,
             yt_target,
@@ -131,11 +151,17 @@ def _build_yt_dlp_args(
     return args
 
 
-def _format_download_error(last_err: str, used_platform: str, youtube_cookies_path: str | None) -> str:
+def _format_download_error(
+    last_err: str, used_platform: str, youtube_cookies_path: str | None
+) -> str:
     clean_err = last_err or "источник недоступен"
     lower_last = last_err.lower()
     if "Sign in to confirm" in last_err or "LOGIN_REQUIRED" in last_err:
-        insp = inspect_youtube_cookies_file(youtube_cookies_path) if youtube_cookies_path else None
+        insp = (
+            inspect_youtube_cookies_file(youtube_cookies_path)
+            if youtube_cookies_path
+            else None
+        )
         if not insp:
             return (
                 "YouTube ограничил загрузку с серверного IP (нужен bgutil/прокси или опциональный cookies.txt). "
@@ -154,9 +180,14 @@ def _format_download_error(last_err: str, used_platform: str, youtube_cookies_pa
         or "403" in last_err
         or "country" in lower_last
     ):
-        return "BBC ограничил доступ по гео/IP (нужен UK-прокси в TRACKLISTS_PROXY_URL)."
+        return (
+            "BBC ограничил доступ по гео/IP (нужен UK-прокси в TRACKLISTS_PROXY_URL)."
+        )
     if "mixcloud" in lower_last and (
-        "403" in last_err or "geo-restricted" in lower_last or "exclusive" in lower_last or "country" in lower_last
+        "403" in last_err
+        or "geo-restricted" in lower_last
+        or "exclusive" in lower_last
+        or "country" in lower_last
     ):
         return (
             "Mixcloud ограничил доступ с IP VPS (HTTP 403/Geo-restricted). "
@@ -198,7 +229,9 @@ def _try_hearthis_direct(
             return direct_path, yt_target, ""
         except Exception as direct_exc:
             last_err = str(direct_exc)
-            logger.warning("HearThis.at direct stream failed (%s): %s", stream_url, last_err)
+            logger.warning(
+                "HearThis.at direct stream failed (%s): %s", stream_url, last_err
+            )
             direct_path.unlink(missing_ok=True)
     logger.info("Falling back to yt-dlp for HearThis.at target: %s", yt_target)
     return None, yt_target, last_err
@@ -234,14 +267,21 @@ def _run_yt_dlp_strategies(
     for s_idx, strat in enumerate(strategies):
         isolated_ck: Path | None = None
         if strat["cookies"] and Path(strat["cookies"]).exists():
+            # Copy cookies per attempt because yt-dlp mutates the jar on exit.
             tag = "mc" if is_mixcloud else "yt"
-            isolated_ck = resolve_safe_download_path(dl_dir, f"{safe_id}_{tag}_cookies_{s_idx}.txt")
+            isolated_ck = resolve_safe_download_path(
+                dl_dir, f"{safe_id}_{tag}_cookies_{s_idx}.txt"
+            )
             shutil.copyfile(strat["cookies"], isolated_ck)
         try:
             if s_idx > 0:
-                logger.info("Retrying %s with strategy: %s", source.platform, strat["label"])
+                logger.info(
+                    "Retrying %s with strategy: %s", source.platform, strat["label"]
+                )
                 if on_stage:
-                    on_stage("downloading", f"Повтор {source.label} ({strat['label']})...")
+                    on_stage(
+                        "downloading", f"Повтор {source.label} ({strat['label']})..."
+                    )
 
             args = _build_yt_dlp_args(
                 yt_dlp_base=yt_dlp_base,
@@ -270,7 +310,10 @@ def _run_yt_dlp_strategies(
                     if now - last_pct_report[0] > 0.7:
                         last_pct_report[0] = now
                         speed = f" · {m.group(3)}" if m.group(3) else ""
-                        on_stage("downloading", f"Загрузка с {source.label}: {m.group(1)} ({m.group(2)}{speed})")
+                        on_stage(
+                            "downloading",
+                            f"Загрузка с {source.label}: {m.group(1)} ({m.group(2)}{speed})",
+                        )
 
             run_cmd(
                 args,
@@ -292,7 +335,11 @@ def _run_yt_dlp_strategies(
             if not retryable and s_idx + 1 >= len(strategies):
                 raise
             if not retryable:
-                logger.warning("Strategy %s failed, trying next: %s", strat["label"], last_err[:180])
+                logger.warning(
+                    "Strategy %s failed, trying next: %s",
+                    strat["label"],
+                    last_err[:180],
+                )
         finally:
             if isolated_ck and isolated_ck.exists():
                 isolated_ck.unlink(missing_ok=True)
@@ -310,14 +357,20 @@ def _try_bbc_fallback(
     on_stage: Callable[[str, str], None] | None,
 ) -> tuple[Path | None, str]:
     last_err = ""
+    # Try direct BBC API before consuming proxy bandwidth.
     proxy_attempts = [""] + ([eff_proxy] if eff_proxy else [])
     for fb_proxy in proxy_attempts:
         fb_tag = "proxy+bbc-api" if fb_proxy else "bbc-api"
         fb_path: Path | None = None
         try:
-            logger.info("Trying BBC mediaselector fallback (%s) for pid=%s", fb_tag, bbc_pid)
+            logger.info(
+                "Trying BBC mediaselector fallback (%s) for pid=%s", fb_tag, bbc_pid
+            )
             if on_stage:
-                on_stage("downloading", f"Резервное подключение к {source.label} ({fb_tag})...")
+                on_stage(
+                    "downloading",
+                    f"Резервное подключение к {source.label} ({fb_tag})...",
+                )
             resolved = resolve_bbc_audio_stream(bbc_pid, proxy_url=fb_proxy)
             fb_ext = str(resolved.get("ext") or "m4a")
             fb_path = resolve_safe_download_path(dl_dir, f"{safe_id}_src.{fb_ext}")
@@ -424,9 +477,15 @@ def _download_single_source(
             return direct_path, "hearthis", ""
         last_err = ht_err
 
-    is_youtube = source.platform == "youtube" or "youtube.com" in yt_target or "youtu.be" in yt_target
+    is_youtube = (
+        source.platform == "youtube"
+        or "youtube.com" in yt_target
+        or "youtu.be" in yt_target
+    )
     is_mixcloud = source.platform == "mixcloud" or "mixcloud.com" in yt_target
-    is_bbc = source.platform == "bbc" or "bbc.co.uk" in yt_target or "bbc.com" in yt_target
+    is_bbc = (
+        source.platform == "bbc" or "bbc.co.uk" in yt_target or "bbc.com" in yt_target
+    )
     bbc_pid: str | None = None
     if is_bbc:
         yt_target, bbc_pid = normalize_bbc_url(yt_target)
@@ -447,7 +506,13 @@ def _download_single_source(
     )
 
     platform_kind = (
-        "youtube" if is_youtube else "mixcloud" if is_mixcloud else "bbc" if is_bbc else source.platform
+        "youtube"
+        if is_youtube
+        else "mixcloud"
+        if is_mixcloud
+        else "bbc"
+        if is_bbc
+        else source.platform
     )
     downloaded_raw, ytdlp_err = _run_yt_dlp_strategies(
         source=source,
@@ -523,8 +588,13 @@ def _transcode_audio(
 
         raw_size = downloaded_raw.stat().st_size
         raw_mb = raw_size / (1024 * 1024)
-        target_max_bytes = 1950 * 1024 * 1024 if allow_large_mtproto else 47 * 1024 * 1024
-        transport_label = "MTProto (<=1.95 GB)" if allow_large_mtproto else "Bot API (<=47 MB)"
+        # Leave headroom below Telegram's hard upload limits (2 GB MTProto, 50 MB Bot API).
+        target_max_bytes = (
+            1950 * 1024 * 1024 if allow_large_mtproto else 47 * 1024 * 1024
+        )
+        transport_label = (
+            "MTProto (<=1.95 GB)" if allow_large_mtproto else "Bot API (<=47 MB)"
+        )
         logger.info(
             "Transcoding %s raw=%.1fMB duration=%ss transport=%s target=%s@%skbps",
             used_platform,
@@ -535,27 +605,67 @@ def _transcode_audio(
             bitrate_kbps,
         )
 
+        # Stream-copy M4A when already within the target limit to skip lossy re-encoding.
         is_copy_m4a = (
             audio_format == "m4a"
             and downloaded_raw.name.lower().endswith(".m4a")
             and raw_size <= target_max_bytes
         )
 
-        args = ["ffmpeg", "-progress", "pipe:1", "-nostats", "-y", "-threads", "0", "-i", str(downloaded_raw)]
+        args = [
+            "ffmpeg",
+            "-progress",
+            "pipe:1",
+            "-nostats",
+            "-y",
+            "-threads",
+            "0",
+            "-i",
+            str(downloaded_raw),
+        ]
         if is_copy_m4a:
             args.extend(["-vn", "-c:a", "copy", "-movflags", "+faststart"])
         else:
             if cover_hq_path and audio_format == "mp3":
                 args.extend(
-                    ["-i", cover_hq_path, "-map", "0:a", "-map", "1:v", "-c:v", "mjpeg", "-disposition:v", "attached_pic"]
+                    [
+                        "-i",
+                        cover_hq_path,
+                        "-map",
+                        "0:a",
+                        "-map",
+                        "1:v",
+                        "-c:v",
+                        "mjpeg",
+                        "-disposition:v",
+                        "attached_pic",
+                    ]
                 )
             else:
                 args.append("-vn")
             if audio_format == "m4a":
-                args.extend(["-c:a", "aac", "-b:a", f"{bitrate_kbps}k", "-movflags", "+faststart"])
+                args.extend(
+                    [
+                        "-c:a",
+                        "aac",
+                        "-b:a",
+                        f"{bitrate_kbps}k",
+                        "-movflags",
+                        "+faststart",
+                    ]
+                )
             else:
                 args.extend(
-                    ["-c:a", "libmp3lame", "-compression_level", "7", "-b:a", f"{bitrate_kbps}k", "-id3v2_version", "3"]
+                    [
+                        "-c:a",
+                        "libmp3lame",
+                        "-compression_level",
+                        "7",
+                        "-b:a",
+                        f"{bitrate_kbps}k",
+                        "-id3v2_version",
+                        "3",
+                    ]
                 )
 
         args.extend(
@@ -574,7 +684,11 @@ def _transcode_audio(
             ]
         )
 
-        label = "Запись метаданных M4A" if is_copy_m4a else f"Кодирование {ext.upper()} ({bitrate_kbps} kbps)"
+        label = (
+            "Запись метаданных M4A"
+            if is_copy_m4a
+            else f"Кодирование {ext.upper()} ({bitrate_kbps} kbps)"
+        )
         last_ff_report = [0.0]
 
         def _on_ff_line(line: str) -> None:
@@ -605,6 +719,7 @@ def _transcode_audio(
             source_platform=used_platform,
         )
     finally:
+        # Remove raw source regardless of outcome; drop partial outputs only on failure.
         downloaded_raw.unlink(missing_ok=True)
         if not transcode_ok:
             for p_str in (str(out_path), cover_hq_path, thumb_path):
@@ -640,7 +755,10 @@ def download_and_prepare_audio(
     plugins_dir = root_dir / "bin" / "ytdlp-plugins"
     has_plugins_dir = plugins_dir.exists()
 
-    ordered = [s for s in media_sources if s.downloadable] + [s for s in media_sources if not s.downloadable]
+    # Try explicitly downloadable sources first; keep non-downloadable ones as fallback.
+    ordered = [s for s in media_sources if s.downloadable] + [
+        s for s in media_sources if not s.downloadable
+    ]
     if not ordered:
         raise RuntimeError(
             "На странице этого треклиста не найдены ссылки на аудиопоток (SoundCloud / BBC Sounds / YouTube / Mixcloud / HearThis)."
@@ -679,7 +797,36 @@ def download_and_prepare_audio(
                     raise RuntimeError(last_err)
             except Exception as err:
                 last_err = str(err)
-                break
+                lower_err = last_err.lower()
+                is_transient = isinstance(
+                    err, (TimeoutError, ConnectionError, OSError)
+                ) or any(
+                    marker in lower_err
+                    for marker in (
+                        "timed out",
+                        "timeout",
+                        "connection reset",
+                        "temporary failure",
+                        "http error 502",
+                        "http error 503",
+                        "http error 504",
+                        "502",
+                        "503",
+                        "504",
+                    )
+                )
+                will_retry = attempt < 2 and (
+                    is_transient or _is_retryable_strategy_error(last_err)
+                )
+                logger.warning(
+                    "Audio download attempt %d failed platform=%s retry=%s: %s",
+                    attempt + 1,
+                    used_platform or "unknown",
+                    will_retry,
+                    last_err,
+                )
+                if not will_retry:
+                    break
             finally:
                 if not downloaded_raw:
                     for leftover in dl_dir.glob(f"{safe_id}_src.*"):
@@ -687,9 +834,22 @@ def download_and_prepare_audio(
         if downloaded_raw:
             break
 
+    from backend.core import inc_audio_download
+
     if not downloaded_raw or not downloaded_raw.exists():
-        clean_err = _format_download_error(last_err, used_platform, youtube_cookies_path)
+        lower_last = (last_err or "").lower()
+        if re.search(r"\bhttp(?:\s+error)?\s*403\b|\b403\s+forbidden\b", lower_last):
+            outcome = "http_403"
+        elif "timeout" in lower_last or "timed out" in lower_last:
+            outcome = "timeout"
+        else:
+            outcome = "error"
+        inc_audio_download(used_platform or "unknown", outcome)
+        clean_err = _format_download_error(
+            last_err, used_platform, youtube_cookies_path
+        )
         raise RuntimeError(f"Не удалось скачать аудио: {clean_err}")
+    inc_audio_download(used_platform or "unknown", "ok")
 
     return _transcode_audio(
         downloaded_raw=downloaded_raw,

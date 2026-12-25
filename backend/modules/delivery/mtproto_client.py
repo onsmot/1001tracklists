@@ -5,7 +5,10 @@ from __future__ import annotations
 import asyncio
 import logging
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
+from collections.abc import Callable
+
+from .formatting import truncate_telegram_html
 
 logger = logging.getLogger("mtproto")
 
@@ -29,7 +32,9 @@ def _build_session(session_string: str) -> Any:
         return StringSession(raw)
     except Exception:
         # Existing secret may be a legacy Node GramJS session string; authenticate cleanly with bot_token
-        logger.warning("Ignoring incompatible legacy session string; creating fresh Telethon StringSession.")
+        logger.warning(
+            "Ignoring incompatible legacy session string; creating fresh Telethon StringSession."
+        )
         return StringSession()
 
 
@@ -51,7 +56,9 @@ async def _send_audio_async(
     on_progress: Callable[[int, int], None] | None,
 ) -> int:
     if TelegramClient is None or DocumentAttributeAudio is None:
-        raise RuntimeError("Пакет telethon не установлен (pip install telethon cryptg).")
+        raise RuntimeError(
+            "Пакет telethon не установлен (pip install telethon cryptg)."
+        )
 
     session_obj = _build_session(session_string)
     client = TelegramClient(session_obj, int(api_id), api_hash, receive_updates=False)
@@ -73,7 +80,7 @@ async def _send_audio_async(
         )
 
         thumb_arg = thumb_path if (thumb_path and Path(thumb_path).exists()) else None
-        caption = caption_html[:1024] if caption_html else ""
+        caption = truncate_telegram_html(caption_html, 1024) if caption_html else ""
 
         def _progress_cb(sent_bytes: int, total_bytes: int) -> None:
             if on_progress:

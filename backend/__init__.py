@@ -8,27 +8,18 @@ audio search.
 Generate a browseable HTML documentation website directly from docstrings::
 
     pip install pdoc
-    pdoc worker -o docs/api
+    pdoc backend -o docs/api-html
 
-See ``worker/README.md`` for the architecture overview.
+See ``backend/README.md`` for the architecture overview.
 """
 
 from __future__ import annotations
 
 __all__ = [
-    "auth",
-    "config",
-    "gha",
-    "http_api",
-    "jobs",
-    "logging_setup",
+    "api",
+    "core",
     "main",
-    "media",
-    "models",
-    "parsing",
-    "scraping",
-    "search",
-    "store",
-    "telegram",
-    "utils",
+    "modules",
+    "observability",
+    "storage",
 ]

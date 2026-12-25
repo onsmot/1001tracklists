@@ -44,8 +44,12 @@ class SearchPolymorphismTests(unittest.TestCase):
         """All default providers inherit AudioSearchProvider; SC & YT reuse YtDlpSearchProvider."""
         for provider in DEFAULT_PROVIDERS:
             self.assertIsInstance(provider, AudioSearchProvider)
-        ytdlp_providers = [p for p in DEFAULT_PROVIDERS if isinstance(p, YtDlpSearchProvider)]
-        self.assertEqual({p.platform for p in ytdlp_providers}, {"soundcloud", "youtube"})
+        ytdlp_providers = [
+            p for p in DEFAULT_PROVIDERS if isinstance(p, YtDlpSearchProvider)
+        ]
+        self.assertEqual(
+            {p.platform for p in ytdlp_providers}, {"soundcloud", "youtube"}
+        )
 
     def test_search_engine_dependency_injection_and_url_filtering(self) -> None:
         """Custom providers plug into the engine, respect include_ytdlp, and drop unsafe URLs."""
@@ -94,7 +98,9 @@ class SearchPolymorphismTests(unittest.TestCase):
             providers=[http_provider, slow_provider],
         )
         self.assertEqual(len(fast_hits), 1)
-        self.assertEqual(fast_hits[0]["url"], "https://www.mixcloud.com/solomun/pacha-ibiza-2026/")
+        self.assertEqual(
+            fast_hits[0]["url"], "https://www.mixcloud.com/solomun/pacha-ibiza-2026/"
+        )
         self.assertEqual(http_provider.calls, 1)
         self.assertEqual(slow_provider.calls, 0)
 
@@ -114,18 +120,34 @@ class SearchPolymorphismTests(unittest.TestCase):
     def test_ytdlp_provider_normalizes_youtube_ids_and_passes_proxy(self) -> None:
         """YtDlpSearchProvider converts bare YouTube IDs to watch URLs and applies proxy."""
         provider = YtDlpSearchProvider(
-            platform="youtube", label="YouTube", search_prefix="ytsearch5", use_proxy=True
+            platform="youtube",
+            label="YouTube",
+            search_prefix="ytsearch5",
+            use_proxy=True,
         )
-        fake_stdout = json.dumps({"entries": [{"url": "dQw4w9WgXcQ", "title": "Set", "duration": 3600}]})
+        fake_stdout = json.dumps(
+            {"entries": [{"url": "dQw4w9WgXcQ", "title": "Set", "duration": 3600}]}
+        )
 
         class _Proc:
             returncode = 0
             stdout = fake_stdout
 
-        with patch("backend.modules.audio.search.providers._find_yt_dlp", return_value=["yt-dlp"]), patch(
-            "backend.modules.audio.search.providers.subprocess.run", return_value=_Proc()
-        ) as mock_run:
-            hits = provider.search(SearchContext(query="dj set", title="Set", proxy_url="http://p.example:8080"))
+        with (
+            patch(
+                "backend.modules.audio.search.providers._find_yt_dlp",
+                return_value=["yt-dlp"],
+            ),
+            patch(
+                "backend.modules.audio.search.providers.subprocess.run",
+                return_value=_Proc(),
+            ) as mock_run,
+        ):
+            hits = provider.search(
+                SearchContext(
+                    query="dj set", title="Set", proxy_url="http://p.example:8080"
+                )
+            )
         self.assertEqual(hits[0]["url"], "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
         cmd = mock_run.call_args.args[0]
         self.assertIn("--proxy", cmd)
@@ -135,12 +157,20 @@ class SearchPolymorphismTests(unittest.TestCase):
         """Scoring favors matching duration/date; Mixcloud variants include compact fallback."""
         q = build_search_query("Solomun", "Live @ Pacha Ibiza", "2026-08-10")
         high = score_audio_candidate(
-            q, "Solomun - Live Pacha Ibiza 2026 Full Set",
-            performer="Solomun", candidate_duration_s=7100, target_duration_s=7200, target_date="2026-08-10",
+            q,
+            "Solomun - Live Pacha Ibiza 2026 Full Set",
+            performer="Solomun",
+            candidate_duration_s=7100,
+            target_duration_s=7200,
+            target_date="2026-08-10",
         )
         low = score_audio_candidate(
-            q, "Random Artist - Short Track",
-            performer="Solomun", candidate_duration_s=180, target_duration_s=7200, target_date="2026-08-10",
+            q,
+            "Random Artist - Short Track",
+            performer="Solomun",
+            candidate_duration_s=180,
+            target_duration_s=7200,
+            target_date="2026-08-10",
         )
         self.assertGreater(high, 75.0)
         self.assertLess(low, 10.0)

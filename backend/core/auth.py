@@ -34,7 +34,9 @@ __all__ = [
 def hash_password(password: str) -> str:
     """Hash a plaintext admin password with salted ``scrypt``."""
     salt = secrets.token_bytes(16)
-    dk = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=16384, r=8, p=1, dklen=32)
+    dk = hashlib.scrypt(
+        password.encode("utf-8"), salt=salt, n=16384, r=8, p=1, dklen=32
+    )
     return f"scrypt${salt.hex()}${dk.hex()}"
 
 
@@ -50,7 +52,9 @@ def verify_password(password: str, stored_hash: str | None) -> bool:
         expected = bytes.fromhex(parts[2])
     except ValueError:
         return False
-    dk = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=16384, r=8, p=1, dklen=len(expected))
+    dk = hashlib.scrypt(
+        password.encode("utf-8"), salt=salt, n=16384, r=8, p=1, dklen=len(expected)
+    )
     return hmac.compare_digest(dk, expected)
 
 
@@ -68,7 +72,9 @@ def verify_telegram_init_data(
     if not raw or not token:
         return None
     try:
-        pairs = urllib.parse.parse_qsl(raw, keep_blank_values=True, strict_parsing=False)
+        pairs = urllib.parse.parse_qsl(
+            raw, keep_blank_values=True, strict_parsing=False
+        )
     except Exception:
         return None
     params: dict[str, str] = {}
@@ -85,12 +91,15 @@ def verify_telegram_init_data(
         auth_date = int(params.get("auth_date", ""))
     except ValueError:
         return None
-    if auth_date <= 0 or (time.time() - auth_date) > max_age_s:
+    now_s = time.time()
+    if auth_date <= 0 or (now_s - auth_date) > max_age_s or auth_date > (now_s + 300):
         return None
 
     data_check_string = "\n".join(f"{k}={params[k]}" for k in sorted(params.keys()))
     secret_key = hmac.new(b"WebAppData", token.encode("utf-8"), hashlib.sha256).digest()
-    calc_hash = hmac.new(secret_key, data_check_string.encode("utf-8"), hashlib.sha256).hexdigest()
+    calc_hash = hmac.new(
+        secret_key, data_check_string.encode("utf-8"), hashlib.sha256
+    ).hexdigest()
     if not hmac.compare_digest(calc_hash, received_hash):
         return None
 
@@ -98,10 +107,11 @@ def verify_telegram_init_data(
     if "user" in params:
         try:
             parsed_u = json.loads(params["user"])
-            if isinstance(parsed_u, dict):
-                user_info = parsed_u
         except (json.JSONDecodeError, TypeError, ValueError):
-            user_info = None
+            return None
+        if not isinstance(parsed_u, dict):
+            return None
+        user_info = parsed_u
     return {"authDate": auth_date, "user": user_info}
 
 
@@ -126,23 +136,35 @@ def parse_cookies_payload(raw_value: Any, kind: str) -> CookiesPayload | None:
         t = line.strip()
         if not t:
             continue
-        if (t.startswith("#HttpOnly_") or not t.startswith("#")) and len(t.split("\t")) >= 6:
+        if (t.startswith("#HttpOnly_") or not t.startswith("#")) and len(
+            t.split("\t")
+        ) >= 6:
             cookie_lines.append(t)
     if not cookie_lines:
-        raise ValueError("Не найден формат Netscape cookies.txt (строки с табуляцией).")
+        raise ValueError("Netscape cookies.txt format not found (tab-separated lines expected).")
 
     domains = []
     for line in cookie_lines:
         clean = line[len("#HttpOnly_") :] if line.startswith("#HttpOnly_") else line
         domains.append((clean.split("\t")[0] or "").lower())
 
-    if kind == "youtube" and not any(("youtube.com" in d or "google.com" in d) for d in domains):
-        raise ValueError("В cookies.txt нет ни одной cookie для youtube.com или google.com.")
+    if kind == "youtube" and not any(
+        ("youtube.com" in d or "google.com" in d) for d in domains
+    ):
+        raise ValueError(
+            "cookies.txt contains no cookies for youtube.com or google.com."
+        )
     if kind == "mixcloud" and not any("mixcloud.com" in d for d in domains):
-        raise ValueError("В cookies.txt нет ни одной cookie для mixcloud.com.")
+        raise ValueError("cookies.txt contains no cookies for mixcloud.com.")
 
-    final_text = normalized + "\n" if normalized.startswith("#") else f"# Netscape HTTP Cookie File\n{normalized}\n"
-    return CookiesPayload(content=final_text, line_count=len(cookie_lines), updated_at=utc_now_iso())
+    final_text = (
+        normalized + "\n"
+        if normalized.startswith("#")
+        else f"# Netscape HTTP Cookie File\n{normalized}\n"
+    )
+    return CookiesPayload(
+        content=final_text, line_count=len(cookie_lines), updated_at=utc_now_iso()
+    )
 
 
 class SessionManager:

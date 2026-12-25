@@ -2,13 +2,22 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import urllib.parse
-from typing import Any, Callable
+from typing import Any
+from collections.abc import Callable
 
-from backend.core import parse_bool
+from backend.core import GENRE_OPTIONS, parse_bool
 from backend.modules.pipeline import compute_cue_status
-from backend.core import GENRE_OPTIONS
+from backend.observability import (
+    handle_grafana_alert,
+    is_loopback_client,
+    render_prometheus_metrics,
+)
+
+logger = logging.getLogger("api")
+
 from .admin_handlers import (
     dispatch_telegram_webhook,
     handle_auth_post,
@@ -33,14 +42,21 @@ from .job_handlers import (
     handle_search_audio,
     handle_submit_job_details,
 )
+from .cue_editor_handlers import (
+    handle_delete_cue_analysis_entry,
+    handle_get_cue_analysis_job,
+    handle_get_cue_media,
+    handle_list_cue_analysis_history,
+    handle_start_cue_analysis,
+    resolve_cached_audio_path,
+    verify_cue_audio_token,
+)
 from .post_handlers import (
     handle_delete_post,
     handle_save_cue_points,
     handle_save_settings,
     handle_update_post,
 )
-from backend.observability import handle_grafana_alert
-from backend.observability import is_loopback_client, render_prometheus_metrics
 from .responses import SAFE_TRACKLIST_ID_RE, BaseApiHandler
 
 _INTERNAL_POST_ROUTES: dict[str, Callable[..., tuple[int, dict[str, Any]]]] = {
@@ -53,6 +69,7 @@ _ADMIN_POST_ROUTES: dict[str, Callable[..., tuple[int, dict[str, Any]]]] = {
     "/api/inspect": handle_inspect,
     "/api/search-audio": handle_search_audio,
     "/api/jobs": handle_enqueue_job,
+    "/api/cue-editor/analyze": handle_start_cue_analysis,
     "/api/telegram/verify": handle_telegram_verify,
     "/api/telegram/setup-webhook": handle_telegram_setup_webhook,
     "/api/telegram/update-post": handle_update_post,
@@ -61,9 +78,16 @@ _ADMIN_POST_ROUTES: dict[str, Callable[..., tuple[int, dict[str, Any]]]] = {
 
 _JOB_RETRY_RE = re.compile(r"^/api/jobs/([^/]+)/retry$")
 _JOB_DETAILS_RE = re.compile(r"^/api/jobs/([^/]+)/details$")
+_CUE_JOB_RE = re.compile(r"^/api/cue-editor/jobs/([^/]+)$")
+_CUE_MEDIA_RE = re.compile(r"^/api/cue-editor/media/([^/]+)$")
+_CUE_AUDIO_RE = re.compile(r"^/api/cue-editor/audio/([^/]+)$")
+_CUE_HISTORY_DEL_RE = re.compile(r"^/api/cue-editor/history/([^/]+)$")
+_RANGE_HEADER_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
 
 
-def _parse_int_query(qs: dict[str, list[str]], key: str, default: int | None = None) -> int | None:
+def _parse_int_query(
+    qs: dict[str, list[str]], key: str, default: int | None = None
+) -> int | None:
     raw = (qs.get(key, [""])[0] or "").strip()
     if not raw:
         return default
@@ -84,7 +108,9 @@ class SetCastHandler(BaseApiHandler):
             return None
 
     def _require_internal_auth(self) -> bool:
-        status_code, err = self.state.verify_ingest_bearer(self.headers.get("Authorization") or "")
+        status_code, err = self.state.verify_ingest_bearer(
+            self.headers.get("Authorization") or ""
+        )
         if status_code != 200:
             self.send_json(status_code, {"error": err})
             return False
@@ -95,12 +121,14 @@ class SetCastHandler(BaseApiHandler):
             return
         tid = urllib.parse.unquote(path[len("/api/cue-points/") :]).strip()
         if not SAFE_TRACKLIST_ID_RE.match(tid):
-            self.send_json(400, {"error": "Некорректный ID треклиста"})
+            self.send_json(400, {"error": "Invalid tracklist ID"})
             return
         cues = self.state.store.get_cue_points(tid)
         record = self.state.store.get_history_record(tid)
         if cues:
-            self.send_json(200, {"cuePoints": cues, "title": record.title if record else ""})
+            self.send_json(
+                200, {"cuePoints": cues, "title": record.title if record else ""}
+            )
             return
         if record:
             self.send_json(
@@ -109,7 +137,8 @@ class SetCastHandler(BaseApiHandler):
                     "cuePoints": {
                         "tracklistId": record.tracklist_id,
                         "tracks": [t.to_dict() for t in (record.tracks or [])],
-                        "cueStatus": record.cue_status or compute_cue_status(record.tracks or []),
+                        "cueStatus": record.cue_status
+                        or compute_cue_status(record.tracks or []),
                         "source": "history",
                         "audioUrl": None,
                         "updatedAt": record.updated_at or record.published_at,
@@ -119,7 +148,68 @@ class SetCastHandler(BaseApiHandler):
                 },
             )
             return
-        self.send_json(404, {"error": "Треклист не найден"})
+        self.send_json(404, {"error": "Tracklist not found"})
+
+    def _handle_stream_cue_audio(self, tid: str, qs: dict[str, list[str]]) -> None:
+        token = (qs.get("token", [""])[0] or "").strip()
+        if not verify_cue_audio_token(self.state, tid, token):
+            self.send_json(403, {"error": "Invalid or expired audio token"})
+            return
+        audio_path = resolve_cached_audio_path(tid)
+        if audio_path is None:
+            self.send_json(404, {"error": "Cached audio not found"})
+            return
+        file_size = audio_path.stat().st_size
+        ctype = "audio/mp4" if audio_path.suffix.lower() == ".m4a" else "audio/mpeg"
+        start = 0
+        end = file_size - 1
+        status = 200
+        range_hdr = (self.headers.get("Range") or "").strip()
+        if range_hdr:
+            m = _RANGE_HEADER_RE.match(range_hdr)
+            if not m:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{file_size}")
+                self.end_headers()
+                return
+            raw_start, raw_end = m.group(1), m.group(2)
+            if raw_start == "" and raw_end != "":
+                length = int(raw_end)
+                start = max(0, file_size - length)
+            else:
+                start = int(raw_start) if raw_start else 0
+                end = int(raw_end) if raw_end else file_size - 1
+            if start >= file_size or end < start:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{file_size}")
+                self.end_headers()
+                return
+            end = min(end, file_size - 1)
+            status = 206
+
+        content_len = end - start + 1
+        self.send_response(status)
+        self.send_common_headers()
+        self.send_header("Content-Type", ctype)
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Cache-Control", "private, max-age=3600")
+        if status == 206:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
+        self.send_header("Content-Length", str(content_len))
+        self.end_headers()
+
+        remaining = content_len
+        with audio_path.open("rb") as fh:
+            fh.seek(start)
+            while remaining > 0:
+                chunk = fh.read(min(65536, remaining))
+                if not chunk:
+                    break
+                try:
+                    self.wfile.write(chunk)
+                except (BrokenPipeError, ConnectionResetError):
+                    break
+                remaining -= len(chunk)
 
     def _handle_internal_get(self, path: str, qs: dict[str, list[str]]) -> None:
         if not self._require_internal_auth():
@@ -129,7 +219,10 @@ class SetCastHandler(BaseApiHandler):
             "/api/internal/config": lambda: handle_internal_config(self.state),
             "/api/internal/enrich/next": lambda: handle_internal_enrich_next(
                 self.state,
-                limit=_parse_int_query(qs, "limit", self.state.store.get_settings().enrich_max_per_run) or 1,
+                limit=_parse_int_query(
+                    qs, "limit", self.state.store.get_settings().enrich_max_per_run
+                )
+                or 1,
             ),
             "/api/internal/tracked/next": lambda: handle_internal_tracked_next(
                 self.state,
@@ -157,12 +250,34 @@ class SetCastHandler(BaseApiHandler):
                     "queueStats": self.state.store.queue_stats(),
                 },
             ),
-            "/api/history": lambda: (200, {"history": [r.to_dict() for r in self.state.store.load_history()]}),
+            "/api/history": lambda: (
+                200,
+                {"history": [r.to_dict() for r in self.state.store.load_history()]},
+            ),
+            "/api/cue-editor/history": lambda: handle_list_cue_analysis_history(
+                self.state
+            ),
             "/api/telegram/status": lambda: (
                 200,
-                {"config": self.state.get_telegram_status(force=parse_bool(qs.get("force", ["0"])[0], False))},
+                {
+                    "config": self.state.get_telegram_status(
+                        force=parse_bool(qs.get("force", ["0"])[0], False)
+                    )
+                },
             ),
         }
+        cue_job_m = _CUE_JOB_RE.match(path)
+        if cue_job_m:
+            job_id = urllib.parse.unquote(cue_job_m.group(1)).strip()
+            code, payload = handle_get_cue_analysis_job(self.state, job_id)
+            self.send_json(code, payload)
+            return
+        cue_media_m = _CUE_MEDIA_RE.match(path)
+        if cue_media_m:
+            tid = urllib.parse.unquote(cue_media_m.group(1)).strip()
+            code, payload = handle_get_cue_media(self.state, tid)
+            self.send_json(code, payload)
+            return
         handler = admin_get_routes.get(path)
         if handler is None:
             self.send_json(404, {"error": "API endpoint not found"})
@@ -170,14 +285,14 @@ class SetCastHandler(BaseApiHandler):
         code, payload = handler()
         self.send_json(code, payload)
 
-    def do_OPTIONS(self) -> None:  # noqa: N802
+    def do_OPTIONS(self) -> None:
         """Respond to CORS preflight requests."""
         self.send_response(204)
         self.send_common_headers()
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    def do_GET(self) -> None:  # noqa: N802
+    def do_GET(self) -> None:
         """Route GET requests for health, auth, cue points, tracklists, jobs, history, and SPA assets."""
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
@@ -185,8 +300,12 @@ class SetCastHandler(BaseApiHandler):
 
         if path == "/metrics":
             client_ip = self.client_address[0] if self.client_address else ""
-            if not is_loopback_client(client_ip, self.headers.get("X-Forwarded-For") or ""):
-                self.send_json(403, {"error": "Metrics endpoint is restricted to localhost"})
+            if not is_loopback_client(
+                client_ip, self.headers.get("X-Forwarded-For") or ""
+            ):
+                self.send_json(
+                    403, {"error": "Metrics endpoint is restricted to localhost"}
+                )
                 return
             payload = render_prometheus_metrics(self.state).encode("utf-8")
             self.send_response(200)
@@ -225,6 +344,11 @@ class SetCastHandler(BaseApiHandler):
         if path == "/api/genres":
             self.send_json(200, {"genres": GENRE_OPTIONS})
             return
+        cue_audio_m = _CUE_AUDIO_RE.match(path)
+        if cue_audio_m:
+            tid = urllib.parse.unquote(cue_audio_m.group(1)).strip()
+            self._handle_stream_cue_audio(tid, qs)
+            return
         if path.startswith("/api/cue-points/"):
             self._handle_get_cue_points(path)
             return
@@ -237,7 +361,7 @@ class SetCastHandler(BaseApiHandler):
 
         self.serve_static(path)
 
-    def do_POST(self) -> None:  # noqa: N802
+    def do_POST(self) -> None:
         """Route POST requests for Telegram webhook, auth, inspect, search, jobs, and polling."""
         path = urllib.parse.urlsplit(self.path).path
 
@@ -245,6 +369,10 @@ class SetCastHandler(BaseApiHandler):
             if not verify_telegram_webhook_secret(
                 self.state, self.headers.get("X-Telegram-Bot-Api-Secret-Token") or ""
             ):
+                client_ip = self.client_address[0] if self.client_address else ""
+                logger.warning(
+                    "Rejected /webhook/telegram: invalid secret token ip=%s", client_ip
+                )
                 self.send_json(401, {"error": "Invalid webhook secret"})
                 return
             update = self._read_json_or_respond()
@@ -266,8 +394,16 @@ class SetCastHandler(BaseApiHandler):
 
         if path == "/api/internal/alerts/grafana":
             client_ip = self.client_address[0] if self.client_address else ""
-            if not is_loopback_client(client_ip, self.headers.get("X-Forwarded-For") or ""):
-                self.send_json(403, {"error": "Alerts webhook is restricted to localhost"})
+            if not is_loopback_client(
+                client_ip, self.headers.get("X-Forwarded-For") or ""
+            ):
+                logger.warning(
+                    "Rejected /api/internal/alerts/grafana: non-loopback client ip=%s",
+                    client_ip,
+                )
+                self.send_json(
+                    403, {"error": "Alerts webhook is restricted to localhost"}
+                )
                 return
             body = self._read_json_or_respond()
             if body is None:
@@ -300,12 +436,18 @@ class SetCastHandler(BaseApiHandler):
         retry_m = _JOB_RETRY_RE.match(path)
         if retry_m:
             job_id = urllib.parse.unquote(retry_m.group(1))
-            job = self.state.runner.retry_job(job_id)
+            job = self.state.runner.retry_job(
+                job_id,
+                external_mode=(self.state.effective_enrich_mode() == "external"),
+            )
             if not job:
-                self.send_json(404, {"error": "Задача не найдена"})
+                self.send_json(404, {"error": "Job not found"})
                 return
             self.state.wake_event.set()
-            self.send_json(200, {"job": job.to_dict(), "queueStats": self.state.store.queue_stats()})
+            self.send_json(
+                200,
+                {"job": job.to_dict(), "queueStats": self.state.store.queue_stats()},
+            )
             return
 
         details_m = _JOB_DETAILS_RE.match(path)
@@ -327,7 +469,7 @@ class SetCastHandler(BaseApiHandler):
         code, payload = handler(self.state, body)
         self.send_json(code, payload)
 
-    def do_PUT(self) -> None:  # noqa: N802
+    def do_PUT(self) -> None:
         """Route PUT requests for cue-point updates and settings."""
         path = urllib.parse.urlsplit(self.path).path
 
@@ -337,7 +479,7 @@ class SetCastHandler(BaseApiHandler):
                 return
             tid = urllib.parse.unquote(path[len("/api/cue-points/") :]).strip()
             if not SAFE_TRACKLIST_ID_RE.match(tid):
-                self.send_json(400, {"error": "Некорректный ID треклиста"})
+                self.send_json(400, {"error": "Invalid tracklist ID"})
                 return
             body = self._read_json_or_respond()
             if body is None:
@@ -360,7 +502,7 @@ class SetCastHandler(BaseApiHandler):
 
         self.send_json(404, {"error": "API endpoint not found"})
 
-    def do_DELETE(self) -> None:  # noqa: N802
+    def do_DELETE(self) -> None:
         """Route DELETE requests for clearing or removing jobs and history."""
         path = urllib.parse.urlsplit(self.path).path
         ok, _ = self.require_admin()
@@ -369,16 +511,34 @@ class SetCastHandler(BaseApiHandler):
 
         if path == "/api/jobs":
             self.state.store.clear_finished_jobs()
-            self.send_json(200, {"ok": True, "jobs": [j.to_dict() for j in self.state.store.load_jobs(120)]})
+            self.send_json(
+                200,
+                {
+                    "ok": True,
+                    "jobs": [j.to_dict() for j in self.state.store.load_jobs(120)],
+                },
+            )
             return
         if path.startswith("/api/jobs/"):
             job_id = urllib.parse.unquote(path[len("/api/jobs/") :]).strip()
             self.state.store.delete_job(job_id)
-            self.send_json(200, {"ok": True, "jobs": [j.to_dict() for j in self.state.store.load_jobs(120)]})
+            self.send_json(
+                200,
+                {
+                    "ok": True,
+                    "jobs": [j.to_dict() for j in self.state.store.load_jobs(120)],
+                },
+            )
             return
         if path == "/api/history":
             self.state.store.clear_history()
             self.send_json(200, {"ok": True, "history": []})
+            return
+        cue_hist_del_m = _CUE_HISTORY_DEL_RE.match(path)
+        if cue_hist_del_m:
+            tid = urllib.parse.unquote(cue_hist_del_m.group(1)).strip()
+            code, payload = handle_delete_cue_analysis_entry(self.state, tid)
+            self.send_json(code, payload)
             return
 
         self.send_json(404, {"error": "API endpoint not found"})

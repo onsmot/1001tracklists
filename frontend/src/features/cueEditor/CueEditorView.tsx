@@ -1,14 +1,19 @@
 import {
+	AudioLines,
 	Check,
 	Copy,
 	Download,
 	ExternalLink,
 	FileCode2,
+	History,
 	Link2,
+	Loader2,
 	Save,
 	Terminal,
+	Trash2,
+	Volume2,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type {
 	PublishedRecord,
 	TracklistDetails,
@@ -17,8 +22,19 @@ import {
 	importTracklistHtml,
 	inspectTracklist,
 } from "../../shared/api/index.ts";
+import { formatDuration } from "../../shared/utils/format.ts";
 import { HtmlImportForm } from "../inspector/HtmlImportForm.tsx";
-import { fetchCuePoints, saveCuePoints } from "./cueEditorApi.ts";
+import {
+	type CueAnalysisHistoryItem,
+	type CueAnalysisJob,
+	deleteCueAnalysisHistory,
+	fetchCueAnalysisHistory,
+	fetchCueAnalysisJob,
+	fetchCueMedia,
+	fetchCuePoints,
+	saveCuePoints,
+	startCueAnalysis,
+} from "./cueEditorApi.ts";
 import {
 	buildCueSheetText,
 	type EditorTrack,
@@ -61,6 +77,21 @@ export function CueEditorView({
 	const [loading, setLoading] = useState(false);
 	const [saving, setSaving] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	const [analysisJob, setAnalysisJob] = useState<CueAnalysisJob | null>(null);
+	const [startingAnalysis, setStartingAnalysis] = useState(false);
+	const [serverAudioUrl, setServerAudioUrl] = useState<string | null>(null);
+	const [serverWaveformPeaks, setServerWaveformPeaks] = useState<number[] | null>(
+		null,
+	);
+	const [analysisHistory, setAnalysisHistory] = useState<
+		CueAnalysisHistoryItem[]
+	>([]);
+	const [analysisHistoryLoading, setAnalysisHistoryLoading] = useState(false);
+	const [historyOpen, setHistoryOpen] = useState(true);
+	const [deletingHistoryId, setDeletingHistoryId] = useState<string | null>(
+		null,
+	);
+	const pollRetryCountRef = useRef(0);
 
 	// Fallback import panel (HTML or plain text)
 	const [fallbackOpen, setFallbackOpen] = useState(false);
@@ -93,20 +124,184 @@ export function CueEditorView({
 			);
 			setError(null);
 			setFallbackOpen(false);
+			setServerAudioUrl(null);
+			setServerWaveformPeaks(null);
 		},
 		[applyDuration],
 	);
+
+	const loadServerMedia = useCallback(
+		async (tid: string) => {
+			if (!tid) {
+				setServerAudioUrl(null);
+				setServerWaveformPeaks(null);
+				return;
+			}
+			try {
+				const media = await fetchCueMedia(tid);
+				if (media.hasAudio && media.audioUrl) {
+					setServerAudioUrl(media.audioUrl);
+					setServerWaveformPeaks(media.peaks);
+					if (media.durationSeconds && media.durationSeconds > 10) {
+						applyDuration(media.durationSeconds);
+					}
+				} else {
+					setServerAudioUrl(null);
+					setServerWaveformPeaks(null);
+				}
+			} catch {
+				setServerAudioUrl(null);
+				setServerWaveformPeaks(null);
+			}
+		},
+		[applyDuration],
+	);
+
+	const loadAnalysisHistory = useCallback(async () => {
+		setAnalysisHistoryLoading(true);
+		try {
+			const res = await fetchCueAnalysisHistory();
+			setAnalysisHistory(Array.isArray(res.items) ? res.items : []);
+		} catch {
+			// Leave previous list intact on transient errors.
+		} finally {
+			setAnalysisHistoryLoading(false);
+		}
+	}, []);
+
+	useEffect(() => {
+		void loadAnalysisHistory();
+	}, [loadAnalysisHistory]);
 
 	// Load pre-selected set if opened from another tab.
 	useEffect(() => {
 		if (initialDetails) {
 			applyLoadedDetails(initialDetails, "Загружено из карточки релиза");
+			void loadServerMedia(initialDetails.id);
 			onInitialConsumed?.();
 		} else if (initialUrl) {
 			setUrlInput(initialUrl);
 			onInitialConsumed?.();
 		}
-	}, [applyLoadedDetails, initialDetails, initialUrl, onInitialConsumed]);
+	}, [
+		applyLoadedDetails,
+		initialDetails,
+		initialUrl,
+		loadServerMedia,
+		onInitialConsumed,
+	]);
+
+	// Poll active background librosa/pipeline analysis job until completed or failed.
+	useEffect(() => {
+		if (!analysisJob) return;
+		if (
+			analysisJob.status === "completed" ||
+			analysisJob.status === "failed"
+		) {
+			return;
+		}
+		let cancelled = false;
+		const timer = window.setTimeout(() => {
+			fetchCueAnalysisJob(analysisJob.id)
+				.then(({ job }) => {
+					if (cancelled) return;
+					pollRetryCountRef.current = 0;
+					setAnalysisJob(job);
+					if (job.status === "completed" && job.tracks?.length) {
+						setTracklistId(job.tracklistId);
+						setTracklistUrl(job.url);
+						setUrlInput(job.url);
+						if (job.title) setSetTitle(job.title);
+						if (job.performer) setPerformer(job.performer);
+						const baseDur = job.durationSeconds || durationSeconds || 7200;
+						const normalized = normalizeTracksForTimeline(job.tracks, baseDur);
+						setTracks(normalized.tracks);
+						applyDuration(normalized.durationSeconds);
+						setSourceNote(
+							job.mode === "librosa"
+								? "Таймкоды определены анализатором librosa"
+								: "Загружены таймкоды из треклиста",
+						);
+						setError(null);
+						setFallbackOpen(false);
+						void loadServerMedia(job.tracklistId);
+						void loadAnalysisHistory();
+						showToast(
+							job.mode === "librosa"
+								? `Анализ завершён: ${normalized.tracks.length} треков`
+								: `Таймкоды готовы: ${normalized.tracks.length} треков`,
+						);
+					} else if (job.status === "failed") {
+						const msg = job.error || "Ошибка фонового анализа";
+						setError(msg);
+						showToast(msg, true);
+					}
+				})
+				.catch((err) => {
+					if (cancelled) return;
+					const msg =
+						err instanceof Error
+							? err.message
+							: "Не удалось проверить статус анализа";
+					// Retry up to 5 transient network errors while VPS keeps analyzing in background.
+					if (pollRetryCountRef.current < 5) {
+						pollRetryCountRef.current += 1;
+						setAnalysisJob((prev) => (prev ? { ...prev } : null));
+						return;
+					}
+					setError(msg);
+					setAnalysisJob((prev) =>
+						prev ? { ...prev, status: "failed", error: msg } : null,
+					);
+				});
+		}, 2500);
+		return () => {
+			cancelled = true;
+			window.clearTimeout(timer);
+		};
+	}, [
+		analysisJob,
+		applyDuration,
+		durationSeconds,
+		loadAnalysisHistory,
+		loadServerMedia,
+		showToast,
+	]);
+
+	const handleRunBackendAnalysis = async (forceAnalyze: boolean) => {
+		const target = (urlInput || tracklistUrl).trim();
+		if (!target) {
+			setError("Укажите ссылку на 1001Tracklists для запуска анализа.");
+			return;
+		}
+		setStartingAnalysis(true);
+		setError(null);
+		try {
+			const res = await startCueAnalysis({
+				url: target,
+				tracklistId: tracklistId || extractTracklistIdFromUrl(target) || undefined,
+				forceAnalyze,
+				tracks: tracks.length > 0 ? toTrackItems(tracks) : undefined,
+			});
+			setAnalysisJob(res.job);
+			showToast("Анализ сета запущен в фоне на сервере");
+		} catch (err) {
+			const msg =
+				err instanceof Error
+					? err.message
+					: "Не удалось запустить анализ на сервере";
+			setError(msg);
+			showToast(msg, true);
+		} finally {
+			setStartingAnalysis(false);
+		}
+	};
+
+	const isAnalyzing = Boolean(
+		analysisJob &&
+			analysisJob.status !== "completed" &&
+			analysisJob.status !== "failed",
+	);
 
 	const handleLoadUrl = async (rawUrl?: string) => {
 		const target = (rawUrl ?? urlInput).trim();
@@ -153,12 +348,14 @@ export function CueEditorView({
 						: "Загружен треклист без таймкодов (распределён равномерно)",
 				);
 				setFallbackOpen(false);
+				void loadServerMedia(parsedId);
 				return;
 			}
 
 			// 2. Otherwise inspect via backend cache/scraper.
 			const res = await inspectTracklist(target);
 			applyLoadedDetails(res.details, "Загружено с сервера");
+			void loadServerMedia(res.details.id);
 		} catch (err) {
 			const msg =
 				err instanceof Error
@@ -231,6 +428,7 @@ export function CueEditorView({
 				tracks: payloadTracks,
 				cueStatus: "manual",
 			});
+			void loadAnalysisHistory();
 			showToast(
 				`Таймкоды сохранены на сервере (${payloadTracks.length} треков)`,
 			);
@@ -241,6 +439,71 @@ export function CueEditorView({
 			showToast(msg, true);
 		} finally {
 			setSaving(false);
+		}
+	};
+
+	const handleOpenAnalysisHistoryItem = async (item: CueAnalysisHistoryItem) => {
+		setLoading(true);
+		setError(null);
+		setServerAudioUrl(null);
+		setServerWaveformPeaks(null);
+		try {
+			const cp = await fetchCuePoints(item.tracklistId);
+			const savedTracks = cp.cuePoints?.tracks || [];
+			if (savedTracks.length === 0) {
+				await handleLoadUrl(item.url);
+				return;
+			}
+			const baseDur = item.durationSeconds || 7200;
+			const normalized = normalizeTracksForTimeline(savedTracks, baseDur);
+			setTracklistId(item.tracklistId);
+			setTracklistUrl(item.url);
+			setUrlInput(item.url);
+			setSetTitle(cp.title || item.title || item.tracklistId);
+			setPerformer(item.performer || "");
+			setTracks(normalized.tracks);
+			applyDuration(normalized.durationSeconds);
+			setSourceNote(
+				item.mode === "librosa"
+					? "Из истории анализов (librosa)"
+					: item.mode === "tracklist_cues"
+						? "Из истории анализов (таймкоды из треклиста)"
+						: "Из истории анализов (сохранено вручную)",
+			);
+			setFallbackOpen(false);
+			void loadServerMedia(item.tracklistId);
+		} catch (err) {
+			const msg =
+				err instanceof Error
+					? err.message
+					: "Не удалось загрузить сохранённый анализ";
+			setError(msg);
+			showToast(msg, true);
+		} finally {
+			setLoading(false);
+		}
+	};
+
+	const handleDeleteAnalysisHistoryItem = async (
+		item: CueAnalysisHistoryItem,
+	) => {
+		setDeletingHistoryId(item.tracklistId);
+		try {
+			await deleteCueAnalysisHistory(item.tracklistId);
+			setAnalysisHistory((prev) =>
+				prev.filter((x) => x.tracklistId !== item.tracklistId),
+			);
+			if (tracklistId === item.tracklistId) {
+				setServerAudioUrl(null);
+				setServerWaveformPeaks(null);
+			}
+			showToast(`Удалено из истории: ${item.title}`);
+		} catch (err) {
+			const msg =
+				err instanceof Error ? err.message : "Не удалось удалить запись";
+			showToast(msg, true);
+		} finally {
+			setDeletingHistoryId(null);
 		}
 	};
 
@@ -337,7 +600,29 @@ export function CueEditorView({
 					>
 						{loading ? "Загрузка..." : "Загрузить"}
 					</button>
+					<button
+						type="button"
+						disabled={startingAnalysis || isAnalyzing || !urlInput.trim()}
+						onClick={() => void handleRunBackendAnalysis(true)}
+						className="h-10 px-4 rounded-lg text-sm font-medium bg-slate-100 dark:bg-[#0B0E14] hover:bg-slate-200 dark:hover:bg-white/5 disabled:opacity-40 border border-slate-200 dark:border-white/10 text-slate-800 dark:text-slate-200 inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0"
+					>
+						{startingAnalysis || isAnalyzing ? (
+							<Loader2 className="w-4 h-4 animate-spin text-sky-500" />
+						) : (
+							<AudioLines className="w-4 h-4 text-sky-500" />
+						)}
+						{isAnalyzing ? "Анализ..." : "Анализировать (librosa)"}
+					</button>
 				</form>
+
+				{analysisJob && isAnalyzing && (
+					<div className="p-3 rounded-lg bg-sky-50 dark:bg-sky-500/10 border border-sky-200 dark:border-sky-500/25 text-xs text-sky-800 dark:text-sky-200 flex items-center gap-2.5">
+						<Loader2 className="w-4 h-4 animate-spin shrink-0 text-sky-500" />
+						<span className="min-w-0 truncate">
+							{analysisJob.progressText || "Выполняется анализ сета..."}
+						</span>
+					</div>
+				)}
 
 				{error && (
 					<div className="p-3 rounded-lg bg-red-50 dark:bg-red-500/10 border border-red-200 dark:border-red-500/30 text-xs text-red-700 dark:text-red-300">
@@ -429,6 +714,118 @@ export function CueEditorView({
 				)}
 			</section>
 
+			{/* Server-persisted history of previous analyses */}
+			{analysisHistory.length > 0 && (
+				<section className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#121721] overflow-hidden">
+					<button
+						type="button"
+						onClick={() => setHistoryOpen((v) => !v)}
+						className="w-full px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-slate-50 dark:hover:bg-white/[0.02] transition-colors"
+					>
+						<div className="flex items-center gap-2 min-w-0">
+							<History className="w-4 h-4 text-sky-500 shrink-0" />
+							<span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+								История анализов
+							</span>
+							<span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+								{analysisHistory.length}
+							</span>
+						</div>
+						<span className="text-[11px] text-slate-500 dark:text-slate-400 shrink-0">
+							{historyOpen ? "Свернуть" : "Показать"}
+						</span>
+					</button>
+
+					{historyOpen && (
+						<div className="border-t border-slate-200 dark:border-white/10 divide-y divide-slate-100 dark:divide-white/5">
+							{analysisHistory.map((item) => {
+								const isActive = tracklistId === item.tracklistId;
+								const modeLabel =
+									item.mode === "librosa"
+										? "librosa"
+										: item.mode === "tracklist_cues"
+											? "таймкоды"
+											: "вручную";
+								const formattedDate = (() => {
+									const d = new Date(item.updatedAt);
+									if (Number.isNaN(d.getTime())) return "";
+									return d.toLocaleString("ru-RU", {
+										day: "2-digit",
+										month: "2-digit",
+										hour: "2-digit",
+										minute: "2-digit",
+									});
+								})();
+								return (
+									<div
+										key={item.tracklistId}
+										className={`px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 transition-colors ${
+											isActive
+												? "bg-sky-50/70 dark:bg-sky-500/10"
+												: "hover:bg-slate-50 dark:hover:bg-white/[0.02]"
+										}`}
+									>
+										<div className="min-w-0 flex-1">
+											<div className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
+												{item.title}
+											</div>
+											<div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+												<span className="font-mono">{modeLabel}</span>
+												<span className="font-mono tabular-nums">
+													{item.trackCount} тр.
+												</span>
+												{item.durationSeconds ? (
+													<span className="font-mono tabular-nums">
+														{formatDuration(item.durationSeconds)}
+													</span>
+												) : null}
+												{formattedDate ? <span>{formattedDate}</span> : null}
+												<span
+													className={`inline-flex items-center gap-1 ${
+														item.hasAudio
+															? "text-emerald-600 dark:text-emerald-400"
+															: "text-slate-400 dark:text-slate-500"
+													}`}
+												>
+													{item.hasAudio && <Volume2 className="w-3 h-3" />}
+													{item.hasAudio ? "аудио в кэше" : "без аудио"}
+												</span>
+											</div>
+										</div>
+										<div className="flex items-center gap-1.5 shrink-0">
+											<button
+												type="button"
+												disabled={loading}
+												onClick={() => void handleOpenAnalysisHistoryItem(item)}
+												className="h-8 px-3 rounded-lg text-xs font-medium bg-slate-100 dark:bg-[#0B0E14] hover:bg-sky-500 hover:text-white border border-slate-200 dark:border-white/10 text-slate-800 dark:text-slate-200 transition-colors whitespace-nowrap"
+											>
+												{isActive ? "Обновить" : "Открыть"}
+											</button>
+											<button
+												type="button"
+												disabled={deletingHistoryId === item.tracklistId}
+												onClick={() => void handleDeleteAnalysisHistoryItem(item)}
+												className="p-1.5 rounded-lg text-slate-400 hover:text-red-500 hover:bg-red-500/10 disabled:opacity-40 transition-colors"
+												aria-label={`Удалить ${item.title} из истории`}
+												title="Удалить из истории"
+											>
+												<Trash2 className="w-3.5 h-3.5" />
+											</button>
+										</div>
+									</div>
+								);
+							})}
+						</div>
+					)}
+				</section>
+			)}
+
+			{analysisHistoryLoading && analysisHistory.length === 0 && (
+				<div className="text-xs text-slate-500 dark:text-slate-400 px-1">
+					Загрузка истории анализов...
+				</div>
+			)}
+
 			{/* Loaded set metadata & drag-and-drop timeline */}
 			{tracks.length > 0 ? (
 				<>
@@ -503,6 +900,14 @@ export function CueEditorView({
 					<TimelineBoundaryEditor
 						tracks={tracks}
 						durationSeconds={durationSeconds}
+						serverAudioUrl={serverAudioUrl}
+						serverWaveformPeaks={serverWaveformPeaks}
+						isAnalyzing={startingAnalysis || isAnalyzing}
+						onRequestAnalyze={
+							urlInput.trim() || tracklistUrl
+								? () => void handleRunBackendAnalysis(true)
+								: undefined
+						}
 						onChangeTracks={setTracks}
 						onDurationChange={applyDuration}
 						onAudioFileNameChange={setAudioFileName}

@@ -7,6 +7,13 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from backend.core import (
+    AppSettings,
+    PublishedRecord,
+    TelegramTracklistTarget,
+    TrackItem,
+    TracklistDetails,
+)
 from backend.modules.audio import (
     build_download_strategies,
     normalize_bbc_url,
@@ -14,13 +21,6 @@ from backend.modules.audio import (
     resolve_safe_download_path,
     select_bitrate_kbps,
     validate_external_media_url,
-)
-from backend.core import (
-    AppSettings,
-    PublishedRecord,
-    TelegramTracklistTarget,
-    TrackItem,
-    TracklistDetails,
 )
 from backend.modules.delivery import (
     attach_audio_to_published_post,
@@ -37,12 +37,16 @@ class MediaTests(unittest.TestCase):
     """Verify media URL validation, BBC resolver, download strategies, and bitrate sizing."""
 
     def test_bbc_url_and_stream_resolution(self) -> None:
-        url, pid = normalize_bbc_url("https://www.bbc.co.uk/sounds/play/m0035frv?partner=1001")
+        url, pid = normalize_bbc_url(
+            "https://www.bbc.co.uk/sounds/play/m0035frv?partner=1001"
+        )
         self.assertEqual(url, "https://www.bbc.co.uk/programmes/m0035frv")
         self.assertEqual(pid, "m0035frv")
         self.assertEqual(validate_external_media_url(url), url)
 
-        def fake_fetch(target: str, proxy_url: str = "", timeout_s: float = 20.0) -> dict:
+        def fake_fetch(
+            target: str, proxy_url: str = "", timeout_s: float = 20.0
+        ) -> dict:
             if target.endswith("/playlist.json"):
                 return {"defaultAvailableVersion": {"pid": "v0001234"}}
             if "/audio-nondrm-download/" in target:
@@ -52,22 +56,33 @@ class MediaTests(unittest.TestCase):
                             "kind": "audio",
                             "type": "audio/mpeg",
                             "bitrate": "320",
-                            "connection": [{"href": "https://cdn.bbc.co.uk/high.mp3", "transferFormat": "plain"}],
+                            "connection": [
+                                {
+                                    "href": "https://cdn.bbc.co.uk/high.mp3",
+                                    "transferFormat": "plain",
+                                }
+                            ],
                         }
                     ]
                 }
             return {"media": []}
 
-        with patch("backend.modules.audio.download.bbc.bbc_fetch_json", side_effect=fake_fetch):
+        with patch(
+            "backend.modules.audio.download.bbc.bbc_fetch_json", side_effect=fake_fetch
+        ):
             resolved = resolve_bbc_audio_stream("m0035frv")
         self.assertEqual(resolved["kind"], "direct")
         self.assertEqual(resolved["bitrate"], 320)
 
     def test_strategies_no_cookies_first_and_bitrate_ladder(self) -> None:
-        yt_strats = build_download_strategies("youtube", yt_ck="/tmp/yt.txt", eff_proxy="http://p.example:8080")
+        yt_strats = build_download_strategies(
+            "youtube", yt_ck="/tmp/yt.txt", eff_proxy="http://p.example:8080"
+        )
         first_ck = next(i for i, s in enumerate(yt_strats) if s["cookies"] is not None)
         self.assertGreaterEqual(first_ck, 4)
-        self.assertGreaterEqual(select_bitrate_kbps(3600, allow_large_mtproto=True), 256)
+        self.assertGreaterEqual(
+            select_bitrate_kbps(3600, allow_large_mtproto=True), 256
+        )
         self.assertLessEqual(select_bitrate_kbps(3600, allow_large_mtproto=False), 128)
 
     def test_safe_download_path_strips_traversal(self) -> None:
@@ -83,9 +98,21 @@ class TelegramFormattingTests(unittest.TestCase):
 
     def test_plain_text_timecodes_and_compacting(self) -> None:
         tracks = [
-            TrackItem(position="01", cue_seconds=0, cue_formatted="00:00", title="Intro - Original Mix"),
-            TrackItem(position="02", cue_seconds=255, cue_formatted="04:15", title="Artist - Track & Bass"),
-            TrackItem(position="03", cue_seconds=3750, cue_formatted="1:02:30", title="Closer"),
+            TrackItem(
+                position="01",
+                cue_seconds=0,
+                cue_formatted="00:00",
+                title="Intro - Original Mix",
+            ),
+            TrackItem(
+                position="02",
+                cue_seconds=255,
+                cue_formatted="04:15",
+                title="Artist - Track & Bass",
+            ),
+            TrackItem(
+                position="03", cue_seconds=3750, cue_formatted="1:02:30", title="Closer"
+            ),
         ]
         header, tl_html, full = build_telegram_post_texts(
             url="https://www.1001tracklists.com/tracklist/test/mix.html",
@@ -108,7 +135,9 @@ class TelegramFormattingTests(unittest.TestCase):
         self.assertTrue(all(len(c) <= 250 for c in chunks))
 
         err = RuntimeError("timeout")
-        formatted = format_network_error(err, "https://api.telegram.org/bot<token>/sendMessage")
+        formatted = format_network_error(
+            err, "https://api.telegram.org/bot<token>/sendMessage"
+        )
         self.assertIn("RuntimeError: timeout", formatted)
         self.assertIn("sendMessage", formatted)
 
@@ -125,8 +154,18 @@ class TelegramFormattingTests(unittest.TestCase):
         self.assertIsNone(build_telegram_message_url("-1001234567890", 0))
 
         tracks = [
-            TrackItem(position="1", cue_seconds=0, cue_formatted="00:00", title="Manoo & Akpossoul - Force"),
-            TrackItem(position="2", cue_seconds=464, cue_formatted="07:44", title="Prospa - Don't Stop"),
+            TrackItem(
+                position="1",
+                cue_seconds=0,
+                cue_formatted="00:00",
+                title="Manoo & Akpossoul - Force",
+            ),
+            TrackItem(
+                position="2",
+                cue_seconds=464,
+                cue_formatted="07:44",
+                title="Prospa - Don't Stop",
+            ),
         ]
         url = "https://www.1001tracklists.com/tracklist/abc/halo.html"
         settings = AppSettings(include_source_link=True, include_genres_hashtags=True)
@@ -159,7 +198,10 @@ class TelegramFormattingTests(unittest.TestCase):
             audio_message_url="https://t.me/my_channel/123",
         )
         self.assertNotIn("Аудио пока нет", updated_header)
-        self.assertIn('<a href="https://t.me/my_channel/123">Аудио добавлено ↓</a>', updated_header)
+        self.assertIn(
+            '<a href="https://t.me/my_channel/123">Аудио добавлено ↓</a>',
+            updated_header,
+        )
 
 
 class TelegramPublisherTests(unittest.TestCase):
@@ -217,9 +259,18 @@ class TelegramPublisherTests(unittest.TestCase):
                 return (-100999, 500 + msg_id)
 
             with (
-                patch("backend.modules.delivery.publisher.fetch_channel_chat_info", return_value=("-100111222333", "-100999")),
-                patch("backend.modules.delivery.publisher.telegram_multipart_upload", side_effect=fake_upload),
-                patch("backend.modules.delivery.publisher.telegram_request", side_effect=fake_request),
+                patch(
+                    "backend.modules.delivery.publisher.fetch_channel_chat_info",
+                    return_value=("-100111222333", "-100999"),
+                ),
+                patch(
+                    "backend.modules.delivery.publisher.telegram_multipart_upload",
+                    side_effect=fake_upload,
+                ),
+                patch(
+                    "backend.modules.delivery.publisher.telegram_request",
+                    side_effect=fake_request,
+                ),
             ):
                 result = publish_to_telegram(
                     token="tok",
@@ -230,7 +281,9 @@ class TelegramPublisherTests(unittest.TestCase):
                     thumb_path=None,
                     duration_seconds=3600,
                     publish_mode="photo_then_audio",
-                    settings=AppSettings(include_source_link=True, include_genres_hashtags=True),
+                    settings=AppSettings(
+                        include_source_link=True, include_genres_hashtags=True
+                    ),
                     forward_resolver=fake_resolver,
                 )
 
@@ -271,9 +324,18 @@ class TelegramPublisherTests(unittest.TestCase):
                 return (-100999, 500 + msg_id)
 
             with (
-                patch("backend.modules.delivery.publisher.fetch_channel_chat_info", return_value=("-100111222333", "-100999")),
-                patch("backend.modules.delivery.publisher.telegram_multipart_upload", side_effect=fake_upload),
-                patch("backend.modules.delivery.publisher.telegram_request", side_effect=fake_request),
+                patch(
+                    "backend.modules.delivery.publisher.fetch_channel_chat_info",
+                    return_value=("-100111222333", "-100999"),
+                ),
+                patch(
+                    "backend.modules.delivery.publisher.telegram_multipart_upload",
+                    side_effect=fake_upload,
+                ),
+                patch(
+                    "backend.modules.delivery.publisher.telegram_request",
+                    side_effect=fake_request,
+                ),
             ):
                 result = publish_to_telegram(
                     token="tok",
@@ -284,12 +346,16 @@ class TelegramPublisherTests(unittest.TestCase):
                     thumb_path=None,
                     duration_seconds=0,
                     publish_mode="photo_then_audio",
-                    settings=AppSettings(include_source_link=True, include_genres_hashtags=True),
+                    settings=AppSettings(
+                        include_source_link=True, include_genres_hashtags=True
+                    ),
                     forward_resolver=fake_resolver,
                 )
 
             self.assertEqual(len(uploads), 1)
-            self.assertIn("Аудио пока нет — добавим, как появится.", uploads[0][1]["caption"])
+            self.assertIn(
+                "Аудио пока нет — добавим, как появится.", uploads[0][1]["caption"]
+            )
             self.assertNotIn("1001Tracklists", uploads[0][1]["caption"])
             self.assertEqual(resolved_anchors, [10])
             self.assertEqual(requests[0][1]["reply_to_message_id"], 510)
@@ -298,7 +364,9 @@ class TelegramPublisherTests(unittest.TestCase):
             self.assertIsNone(result["audioMessageId"])
             self.assertEqual(result["tracklistTarget"].reply_to_message_id, 510)
 
-    def test_attach_late_audio_edits_cover_and_duplicates_comment_without_delete(self) -> None:
+    def test_attach_late_audio_edits_cover_and_duplicates_comment_without_delete(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             audio = Path(tmpdir) / "set.mp3"
             audio.write_bytes(b"mp3")
@@ -347,11 +415,25 @@ class TelegramPublisherTests(unittest.TestCase):
                 edited_captions.append((str(chat_id), int(message_id), html_text))
 
             with (
-                patch("backend.modules.delivery.publisher.fetch_channel_chat_info", return_value=("-100111222333", "-100999")),
-                patch("backend.modules.delivery.publisher.telegram_multipart_upload", side_effect=fake_upload),
-                patch("backend.modules.delivery.publisher.telegram_request", side_effect=fake_request),
-                patch("backend.modules.delivery.publisher.safe_edit_caption", side_effect=fake_edit_caption),
-                patch("backend.modules.delivery.publisher.delete_telegram_messages") as mock_delete,
+                patch(
+                    "backend.modules.delivery.publisher.fetch_channel_chat_info",
+                    return_value=("-100111222333", "-100999"),
+                ),
+                patch(
+                    "backend.modules.delivery.publisher.telegram_multipart_upload",
+                    side_effect=fake_upload,
+                ),
+                patch(
+                    "backend.modules.delivery.publisher.telegram_request",
+                    side_effect=fake_request,
+                ),
+                patch(
+                    "backend.modules.delivery.publisher.safe_edit_caption",
+                    side_effect=fake_edit_caption,
+                ),
+                patch(
+                    "backend.modules.delivery.publisher.delete_telegram_messages"
+                ) as mock_delete,
             ):
                 res = attach_audio_to_published_post(
                     token="tok",
@@ -361,7 +443,9 @@ class TelegramPublisherTests(unittest.TestCase):
                     audio_paths=[str(audio)],
                     thumb_path=None,
                     duration_seconds=3600,
-                    settings=AppSettings(include_source_link=True, include_genres_hashtags=True),
+                    settings=AppSettings(
+                        include_source_link=True, include_genres_hashtags=True
+                    ),
                     forward_resolver=lambda ch, msg_id: (-100999, 600 + msg_id),
                 )
 
@@ -371,7 +455,10 @@ class TelegramPublisherTests(unittest.TestCase):
             self.assertEqual(len(edited_captions), 1)
             self.assertEqual(edited_captions[0][0], "-100111222333")
             self.assertEqual(edited_captions[0][1], 10)
-            self.assertIn('<a href="https://t.me/setcast_test/55">Аудио добавлено ↓</a>', edited_captions[0][2])
+            self.assertIn(
+                '<a href="https://t.me/setcast_test/55">Аудио добавлено ↓</a>',
+                edited_captions[0][2],
+            )
             mock_delete.assert_not_called()
             self.assertEqual(requests[0][0], "sendMessage")
             self.assertEqual(requests[0][1]["reply_to_message_id"], 655)

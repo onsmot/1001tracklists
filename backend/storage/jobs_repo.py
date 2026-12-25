@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
+import logging
 
-from backend.core import PublishJob
-from backend.core import iso_after_seconds, utc_now_iso
+from backend.core import PublishJob, iso_after_seconds, utc_now_iso
+
 from .base import BaseRepository
+
+logger = logging.getLogger("storage.jobs")
 
 _ACTIVE_STATUSES = ("scraping", "downloading", "transcoding", "uploading")
 _WAITING_STATUSES = ("discovered", "queued", "ready")
@@ -22,7 +25,12 @@ def _parse_job_row(row: object) -> PublishJob | None:
         return None
     try:
         return PublishJob.from_dict(json.loads(row["data"]))  # type: ignore[index]
-    except Exception:
+    except Exception as exc:
+        try:
+            job_id = row["id"]  # type: ignore[index]
+        except Exception:
+            job_id = "unknown"
+        logger.warning("Skipping corrupt jobs row %s: %s", job_id, exc)
         return None
 
 
@@ -65,6 +73,8 @@ class JobsRepository(BaseRepository):
         if head_window_ids is not None and not head_window_ids:
             return []
 
+        # Skip rows already present in tracklist_cache, and allow reclaiming expired
+        # scraping leases so crashed enricher workers cannot permanently stall the queue.
         sql = """
             SELECT j.id, j.data FROM jobs j
             LEFT JOIN tracklist_cache c ON c.tracklist_id = j.tracklist_id
@@ -91,12 +101,21 @@ class JobsRepository(BaseRepository):
                 continue
             if not include_local_preferred and job.enrich_prefer_local:
                 continue
+            if job.status == "scraping":
+                logger.warning(
+                    "Reclaiming expired scraping lease job=%s tracklist=%s lease_until=%s",
+                    job.id,
+                    job.tracklist_id,
+                    job.lease_until or "none",
+                )
             candidates.append(job)
         return candidates
 
     def next_queue_order(self) -> int:
         """Return the next monotonic ``queue_order`` preserving chronological order."""
-        row = self.fetch_one("SELECT COALESCE(MAX(queue_order), 0) AS max_ord FROM jobs")
+        row = self.fetch_one(
+            "SELECT COALESCE(MAX(queue_order), 0) AS max_ord FROM jobs"
+        )
         return int(row["max_ord"] or 0) + 1 if row else 1
 
     def get_head_unfinished_job(self) -> PublishJob | None:
@@ -112,7 +131,9 @@ class JobsRepository(BaseRepository):
         )
         return _parse_job_row(row)
 
-    def get_next_runnable_job(self, strict_head_of_line: bool = True) -> PublishJob | None:
+    def get_next_runnable_job(
+        self, strict_head_of_line: bool = True
+    ) -> PublishJob | None:
         """Return the next job ready for the Publisher (Worker 3).
 
         When *strict_head_of_line* is ``True`` (default), later jobs never overtake
@@ -121,6 +142,8 @@ class JobsRepository(BaseRepository):
         """
         now_iso = utc_now_iso()
         if strict_head_of_line:
+            # Inspect only the earliest unfinished job; if it is still waiting on enrich
+            # or retry backoff, later ready jobs must wait to preserve strict order.
             head = self.get_head_unfinished_job()
             if not head or head.status not in ("ready", "queued"):
                 return None
@@ -194,6 +217,8 @@ class JobsRepository(BaseRepository):
         now_iso = utc_now_iso()
         lease_iso = iso_after_seconds(max(60, int(lease_seconds)))
         leased: list[PublishJob] = []
+        # Hold the DB lock across query + lease updates so concurrent callers cannot
+        # lease the same job twice.
         with self.ctx.lock:
             candidates = self._query_enrich_candidates(
                 now_iso,
@@ -202,13 +227,21 @@ class JobsRepository(BaseRepository):
                 max_ahead=max_ahead,
             )
             if include_local_preferred and not prefer_local_only:
-                candidates.sort(key=lambda j: (0 if j.enrich_prefer_local else 1, int(j.queue_order or 0)))
+                # Prioritize jobs already handed off from GHA before newer unattempted ones.
+                candidates.sort(
+                    key=lambda j: (
+                        0 if j.enrich_prefer_local else 1,
+                        int(j.queue_order or 0),
+                    )
+                )
 
             for job in candidates[:cap]:
                 job.status = "scraping"
                 job.lease_until = lease_iso
                 job.next_retry_at = None
-                job.progress_text = "Парсится страница (треклист, таймкоды, медиассылки)..."
+                job.progress_text = (
+                    "Парсится страница (треклист, таймкоды, медиассылки)..."
+                )
                 job.updated_at = now_iso
                 payload = json.dumps(job.to_dict(), ensure_ascii=False)
                 self.ctx.conn.execute(
@@ -242,7 +275,9 @@ class JobsRepository(BaseRepository):
             job.error = error
         if increment_retry:
             job.retry_count = int(job.retry_count or 0) + 1
-        job.next_retry_at = iso_after_seconds(retry_after_seconds) if retry_after_seconds > 0 else None
+        job.next_retry_at = (
+            iso_after_seconds(retry_after_seconds) if retry_after_seconds > 0 else None
+        )
         job.updated_at = utc_now_iso()
         self.save_job(job)
         return job
@@ -265,6 +300,8 @@ class JobsRepository(BaseRepository):
         job.lease_until = None
         job.next_retry_at = None
         job.error = None
+        job.enrich_rate_limit_hits = 0
+        job.enrich_prefer_local = False
         if title:
             job.title = title
         if performer:
@@ -279,7 +316,9 @@ class JobsRepository(BaseRepository):
 
     def queue_stats(self) -> dict[str, int]:
         """Return counts of pipeline stages for API and UI summaries."""
-        rows = self.fetch_all("SELECT status, COUNT(*) AS cnt FROM jobs GROUP BY status")
+        rows = self.fetch_all(
+            "SELECT status, COUNT(*) AS cnt FROM jobs GROUP BY status"
+        )
         counts = {str(r["status"]): int(r["cnt"]) for r in rows}
         discovered = counts.get("discovered", 0)
         ready = counts.get("ready", 0)
@@ -341,17 +380,20 @@ class JobsRepository(BaseRepository):
                     job.updated_at,
                 ),
             )
-            self.ctx.conn.execute(
-                """
-                DELETE FROM jobs
-                WHERE id IN (
-                  SELECT id FROM jobs
-                  WHERE status IN ('completed', 'failed')
-                  ORDER BY updated_at DESC
-                  LIMIT -1 OFFSET 120
+            if job.status in ("completed", "failed"):
+                # Bound SQLite growth by retaining only the latest 120 finished jobs;
+                # active and queued rows are never pruned.
+                self.ctx.conn.execute(
+                    """
+                    DELETE FROM jobs
+                    WHERE id IN (
+                      SELECT id FROM jobs
+                      WHERE status IN ('completed', 'failed')
+                      ORDER BY updated_at DESC
+                      LIMIT -1 OFFSET 120
+                    )
+                    """
                 )
-                """
-            )
             self.ctx.commit_if_outer()
 
     def delete_job(self, job_id: str) -> None:

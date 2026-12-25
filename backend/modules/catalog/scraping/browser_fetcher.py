@@ -6,7 +6,7 @@ Runs a real anti-detect Firefox engine inside Xvfb (``headless="virtual"``)
 routed through the same HTTP proxy so interactive and invisible challenges can
 resolve, records challenge diagnostics on failure, and captures session cookies
 (including ``cf_clearance`` and ``guid``) + User-Agent for safe reuse by
-:class:`~worker.scraping.scraper.ScraperClient`.
+:class:`~backend.modules.catalog.scraping.scraper.ScraperClient`.
 
 The ``camoufox`` package is imported lazily so lightweight environments (tests,
 GitHub Actions collector) keep working with zero extra dependencies.
@@ -15,14 +15,18 @@ GitHub Actions collector) keep working with zero extra dependencies.
 from __future__ import annotations
 
 import importlib.util
+import json
 import logging
+import os
 import re
 import threading
 import time
 import urllib.parse
+import urllib.request
 from typing import Any
 
 from backend.core import env_bool
+
 from ..parsing import classify_challenge_type, is_anti_bot_response
 
 logger = logging.getLogger("browser_fetcher")
@@ -40,8 +44,7 @@ _LAST_SESSION: dict[str, Any] = {
 
 _TURNSTILE_IFRAME_SELECTOR = 'iframe[src*="challenges.cloudflare.com"]'
 _TURNSTILE_SELECTOR = (
-    '.turnstile-container, .cf-turnstile, '
-    'iframe[src*="challenges.cloudflare.com"]'
+    '.turnstile-container, .cf-turnstile, iframe[src*="challenges.cloudflare.com"]'
 )
 
 _MAX_TURNSTILE_CLICKS = 3
@@ -58,10 +61,16 @@ _FATAL_PAGE_ERRORS = (
 )
 
 
+def _camoucat_base_url() -> str:
+    return (os.environ.get("CAMOUCAT_BASE_URL") or "").strip().rstrip("/")
+
+
 def is_browser_fallback_available() -> bool:
-    """Return ``True`` when Camoufox/Camoucat fallback is enabled and installed."""
+    """Return ``True`` when Camoucat/Camoufox fallback is enabled and configured or installed."""
     if not env_bool("ENABLE_BROWSER_FALLBACK", True):
         return False
+    if _camoucat_base_url():
+        return True
     return (
         importlib.util.find_spec("camoufox") is not None
         or importlib.util.find_spec("camoucat") is not None
@@ -71,7 +80,10 @@ def is_browser_fallback_available() -> bool:
 def get_last_browser_session_cookies(proxy_url: str = "") -> dict[str, Any]:
     """Return a copy of the latest captured Camoufox cookies/UA for *proxy_url*."""
     with _SESSION_LOCK:
-        if not _LAST_SESSION["cookies"] or _LAST_SESSION["proxy_url"] != (proxy_url or "").strip():
+        if (
+            not _LAST_SESSION["cookies"]
+            or _LAST_SESSION["proxy_url"] != (proxy_url or "").strip()
+        ):
             return {"cookies": {}, "user_agent": "", "proxy_url": "", "updated_at": 0.0}
         return {
             "cookies": dict(_LAST_SESSION["cookies"]),
@@ -102,7 +114,9 @@ def _extract_cookies_dict(page) -> tuple[dict[str, str], list[dict[str, Any]]]:
         ctx = getattr(page, "context", None)
         if ctx is None or not callable(getattr(ctx, "cookies", None)):
             return {}, []
-        raw_cookies = ctx.cookies(["https://www.1001tracklists.com", "https://1001tracklists.com"])
+        raw_cookies = ctx.cookies(
+            ["https://www.1001tracklists.com", "https://1001tracklists.com"]
+        )
         if not isinstance(raw_cookies, list):
             return {}, []
         parsed: dict[str, str] = {}
@@ -140,9 +154,13 @@ def diagnose_challenge_html(
     body = html or ""
     body_low = body.lower()
     title_match = _TITLE_RE.search(body)
-    title = re.sub(r"\s+", " ", title_match.group(1)).strip()[:80] if title_match else ""
+    title = (
+        re.sub(r"\s+", " ", title_match.group(1)).strip()[:80] if title_match else ""
+    )
     has_cf_clearance = any(
-        isinstance(c, dict) and str(c.get("name") or "") == "cf_clearance" and bool(c.get("value"))
+        isinstance(c, dict)
+        and str(c.get("name") or "") == "cf_clearance"
+        and bool(c.get("value"))
         for c in (cookies or [])
     )
     challenge_type = classify_challenge_type(status, body) or "none"
@@ -196,21 +214,24 @@ def _import_camoufox():
     """Import Camoufox, falling back to the renamed ``camoucat`` package."""
     try:
         from camoufox.sync_api import Camoufox  # type: ignore
+
         return Camoufox
     except ImportError:
         from camoucat.sync_api import Camoucat as Camoufox  # type: ignore
+
         return Camoufox
 
 
 def _should_use_geoip(proxy_cfg: dict[str, str] | None) -> bool:
     """GeoIP is used only when a proxy is configured and explicitly enabled.
 
-    Default is OFF: a bare ``camoufox`` install without GeoIP extras would
-    otherwise fail at launch. Set ``CAMOUFOX_GEOIP=1`` in the container env
-    once the GeoIP database/dependency is present.
+    Checks ``CAMOUCAT_GEOIP`` first, falling back to legacy ``CAMOUFOX_GEOIP``.
+    Default is OFF so bare installs without GeoIP extras fail gracefully.
     """
     if proxy_cfg is None:
         return False
+    if (os.environ.get("CAMOUCAT_GEOIP") or "").strip():
+        return env_bool("CAMOUCAT_GEOIP", False)
     return env_bool("CAMOUFOX_GEOIP", False)
 
 
@@ -252,7 +273,9 @@ def _try_click_turnstile(page, wait_ms: int = 3000) -> bool:
             if not box or box.get("width", 0) <= 0 or box.get("height", 0) <= 0:
                 continue
             # Checkbox sits ~28-36px from the left edge on wide widgets.
-            offset_x = min(box["width"] / 2, 32.0) if box["width"] > 90 else box["width"] / 2
+            offset_x = (
+                min(box["width"] / 2, 32.0) if box["width"] > 90 else box["width"] / 2
+            )
             click_x = box["x"] + offset_x
             click_y = box["y"] + box["height"] / 2
             page.mouse.click(click_x, click_y)
@@ -276,22 +299,81 @@ def _is_fatal_page_error(exc: Exception) -> bool:
     return any(k in msg for k in _FATAL_PAGE_ERRORS)
 
 
+def _fetch_html_via_sidecar(
+    base_url: str,
+    target_url: str,
+    *,
+    proxy_url: str = "",
+    timeout_s: float = 60.0,
+) -> tuple[int, str, str]:
+    endpoint = f"{base_url}/fetch"
+    payload = json.dumps(
+        {
+            "url": target_url,
+            "proxy_url": proxy_url,
+            "timeout_s": float(timeout_s),
+        }
+    ).encode("utf-8")
+    headers = {"Content-Type": "application/json"}
+    auth_token = (os.environ.get("CAMOUCAT_AUTH_TOKEN") or "").strip()
+    if auth_token:
+        headers["X-Camoucat-Token"] = auth_token
+    req = urllib.request.Request(endpoint, data=payload, headers=headers, method="POST")
+    http_timeout = max(20.0, float(timeout_s) + 20.0)
+    with urllib.request.urlopen(req, timeout=http_timeout) as resp:
+        raw = resp.read().decode("utf-8", errors="replace")
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise RuntimeError("Invalid JSON response from Camoucat service")
+    status = int(data.get("status") or 0)
+    final_url = str(data.get("final_url") or target_url)
+    html = str(data.get("html") or "")
+    cookies = data.get("cookies")
+    user_agent = str(data.get("user_agent") or "").strip()
+    if isinstance(cookies, dict) and cookies:
+        clean_cookies = {
+            str(k).strip(): str(v)
+            for k, v in cookies.items()
+            if str(k or "").strip() and str(v or "")
+        }
+        _save_browser_session_cookies(
+            cookies=clean_cookies,
+            user_agent=user_agent,
+            proxy_url=proxy_url,
+        )
+    return status, final_url, html
+
+
 def fetch_html_with_browser(
     target_url: str,
     *,
     proxy_url: str = "",
     timeout_s: float = 60.0,
 ) -> tuple[int, str, str]:
-    """Fetch *target_url* in Camoufox (virtual Xvfb display) and wait for Turnstile.
+    """Fetch *target_url* via remote Camoucat sidecar or local Camoucat/Camoufox.
 
-    Returns ``(status_code, final_url, html)``. Serialized with a module lock so
-    only one browser process runs at a time on the VPS. Captures resolved
-    session cookies (including ``cf_clearance`` and ``guid``) for safe reuse
-    via :func:`get_last_browser_session_cookies`.
+    When ``CAMOUCAT_BASE_URL`` is set, delegates to the dedicated Docker sidecar
+    service. Otherwise launches the local package inside a virtual Xvfb display.
+    Returns ``(status_code, final_url, html)`` and caches resolved session
+    cookies (including ``cf_clearance`` and ``guid``) for reuse by
+    :class:`~backend.modules.catalog.scraping.scraper.ScraperClient`.
     """
+    sidecar_url = _camoucat_base_url()
+    if sidecar_url:
+        return _fetch_html_via_sidecar(
+            sidecar_url,
+            target_url,
+            proxy_url=proxy_url,
+            timeout_s=timeout_s,
+        )
+
     Camoufox = _import_camoufox()
 
-    disable_coop = env_bool("CAMOUFOX_DISABLE_COOP", False)
+    disable_coop = (
+        env_bool("CAMOUCAT_DISABLE_COOP", False)
+        if (os.environ.get("CAMOUCAT_DISABLE_COOP") or "").strip()
+        else env_bool("CAMOUFOX_DISABLE_COOP", False)
+    )
     proxy_cfg = parse_proxy_for_playwright(proxy_url)
     kwargs: dict[str, Any] = {
         "headless": "virtual",
@@ -319,7 +401,10 @@ def fetch_html_with_browser(
                     if req is None or not req.is_navigation_request():
                         return
                     main_frame = getattr(page, "main_frame", None)
-                    if main_frame is not None and getattr(req, "frame", None) is not main_frame:
+                    if (
+                        main_frame is not None
+                        and getattr(req, "frame", None) is not main_frame
+                    ):
                         return
                     latest_status[0] = int(resp.status)
                 except Exception as exc:
@@ -376,7 +461,9 @@ def fetch_html_with_browser(
 
                     if "limited due to overuse" in html.lower():
                         _, raw_cookies = _extract_cookies_dict(page)
-                        diag = diagnose_challenge_html(status, html, cookies=raw_cookies)
+                        diag = diagnose_challenge_html(
+                            status, html, cookies=raw_cookies
+                        )
                         logger.warning(
                             "Blocked on %s: type=%s status=%s title=%r len=%s cf_clearance=%s iframe=%s clicks=%s",
                             final_url,
@@ -393,7 +480,9 @@ def fetch_html_with_browser(
                     now = time.monotonic()
                     if now >= hard_deadline:
                         _, raw_cookies = _extract_cookies_dict(page)
-                        diag = diagnose_challenge_html(status, html, cookies=raw_cookies)
+                        diag = diagnose_challenge_html(
+                            status, html, cookies=raw_cookies
+                        )
                         logger.warning(
                             "Timeout on %s: type=%s status=%s title=%r len=%s cf_clearance=%s iframe=%s clicks=%s",
                             final_url,
@@ -410,7 +499,9 @@ def fetch_html_with_browser(
                     # Interactive Turnstile may render late or reset after a PoW pass.
                     if clicks_done < _MAX_TURNSTILE_CLICKS and now >= next_click_at:
                         remaining_ms = int(max(0.0, hard_deadline - now) * 1000)
-                        attempted = _try_click_turnstile(page, wait_ms=min(3000, remaining_ms))
+                        attempted = _try_click_turnstile(
+                            page, wait_ms=min(3000, remaining_ms)
+                        )
                         if attempted:
                             clicks_done += 1
                             next_click_at = time.monotonic() + _CLICK_RETRY_INTERVAL_S

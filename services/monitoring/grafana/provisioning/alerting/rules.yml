@@ -1,0 +1,567 @@
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: "SetCast Alerts"
+    folder: "SetCast"
+    interval: 1m
+    rules:
+      - uid: "setcast_api_down"
+        title: "SetCast API unreachable"
+        condition: "C"
+        for: 2m
+        noDataState: "Alerting"
+        execErrState: "Alerting"
+        annotations:
+          summary: "SetCast container (127.0.0.1:8000) has not responded to Prometheus for more than 2 minutes."
+        labels:
+          severity: "critical"
+        data:
+          - refId: "A"
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: "prometheus-setcast"
+            model:
+              editorMode: "code"
+              expr: 'up{job="setcast"}'
+              instant: false
+              range: true
+          - refId: "C"
+            datasourceUid: "__expr__"
+            model:
+              conditions:
+                - evaluator:
+                    params: [1]
+                    type: "lt"
+                  operator:
+                    type: "and"
+                  query:
+                    params: ["A"]
+                  reducer:
+                    params: []
+                    type: "last"
+                  type: "query"
+              datasource:
+                name: "Expression"
+                type: "__expr__"
+                uid: "__expr__"
+              expression: "A"
+              type: "classic_conditions"
+
+      - uid: "setcast_worker_stopped"
+        title: "Queue worker stopped"
+        condition: "C"
+        for: 2m
+        noDataState: "OK"
+        execErrState: "Alerting"
+        annotations:
+          summary: "SetCast publishing worker thread stopped (setcast_worker_running == 0)."
+        labels:
+          severity: "critical"
+        data:
+          - refId: "A"
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: "prometheus-setcast"
+            model:
+              editorMode: "code"
+              expr: "setcast_worker_running"
+              instant: false
+              range: true
+          - refId: "C"
+            datasourceUid: "__expr__"
+            model:
+              conditions:
+                - evaluator:
+                    params: [1]
+                    type: "lt"
+                  operator:
+                    type: "and"
+                  query:
+                    params: ["A"]
+                  reducer:
+                    params: []
+                    type: "last"
+                  type: "query"
+              datasource:
+                name: "Expression"
+                type: "__expr__"
+                uid: "__expr__"
+              expression: "A"
+              type: "classic_conditions"
+
+      - uid: "setcast_vps_disk_low"
+        title: "Low disk space on VPS"
+        condition: "C"
+        for: 5m
+        noDataState: "OK"
+        execErrState: "Error"
+        annotations:
+          summary: "Root filesystem / on VPS is more than 85% full."
+        labels:
+          severity: "warning"
+        data:
+          - refId: "A"
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: "prometheus-setcast"
+            model:
+              editorMode: "code"
+              expr: '(1 - (node_filesystem_avail_bytes{mountpoint="/",fstype!="tmpfs"} / node_filesystem_size_bytes{mountpoint="/",fstype!="tmpfs"})) * 100'
+              instant: false
+              range: true
+          - refId: "C"
+            datasourceUid: "__expr__"
+            model:
+              conditions:
+                - evaluator:
+                    params: [85]
+                    type: "gt"
+                  operator:
+                    type: "and"
+                  query:
+                    params: ["A"]
+                  reducer:
+                    params: []
+                    type: "last"
+                  type: "query"
+              datasource:
+                name: "Expression"
+                type: "__expr__"
+                uid: "__expr__"
+              expression: "A"
+              type: "classic_conditions"
+
+      - uid: "setcast_failed_jobs"
+        title: "Failed jobs in SetCast queue"
+        condition: "C"
+        for: 5m
+        noDataState: "OK"
+        execErrState: "Error"
+        annotations:
+          summary: "One or more jobs entered failed status in the queue."
+        labels:
+          severity: "warning"
+        data:
+          - refId: "A"
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: "prometheus-setcast"
+            model:
+              editorMode: "code"
+              expr: 'setcast_queue_jobs{status="failed"}'
+              instant: false
+              range: true
+          - refId: "C"
+            datasourceUid: "__expr__"
+            model:
+              conditions:
+                - evaluator:
+                    params: [0]
+                    type: "gt"
+                  operator:
+                    type: "and"
+                  query:
+                    params: ["A"]
+                  reducer:
+                    params: []
+                    type: "last"
+                  type: "query"
+              datasource:
+                name: "Expression"
+                type: "__expr__"
+                uid: "__expr__"
+              expression: "A"
+              type: "classic_conditions"
+
+      - uid: "setcast_overuse_spike"
+        title: "1001Tracklists overuse block spike"
+        condition: "C"
+        for: 0m
+        noDataState: "OK"
+        execErrState: "Error"
+        annotations:
+          summary: "3+ limited due to overuse responses recorded in the last 15 minutes."
+        labels:
+          severity: "warning"
+        data:
+          - refId: "A"
+            relativeTimeRange:
+              from: 900
+              to: 0
+            datasourceUid: "prometheus-setcast"
+            model:
+              editorMode: "code"
+              expr: 'sum(increase(setcast_scraper_requests_total{outcome="overuse"}[15m]))'
+              instant: false
+              range: true
+          - refId: "C"
+            datasourceUid: "__expr__"
+            model:
+              conditions:
+                - evaluator:
+                    params: [2.5]
+                    type: "gt"
+                  operator:
+                    type: "and"
+                  query:
+                    params: ["A"]
+                  reducer:
+                    params: []
+                    type: "last"
+                  type: "query"
+              datasource:
+                name: "Expression"
+                type: "__expr__"
+                uid: "__expr__"
+              expression: "A"
+              type: "classic_conditions"
+
+      - uid: "setcast_telegram_webhook_broken"
+        title: "Telegram webhook inactive or mismatched"
+        condition: "C"
+        for: 5m
+        noDataState: "OK"
+        execErrState: "Alerting"
+        annotations:
+          summary: "setcast_telegram_webhook_ok == 0 for more than 5 minutes — check webhook URL and secret."
+        labels:
+          severity: "critical"
+        data:
+          - refId: "A"
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: "prometheus-setcast"
+            model:
+              editorMode: "code"
+              expr: "setcast_telegram_webhook_ok"
+              instant: false
+              range: true
+          - refId: "C"
+            datasourceUid: "__expr__"
+            model:
+              conditions:
+                - evaluator:
+                    params: [1]
+                    type: "lt"
+                  operator:
+                    type: "and"
+                  query:
+                    params: ["A"]
+                  reducer:
+                    params: []
+                    type: "last"
+                  type: "query"
+              datasource:
+                name: "Expression"
+                type: "__expr__"
+                uid: "__expr__"
+              expression: "A"
+              type: "classic_conditions"
+
+      - uid: "setcast_telegram_webhook_pending"
+        title: "Telegram webhook pending updates piling up"
+        condition: "C"
+        for: 5m
+        noDataState: "OK"
+        execErrState: "Error"
+        annotations:
+          summary: "More than 10 unread updates are queued in the Telegram webhook."
+        labels:
+          severity: "warning"
+        data:
+          - refId: "A"
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: "prometheus-setcast"
+            model:
+              editorMode: "code"
+              expr: "setcast_telegram_webhook_pending_updates"
+              instant: false
+              range: true
+          - refId: "C"
+            datasourceUid: "__expr__"
+            model:
+              conditions:
+                - evaluator:
+                    params: [10]
+                    type: "gt"
+                  operator:
+                    type: "and"
+                  query:
+                    params: ["A"]
+                  reducer:
+                    params: []
+                    type: "last"
+                  type: "query"
+              datasource:
+                name: "Expression"
+                type: "__expr__"
+                uid: "__expr__"
+              expression: "A"
+              type: "classic_conditions"
+
+      - uid: "setcast_telegram_webhook_rejected"
+        title: "401 rejections on /webhook/telegram"
+        condition: "C"
+        for: 0m
+        noDataState: "OK"
+        execErrState: "Error"
+        annotations:
+          summary: "Telegram webhook returned 401 Invalid secret token in the last 15 minutes."
+        labels:
+          severity: "warning"
+        data:
+          - refId: "A"
+            relativeTimeRange:
+              from: 900
+              to: 0
+            datasourceUid: "prometheus-setcast"
+            model:
+              editorMode: "code"
+              expr: 'sum(increase(setcast_http_requests_total{route_group="webhook_telegram",status="401"}[15m]))'
+              instant: false
+              range: true
+          - refId: "C"
+            datasourceUid: "__expr__"
+            model:
+              conditions:
+                - evaluator:
+                    params: [0]
+                    type: "gt"
+                  operator:
+                    type: "and"
+                  query:
+                    params: ["A"]
+                  reducer:
+                    params: []
+                    type: "last"
+                  type: "query"
+              datasource:
+                name: "Expression"
+                type: "__expr__"
+                uid: "__expr__"
+              expression: "A"
+              type: "classic_conditions"
+
+      - uid: "setcast_telegram_comment_drops"
+        title: "Telegram comment drops / forward timeouts"
+        condition: "C"
+        for: 0m
+        noDataState: "OK"
+        execErrState: "Error"
+        annotations:
+          summary: "A tracklist comment failed to send or an auto-forward timed out in the last 30 minutes."
+        labels:
+          severity: "warning"
+        data:
+          - refId: "A"
+            relativeTimeRange:
+              from: 1800
+              to: 0
+            datasourceUid: "prometheus-setcast"
+            model:
+              editorMode: "code"
+              expr: "(sum(increase(setcast_telegram_comment_dropped_total[30m])) or vector(0)) + (sum(increase(setcast_telegram_forward_timeout_total[30m])) or vector(0))"
+              instant: false
+              range: true
+          - refId: "C"
+            datasourceUid: "__expr__"
+            model:
+              conditions:
+                - evaluator:
+                    params: [0]
+                    type: "gt"
+                  operator:
+                    type: "and"
+                  query:
+                    params: ["A"]
+                  reducer:
+                    params: []
+                    type: "last"
+                  type: "query"
+              datasource:
+                name: "Expression"
+                type: "__expr__"
+                uid: "__expr__"
+              expression: "A"
+              type: "classic_conditions"
+
+      - uid: "setcast_audio_403_spike"
+        title: "HTTP 403 spike during audio downloads"
+        condition: "C"
+        for: 0m
+        noDataState: "OK"
+        execErrState: "Error"
+        annotations:
+          summary: "3+ HTTP 403 errors recorded while downloading audio in the last 30 minutes."
+        labels:
+          severity: "warning"
+        data:
+          - refId: "A"
+            relativeTimeRange:
+              from: 1800
+              to: 0
+            datasourceUid: "prometheus-setcast"
+            model:
+              editorMode: "code"
+              expr: 'sum(increase(setcast_audio_download_total{outcome="http_403"}[30m]))'
+              instant: false
+              range: true
+          - refId: "C"
+            datasourceUid: "__expr__"
+            model:
+              conditions:
+                - evaluator:
+                    params: [2.5]
+                    type: "gt"
+                  operator:
+                    type: "and"
+                  query:
+                    params: ["A"]
+                  reducer:
+                    params: []
+                    type: "last"
+                  type: "query"
+              datasource:
+                name: "Expression"
+                type: "__expr__"
+                uid: "__expr__"
+              expression: "A"
+              type: "classic_conditions"
+
+      - uid: "setcast_alerts_delivery_failed"
+        title: "Grafana alert delivery to Telegram failed"
+        condition: "C"
+        for: 0m
+        noDataState: "OK"
+        execErrState: "Error"
+        annotations:
+          summary: "Failed to deliver a Grafana notification to TELEGRAM_ADMIN_CHAT_ID."
+        labels:
+          severity: "warning"
+        data:
+          - refId: "A"
+            relativeTimeRange:
+              from: 900
+              to: 0
+            datasourceUid: "prometheus-setcast"
+            model:
+              editorMode: "code"
+              expr: "increase(setcast_alerts_delivery_failed_total[15m])"
+              instant: false
+              range: true
+          - refId: "C"
+            datasourceUid: "__expr__"
+            model:
+              conditions:
+                - evaluator:
+                    params: [0]
+                    type: "gt"
+                  operator:
+                    type: "and"
+                  query:
+                    params: ["A"]
+                  reducer:
+                    params: []
+                    type: "last"
+                  type: "query"
+              datasource:
+                name: "Expression"
+                type: "__expr__"
+                uid: "__expr__"
+              expression: "A"
+              type: "classic_conditions"
+
+      - uid: "setcast_job_head_age_stalled"
+        title: "SetCast queue stalled (head-of-line > 2h)"
+        condition: "C"
+        for: 5m
+        noDataState: "OK"
+        execErrState: "Error"
+        annotations:
+          summary: "The head job in the queue is older than 2 hours while ready jobs are waiting."
+        labels:
+          severity: "warning"
+        data:
+          - refId: "A"
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: "prometheus-setcast"
+            model:
+              editorMode: "code"
+              expr: 'setcast_job_head_age_seconds and on() (setcast_queue_jobs{status="ready"} > 0)'
+              instant: false
+              range: true
+          - refId: "C"
+            datasourceUid: "__expr__"
+            model:
+              conditions:
+                - evaluator:
+                    params: [7200]
+                    type: "gt"
+                  operator:
+                    type: "and"
+                  query:
+                    params: ["A"]
+                  reducer:
+                    params: []
+                    type: "last"
+                  type: "query"
+              datasource:
+                name: "Expression"
+                type: "__expr__"
+                uid: "__expr__"
+              expression: "A"
+              type: "classic_conditions"
+
+      - uid: "setcast_proxy_unreachable"
+        title: "1001Tracklists proxy unreachable"
+        condition: "C"
+        for: 3m
+        noDataState: "OK"
+        execErrState: "Error"
+        annotations:
+          summary: "TRACKLISTS_PROXY_URL is configured, but its host:port failed TCP reachability checks for more than 3 minutes."
+        labels:
+          severity: "warning"
+        data:
+          - refId: "A"
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: "prometheus-setcast"
+            model:
+              editorMode: "code"
+              expr: "setcast_proxy_configured - setcast_proxy_reachable"
+              instant: false
+              range: true
+          - refId: "C"
+            datasourceUid: "__expr__"
+            model:
+              conditions:
+                - evaluator:
+                    params: [0]
+                    type: "gt"
+                  operator:
+                    type: "and"
+                  query:
+                    params: ["A"]
+                  reducer:
+                    params: []
+                    type: "last"
+                  type: "query"
+              datasource:
+                name: "Expression"
+                type: "__expr__"
+                uid: "__expr__"
+              expression: "A"
+              type: "classic_conditions"
+

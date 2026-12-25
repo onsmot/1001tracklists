@@ -1,0 +1,643 @@
+{
+  "uid": "setcast-logs",
+  "title": "SetCast — Logs (proxy, anti-bot, queue)",
+  "tags": ["setcast", "loki", "logs"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 2,
+  "refresh": "15s",
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "container",
+        "label": "Container",
+        "type": "custom",
+        "query": "setcast,setcast-bgutil",
+        "current": {
+          "text": "setcast",
+          "value": "setcast",
+          "selected": true
+        },
+        "includeAll": true,
+        "allValue": "setcast|setcast-bgutil",
+        "multi": false,
+        "options": [
+          { "text": "All", "value": "$__all", "selected": false },
+          { "text": "setcast", "value": "setcast", "selected": true },
+          { "text": "setcast-bgutil", "value": "setcast-bgutil", "selected": false }
+        ]
+      },
+      {
+        "name": "component",
+        "label": "Component",
+        "type": "custom",
+        "query": "alerts,api,api.posts,audioPipeline,audio_search,browser_fetcher,catalog.parser,enricher,ffmpeg,ghaCollector,ghaEnricher,ghaTrigger,hearthis,internal,jobRunner,main,mtproto,scraper,storage.history,storage.jobs,store,telegram,telegram.webhook,tracked",
+        "current": {
+          "text": ["All"],
+          "value": ["$__all"],
+          "selected": true
+        },
+        "includeAll": true,
+        "allValue": ".*",
+        "multi": true,
+        "options": [
+          { "text": "All", "value": "$__all", "selected": true },
+          { "text": "alerts", "value": "alerts", "selected": false },
+          { "text": "api", "value": "api", "selected": false },
+          { "text": "api.posts", "value": "api.posts", "selected": false },
+          { "text": "audioPipeline", "value": "audioPipeline", "selected": false },
+          { "text": "audio_search", "value": "audio_search", "selected": false },
+          { "text": "browser_fetcher", "value": "browser_fetcher", "selected": false },
+          { "text": "catalog.parser", "value": "catalog.parser", "selected": false },
+          { "text": "enricher", "value": "enricher", "selected": false },
+          { "text": "ffmpeg", "value": "ffmpeg", "selected": false },
+          { "text": "ghaCollector", "value": "ghaCollector", "selected": false },
+          { "text": "ghaEnricher", "value": "ghaEnricher", "selected": false },
+          { "text": "ghaTrigger", "value": "ghaTrigger", "selected": false },
+          { "text": "hearthis", "value": "hearthis", "selected": false },
+          { "text": "internal", "value": "internal", "selected": false },
+          { "text": "jobRunner", "value": "jobRunner", "selected": false },
+          { "text": "main", "value": "main", "selected": false },
+          { "text": "mtproto", "value": "mtproto", "selected": false },
+          { "text": "scraper", "value": "scraper", "selected": false },
+          { "text": "storage.history", "value": "storage.history", "selected": false },
+          { "text": "storage.jobs", "value": "storage.jobs", "selected": false },
+          { "text": "store", "value": "store", "selected": false },
+          { "text": "telegram", "value": "telegram", "selected": false },
+          { "text": "telegram.webhook", "value": "telegram.webhook", "selected": false },
+          { "text": "tracked", "value": "tracked", "selected": false }
+        ]
+      },
+      {
+        "name": "search",
+        "label": "Search",
+        "type": "textbox",
+        "query": "",
+        "current": {
+          "text": "",
+          "value": ""
+        }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 100,
+      "type": "row",
+      "title": "Summary for selected range",
+      "collapsed": false,
+      "gridPos": { "x": 0, "y": 0, "w": 24, "h": 1 },
+      "panels": []
+    },
+    {
+      "id": 11,
+      "type": "stat",
+      "title": "HTTP 200 (proxy)",
+      "description": "Successful 1001Tracklists page fetches through proxy.",
+      "datasource": { "type": "loki", "uid": "loki-setcast" },
+      "gridPos": { "x": 0, "y": 1, "w": 3, "h": 4 },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "instant",
+          "expr": "sum(count_over_time({container=\"setcast\", component=\"scraper\"} |= \"-> HTTP 200\" != \"via=direct\" [$__range]))"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "0",
+          "color": { "mode": "fixed", "fixedColor": "green" }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Turnstile (captcha)",
+      "description": "Genuine Cloudflare Turnstile captchas (excluding cases that immediately turned out to be IP overuse limits).",
+      "datasource": { "type": "loki", "uid": "loki-setcast" },
+      "gridPos": { "x": 3, "y": 1, "w": 3, "h": 4 },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "instant",
+          "expr": "sum(count_over_time({container=\"setcast\", component=\"scraper\"} |~ \"Camoufox (resolved|still blocked|fallback error)|Camoufox fallback unavailable\" != \"overuse\" [$__range]))"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "0",
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "orange", "value": 1 },
+              { "color": "red", "value": 10 }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Camoufox OK",
+      "description": "Number of times Camoufox successfully bypassed Cloudflare.",
+      "datasource": { "type": "loki", "uid": "loki-setcast" },
+      "gridPos": { "x": 6, "y": 1, "w": 3, "h": 4 },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "instant",
+          "expr": "sum(count_over_time({container=\"setcast\"} |= \"Camoufox resolved\" [$__range]))"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "0",
+          "color": { "mode": "fixed", "fixedColor": "blue" }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 17,
+      "type": "stat",
+      "title": "Overuse (IP limit)",
+      "description": "Temporary proxy IP block by 1001Tracklists (limited due to overuse).",
+      "datasource": { "type": "loki", "uid": "loki-setcast" },
+      "gridPos": { "x": 9, "y": 1, "w": 4, "h": 4 },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "instant",
+          "expr": "sum(count_over_time({container=\"setcast\", component=\"scraper\"} |~ \"Camoufox still blocked.*overuse|Anti-bot on.*overuse\" [$__range]))"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "0",
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "orange", "value": 1 },
+              { "color": "red", "value": 3 }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Proxy failures",
+      "description": "Network drops or timeouts when connecting to the proxy.",
+      "datasource": { "type": "loki", "uid": "loki-setcast" },
+      "gridPos": { "x": 13, "y": 1, "w": 3, "h": 4 },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "instant",
+          "expr": "sum(count_over_time({container=\"setcast\"} |= \"Proxy \" |= \"failed\" [$__range]))"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "0",
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "orange", "value": 1 },
+              { "color": "red", "value": 5 }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Completed jobs",
+      "description": "Number of sets successfully downloaded and published in the selected range.",
+      "datasource": { "type": "loki", "uid": "loki-setcast" },
+      "gridPos": { "x": 16, "y": 1, "w": 4, "h": 4 },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "instant",
+          "expr": "sum(count_over_time({container=\"setcast\"} |= \"Completed job \" [$__range]))"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "0",
+          "color": { "mode": "fixed", "fixedColor": "green" }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Errors (ERROR)",
+      "description": "Critical errors in setcast container logs.",
+      "datasource": { "type": "loki", "uid": "loki-setcast" },
+      "gridPos": { "x": 20, "y": 1, "w": 4, "h": 4 },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "instant",
+          "expr": "sum(count_over_time({container=\"setcast\", level=\"ERROR\"} [$__range]))"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "0",
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "red", "value": 1 }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Event timeline (requests, captcha, overuse, errors)",
+      "datasource": { "type": "loki", "uid": "loki-setcast" },
+      "gridPos": { "x": 0, "y": 5, "w": 24, "h": 6 },
+      "targets": [
+        {
+          "refId": "E",
+          "expr": "sum(count_over_time({container=\"setcast\", component=\"scraper\"} |= \"-> HTTP 200\" != \"via=direct\" [$__interval]))",
+          "legendFormat": "HTTP 200 (proxy)"
+        },
+        {
+          "refId": "A",
+          "expr": "sum(count_over_time({container=\"setcast\", component=\"scraper\"} |~ \"Camoufox (resolved|still blocked|fallback error)|Camoufox fallback unavailable\" != \"overuse\" [$__interval]))",
+          "legendFormat": "Turnstile (captcha)"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(count_over_time({container=\"setcast\"} |= \"Camoufox resolved\" [$__interval]))",
+          "legendFormat": "Camoufox OK"
+        },
+        {
+          "refId": "F",
+          "expr": "sum(count_over_time({container=\"setcast\", component=\"scraper\"} |~ \"Camoufox still blocked.*overuse|Anti-bot on.*overuse\" [$__interval]))",
+          "legendFormat": "Overuse (IP limit)"
+        },
+        {
+          "refId": "C",
+          "expr": "sum(count_over_time({container=\"setcast\"} |= \"Proxy \" |= \"failed\" [$__interval]))",
+          "legendFormat": "Proxy failures"
+        },
+        {
+          "refId": "D",
+          "expr": "sum(count_over_time({container=\"setcast\", level=\"ERROR\"} [$__interval]))",
+          "legendFormat": "Errors (ERROR)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 75,
+            "lineWidth": 1,
+            "stacking": { "mode": "none" }
+          },
+          "decimals": 0,
+          "min": 0
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "HTTP 200 (proxy)" },
+            "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "green" } }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "Turnstile (captcha)" },
+            "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "orange" } }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "Camoufox OK" },
+            "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "blue" } }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "Overuse (IP limit)" },
+            "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "dark-red" } }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "Proxy failures" },
+            "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "purple" } }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "Errors (ERROR)" },
+            "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "red" } }]
+          }
+        ]
+      },
+      "options": {
+        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      }
+    },
+    {
+      "id": 101,
+      "type": "row",
+      "title": "Overview: errors and live log stream",
+      "collapsed": false,
+      "gridPos": { "x": 0, "y": 11, "w": 24, "h": 1 },
+      "panels": []
+    },
+    {
+      "id": 9,
+      "type": "logs",
+      "title": "Errors and warnings (WARNING / ERROR)",
+      "description": "Shows issues matching the selected Container, Component, and Search filters.",
+      "datasource": { "type": "loki", "uid": "loki-setcast" },
+      "gridPos": { "x": 0, "y": 12, "w": 12, "h": 11 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{container=~\"$container\", component=~\"$component\", level=~\"WARNING|ERROR|CRITICAL\"} |= \"$search\""
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "showLabels": true,
+        "showCommonLabels": false,
+        "wrapLogMessage": true,
+        "prettifyLogMessage": false,
+        "enableLogDetails": true,
+        "dedupStrategy": "none",
+        "sortOrder": "Descending"
+      }
+    },
+    {
+      "id": 10,
+      "type": "logs",
+      "title": "Live log stream (filtered above)",
+      "description": "All logs for the selected container and component.",
+      "datasource": { "type": "loki", "uid": "loki-setcast" },
+      "gridPos": { "x": 12, "y": 12, "w": 12, "h": 11 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{container=~\"$container\", component=~\"$component\"} |= \"$search\""
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "showLabels": true,
+        "showCommonLabels": false,
+        "wrapLogMessage": true,
+        "prettifyLogMessage": false,
+        "enableLogDetails": true,
+        "dedupStrategy": "none",
+        "sortOrder": "Descending"
+      }
+    },
+    {
+      "id": 102,
+      "type": "row",
+      "title": "SetCast pipeline stages",
+      "collapsed": false,
+      "gridPos": { "x": 0, "y": 23, "w": 24, "h": 1 },
+      "panels": []
+    },
+    {
+      "id": 7,
+      "type": "logs",
+      "title": "1. Collector — new sets list (collector)",
+      "description": "Fetching the Last Added page and enqueueing new releases.",
+      "datasource": { "type": "loki", "uid": "loki-setcast" },
+      "gridPos": { "x": 0, "y": 24, "w": 12, "h": 9 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{container=\"setcast\"} |~ \"\\\\[scraper\\\\].*role=collector|\\\\[ghaCollector\\\\]|Last Added collector|manual poll\" |= \"$search\""
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "showLabels": false,
+        "showCommonLabels": false,
+        "wrapLogMessage": true,
+        "prettifyLogMessage": false,
+        "enableLogDetails": true,
+        "dedupStrategy": "none",
+        "sortOrder": "Descending"
+      }
+    },
+    {
+      "id": 8,
+      "type": "logs",
+      "title": "2. Enricher — set pages (enricher)",
+      "description": "Loading each set page: tracklist, timecodes, and audio links.",
+      "datasource": { "type": "loki", "uid": "loki-setcast" },
+      "gridPos": { "x": 12, "y": 24, "w": 12, "h": 9 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{container=\"setcast\"} |~ \"\\\\[scraper\\\\].*role=enricher|\\\\[enricher\\\\]|\\\\[ghaEnricher\\\\]\" |= \"$search\""
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "showLabels": false,
+        "showCommonLabels": false,
+        "wrapLogMessage": true,
+        "prettifyLogMessage": false,
+        "enableLogDetails": true,
+        "dedupStrategy": "none",
+        "sortOrder": "Descending"
+      }
+    },
+    {
+      "id": 14,
+      "type": "logs",
+      "title": "3. Tracked — re-checking published posts (tracked)",
+      "description": "Re-checking published posts that were still missing audio or timecodes.",
+      "datasource": { "type": "loki", "uid": "loki-setcast" },
+      "gridPos": { "x": 0, "y": 33, "w": 12, "h": 9 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{container=\"setcast\"} |~ \"\\\\[scraper\\\\].*role=tracked|\\\\[tracked\\\\]\" |= \"$search\""
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "showLabels": false,
+        "showCommonLabels": false,
+        "wrapLogMessage": true,
+        "prettifyLogMessage": false,
+        "enableLogDetails": true,
+        "dedupStrategy": "none",
+        "sortOrder": "Descending"
+      }
+    },
+    {
+      "id": 15,
+      "type": "logs",
+      "title": "4. Publisher and audio download (jobRunner / audioPipeline)",
+      "description": "Downloading audio from YouTube/SoundCloud/Mixcloud/HearThis/BBC and publishing to Telegram.",
+      "datasource": { "type": "loki", "uid": "loki-setcast" },
+      "gridPos": { "x": 12, "y": 33, "w": 12, "h": 9 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{container=\"setcast\", component=~\"jobRunner|audioPipeline|audio_search|ffmpeg|hearthis\"} |= \"$search\""
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "showLabels": false,
+        "showCommonLabels": false,
+        "wrapLogMessage": true,
+        "prettifyLogMessage": false,
+        "enableLogDetails": true,
+        "dedupStrategy": "none",
+        "sortOrder": "Descending"
+      }
+    },
+    {
+      "id": 103,
+      "type": "row",
+      "title": "Technical details (proxy, Telegram, GHA, and API)",
+      "collapsed": true,
+      "gridPos": { "x": 0, "y": 42, "w": 24, "h": 1 },
+      "panels": [
+        {
+          "id": 16,
+          "type": "logs",
+          "title": "Proxy and Camoufox (HTTP and browser details)",
+          "datasource": { "type": "loki", "uid": "loki-setcast" },
+          "gridPos": { "x": 0, "y": 43, "w": 12, "h": 9 },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "{container=\"setcast\", component=~\"scraper|browser_fetcher\"} |= \"$search\""
+            }
+          ],
+          "options": {
+            "showTime": true,
+            "showLabels": false,
+            "showCommonLabels": false,
+            "wrapLogMessage": true,
+            "prettifyLogMessage": false,
+            "enableLogDetails": true,
+            "dedupStrategy": "none",
+            "sortOrder": "Descending"
+          }
+        },
+        {
+          "id": 12,
+          "type": "logs",
+          "title": "Telegram and MTProto (publishing and files >48 MB)",
+          "datasource": { "type": "loki", "uid": "loki-setcast" },
+          "gridPos": { "x": 12, "y": 43, "w": 12, "h": 9 },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "{container=\"setcast\", component=~\"telegram|telegram.webhook|mtproto\"} |= \"$search\""
+            }
+          ],
+          "options": {
+            "showTime": true,
+            "showLabels": true,
+            "showCommonLabels": false,
+            "wrapLogMessage": true,
+            "prettifyLogMessage": false,
+            "enableLogDetails": true,
+            "dedupStrategy": "none",
+            "sortOrder": "Descending"
+          }
+        },
+        {
+          "id": 13,
+          "type": "logs",
+          "title": "API, internal calls, GHA, and alerts",
+          "datasource": { "type": "loki", "uid": "loki-setcast" },
+          "gridPos": { "x": 0, "y": 52, "w": 24, "h": 8 },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "{container=\"setcast\", component=~\"api|api.posts|internal|main|store|storage.jobs|storage.history|catalog.parser|alerts|ghaTrigger|ghaCollector|ghaEnricher\"} |= \"$search\""
+            }
+          ],
+          "options": {
+            "showTime": true,
+            "showLabels": true,
+            "showCommonLabels": false,
+            "wrapLogMessage": true,
+            "prettifyLogMessage": false,
+            "enableLogDetails": true,
+            "dedupStrategy": "none",
+            "sortOrder": "Descending"
+          }
+        }
+      ]
+    }
+  ]
+}

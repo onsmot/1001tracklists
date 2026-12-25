@@ -2,9 +2,16 @@
 
 from __future__ import annotations
 
-from .auth import SessionManager, hash_password, mask_secret, parse_cookies_payload, verify_password, verify_telegram_init_data
+from .auth import (
+    SessionManager,
+    hash_password,
+    mask_secret,
+    parse_cookies_payload,
+    verify_password,
+    verify_telegram_init_data,
+)
 from .config import env_bool, env_int, env_str, parse_bool
-from .logging_setup import configure_logging
+from .logging_setup import configure_logging, redact_secrets
 from .models import (
     GENRE_OPTIONS,
     AppSettings,
@@ -18,6 +25,20 @@ from .models import (
     TrackItem,
     TracklistDetails,
     TracklistSummary,
+)
+from .telemetry import (
+    inc_alerts_delivery_failed,
+    inc_audio_download,
+    inc_audio_fallback_no_audio,
+    inc_http_request,
+    inc_telegram_comment_dropped,
+    inc_telegram_forward_saved,
+    inc_telegram_forward_timeout,
+    inc_telegram_request,
+    inc_tracked_check,
+    record_publish_success,
+    set_telegram_webhook_health,
+    telemetry_snapshot,
 )
 from .utils import (
     iso_after_seconds,
@@ -45,12 +66,25 @@ __all__ = [
     "env_int",
     "env_str",
     "hash_password",
+    "inc_alerts_delivery_failed",
+    "inc_audio_download",
+    "inc_audio_fallback_no_audio",
+    "inc_http_request",
+    "inc_telegram_comment_dropped",
+    "inc_telegram_forward_saved",
+    "inc_telegram_forward_timeout",
+    "inc_telegram_request",
+    "inc_tracked_check",
     "iso_after_seconds",
     "mask_secret",
     "normalize_chat_key",
     "parse_bool",
     "parse_cookies_payload",
     "parse_iso_timestamp",
+    "record_publish_success",
+    "redact_secrets",
+    "set_telegram_webhook_health",
+    "telemetry_snapshot",
     "utc_now_iso",
     "verify_password",
     "verify_telegram_init_data",
