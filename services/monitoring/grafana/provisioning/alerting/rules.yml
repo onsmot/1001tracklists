@@ -521,3 +521,47 @@ groups:
                 uid: "__expr__"
               expression: "A"
               type: "classic_conditions"
+
+      - uid: "setcast_proxy_unreachable"
+        title: "1001Tracklists proxy unreachable"
+        condition: "C"
+        for: 3m
+        noDataState: "OK"
+        execErrState: "Error"
+        annotations:
+          summary: "TRACKLISTS_PROXY_URL is configured, but its host:port failed TCP reachability checks for more than 3 minutes."
+        labels:
+          severity: "warning"
+        data:
+          - refId: "A"
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: "prometheus-setcast"
+            model:
+              editorMode: "code"
+              expr: "setcast_proxy_configured - setcast_proxy_reachable"
+              instant: false
+              range: true
+          - refId: "C"
+            datasourceUid: "__expr__"
+            model:
+              conditions:
+                - evaluator:
+                    params: [0]
+                    type: "gt"
+                  operator:
+                    type: "and"
+                  query:
+                    params: ["A"]
+                  reducer:
+                    params: []
+                    type: "last"
+                  type: "query"
+              datasource:
+                name: "Expression"
+                type: "__expr__"
+                uid: "__expr__"
+              expression: "A"
+              type: "classic_conditions"
+

@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import os
+import socket
+import threading
 import time
+import urllib.parse
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -13,6 +16,49 @@ if TYPE_CHECKING:
     from backend.api import SetCastServerState
 
 _PROCESS_START_UNIX = time.time()
+_PROXY_PROBE_LOCK = threading.Lock()
+_PROXY_PROBE_CACHE: dict[str, tuple[float, int]] = {}
+_PROXY_PROBE_TTL_S = 45.0
+_PROXY_PROBE_TIMEOUT_S = 2.0
+
+
+def _check_proxy_reachable(
+    proxy_url: str,
+    *,
+    ttl_s: float = _PROXY_PROBE_TTL_S,
+    timeout_s: float = _PROXY_PROBE_TIMEOUT_S,
+) -> int:
+    """Return ``1`` when the proxy host:port accepts a TCP connection, else ``0``.
+
+    Results are cached for *ttl_s* seconds and no traffic is sent to 1001Tracklists.
+    """
+    cleaned = (proxy_url or "").strip()
+    if not cleaned:
+        return 0
+    now = time.monotonic()
+    with _PROXY_PROBE_LOCK:
+        cached = _PROXY_PROBE_CACHE.get(cleaned)
+        if cached is not None and (now - cached[0]) < ttl_s:
+            return cached[1]
+    reachable = 0
+    try:
+        parts = urllib.parse.urlsplit(cleaned)
+        host = parts.hostname or ""
+        if host:
+            scheme = (parts.scheme or "http").lower()
+            default_port = (
+                1080
+                if scheme.startswith("socks")
+                else (443 if scheme == "https" else 80)
+            )
+            port = parts.port or default_port
+            with socket.create_connection((host, port), timeout=timeout_s):
+                reachable = 1
+    except OSError:
+        reachable = 0
+    with _PROXY_PROBE_LOCK:
+        _PROXY_PROBE_CACHE[cleaned] = (now, reachable)
+    return reachable
 
 
 def is_loopback_client(client_ip: str, forwarded_for: str = "") -> bool:
@@ -201,7 +247,9 @@ def render_prometheus_metrics(state: SetCastServerState) -> str:
     gha_cd = state.store.get_enrich_cooldown_remaining_seconds(source="gha")
     local_cd = state.store.get_enrich_cooldown_remaining_seconds(source="local")
     scraper_cd = state.scraper.rate_limit_remaining_seconds()
-    proxy_configured = 1 if (state.scraper.proxy_url or "").strip() else 0
+    proxy_url = (state.scraper.proxy_url or "").strip()
+    proxy_configured = 1 if proxy_url else 0
+    proxy_reachable = _check_proxy_reachable(proxy_url) if proxy_configured else 0
     worker_running = 1 if state.worker_running else 0
     (self_rss, child_rss), dl_bytes = _read_cached_rss_and_downloads(
         state.store.data_dir
@@ -272,6 +320,9 @@ def render_prometheus_metrics(state: SetCastServerState) -> str:
         "# HELP setcast_proxy_configured Whether a scraper proxy URL is currently active.",
         "# TYPE setcast_proxy_configured gauge",
         f"setcast_proxy_configured {proxy_configured}",
+        "# HELP setcast_proxy_reachable Whether the configured scraper proxy accepts TCP connections (cached 45s).",
+        "# TYPE setcast_proxy_reachable gauge",
+        f"setcast_proxy_reachable {proxy_reachable}",
         "# HELP setcast_process_start_time_seconds Start time of the SetCast process since unix epoch in seconds.",
         "# TYPE setcast_process_start_time_seconds gauge",
         f"setcast_process_start_time_seconds {_PROCESS_START_UNIX:.3f}",

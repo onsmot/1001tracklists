@@ -214,9 +214,31 @@ class ObservabilityMetricsTests(unittest.TestCase):
                     "camoufox": {("enricher", "resolved"): 2},
                 }
 
-                text = metrics.render_prometheus_metrics(state)
-                self.assertIn("setcast_worker_running 1", text)
-                self.assertIn("setcast_proxy_configured 1", text)
+                metrics._PROXY_PROBE_CACHE.clear()
+                with patch(
+                    "backend.observability.metrics.socket.create_connection"
+                ) as mock_conn:
+                    mock_conn.return_value.__enter__.return_value = mock_conn
+                    mock_conn.return_value.__exit__.return_value = False
+                    text = metrics.render_prometheus_metrics(state)
+                    self.assertEqual(mock_conn.call_count, 1)
+                    self.assertIn("setcast_worker_running 1", text)
+                    self.assertIn("setcast_proxy_configured 1", text)
+                    self.assertIn("setcast_proxy_reachable 1", text)
+                    # Second call within TTL uses cache without opening a new socket
+                    cached_text = metrics.render_prometheus_metrics(state)
+                    self.assertEqual(mock_conn.call_count, 1)
+                    self.assertIn("setcast_proxy_reachable 1", cached_text)
+
+                metrics._PROXY_PROBE_CACHE.clear()
+                with patch(
+                    "backend.observability.metrics.socket.create_connection",
+                    side_effect=OSError("timed out"),
+                ):
+                    down_text = metrics.render_prometheus_metrics(state)
+                    self.assertIn("setcast_proxy_configured 1", down_text)
+                    self.assertIn("setcast_proxy_reachable 0", down_text)
+
                 self.assertIn("setcast_history_total 2", text)
                 self.assertIn("setcast_history_missing_audio 1", text)
                 self.assertIn("setcast_tracked_missing_both 1", text)

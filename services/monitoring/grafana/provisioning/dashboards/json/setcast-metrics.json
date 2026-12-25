@@ -91,23 +91,31 @@
       "id": 3,
       "type": "stat",
       "title": "1001TL proxy",
-      "description": "Whether 1001Tracklists requests route via proxy (PROXY) or directly from the VPS (DIRECT).",
+      "description": "Live TCP reachability of the 1001Tracklists proxy (PROXY = reachable, DOWN = configured but unreachable, DIRECT = no proxy).",
       "datasource": { "type": "prometheus", "uid": "prometheus-setcast" },
       "gridPos": { "x": 6, "y": 1, "w": 3, "h": 4 },
       "targets": [
-        { "refId": "A", "expr": "setcast_proxy_configured" }
+        { "refId": "A", "expr": "setcast_proxy_configured + setcast_proxy_reachable" }
       ],
       "fieldConfig": {
         "defaults": {
           "mappings": [
-            { "type": "value", "options": { "0": { "text": "DIRECT", "color": "orange" }, "1": { "text": "PROXY", "color": "green" } } }
+            {
+              "type": "value",
+              "options": {
+                "0": { "text": "DIRECT", "color": "orange" },
+                "1": { "text": "DOWN", "color": "red" },
+                "2": { "text": "PROXY", "color": "green" }
+              }
+            }
           ],
           "color": { "mode": "thresholds" },
           "thresholds": {
             "mode": "absolute",
             "steps": [
               { "color": "orange", "value": null },
-              { "color": "green", "value": 1 }
+              { "color": "red", "value": 1 },
+              { "color": "green", "value": 2 }
             ]
           }
         },
