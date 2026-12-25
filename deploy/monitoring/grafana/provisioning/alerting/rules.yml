@@ -37,7 +37,7 @@ groups:
                   operator:
                     type: "and"
                   query:
-                    params: [C]
+                    params: ["A"]
                   reducer:
                     params: []
                     type: "last"
@@ -80,7 +80,7 @@ groups:
                   operator:
                     type: "and"
                   query:
-                    params: [C]
+                    params: ["A"]
                   reducer:
                     params: []
                     type: "last"
@@ -123,7 +123,7 @@ groups:
                   operator:
                     type: "and"
                   query:
-                    params: [C]
+                    params: ["A"]
                   reducer:
                     params: []
                     type: "last"
@@ -166,7 +166,7 @@ groups:
                   operator:
                     type: "and"
                   query:
-                    params: [C]
+                    params: ["A"]
                   reducer:
                     params: []
                     type: "last"
@@ -204,12 +204,12 @@ groups:
             model:
               conditions:
                 - evaluator:
-                    params: [3]
-                    type: "gte"
+                    params: [2.5]
+                    type: "gt"
                   operator:
                     type: "and"
                   query:
-                    params: [C]
+                    params: ["A"]
                   reducer:
                     params: []
                     type: "last"
@@ -252,7 +252,7 @@ groups:
                   operator:
                     type: "and"
                   query:
-                    params: [C]
+                    params: ["A"]
                   reducer:
                     params: []
                     type: "last"
@@ -295,7 +295,7 @@ groups:
                   operator:
                     type: "and"
                   query:
-                    params: [C]
+                    params: ["A"]
                   reducer:
                     params: []
                     type: "last"
@@ -333,12 +333,12 @@ groups:
             model:
               conditions:
                 - evaluator:
-                    params: [1]
-                    type: "gte"
+                    params: [0]
+                    type: "gt"
                   operator:
                     type: "and"
                   query:
-                    params: [C]
+                    params: ["A"]
                   reducer:
                     params: []
                     type: "last"
@@ -376,12 +376,12 @@ groups:
             model:
               conditions:
                 - evaluator:
-                    params: [1]
-                    type: "gte"
+                    params: [0]
+                    type: "gt"
                   operator:
                     type: "and"
                   query:
-                    params: [C]
+                    params: ["A"]
                   reducer:
                     params: []
                     type: "last"
@@ -419,12 +419,12 @@ groups:
             model:
               conditions:
                 - evaluator:
-                    params: [3]
-                    type: "gte"
+                    params: [2.5]
+                    type: "gt"
                   operator:
                     type: "and"
                   query:
-                    params: [C]
+                    params: ["A"]
                   reducer:
                     params: []
                     type: "last"
@@ -462,12 +462,12 @@ groups:
             model:
               conditions:
                 - evaluator:
-                    params: [1]
-                    type: "gte"
+                    params: [0]
+                    type: "gt"
                   operator:
                     type: "and"
                   query:
-                    params: [C]
+                    params: ["A"]
                   reducer:
                     params: []
                     type: "last"
@@ -510,7 +510,7 @@ groups:
                   operator:
                     type: "and"
                   query:
-                    params: [C]
+                    params: ["A"]
                   reducer:
                     params: []
                     type: "last"
