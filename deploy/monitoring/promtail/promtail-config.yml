@@ -31,6 +31,10 @@ scrape_configs:
         action: keep
     pipeline_stages:
       - docker: {}
+      - multiline:
+          firstline: '^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \['
+          max_wait_time: 3s
+          max_lines: 128
       - regex:
           expression: '^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \[(?P<component>[a-zA-Z0-9_.-]+)\] (?P<level>DEBUG|INFO|WARNING|ERROR|CRITICAL)\s+'
       - labels:

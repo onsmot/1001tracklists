@@ -220,3 +220,261 @@ groups:
                 uid: "__expr__"
               expression: "A"
               type: "classic_conditions"
+
+      - uid: "setcast_telegram_webhook_broken"
+        title: "Telegram webhook неактивен или не совпадает"
+        condition: "C"
+        for: 5m
+        noDataState: "OK"
+        execErrState: "Alerting"
+        annotations:
+          summary: "setcast_telegram_webhook_ok == 0 более 5 минут — проверьте webhook URL и секрет."
+        labels:
+          severity: "critical"
+        data:
+          - refId: "A"
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: "prometheus-setcast"
+            model:
+              editorMode: "code"
+              expr: "setcast_telegram_webhook_ok"
+              instant: false
+              range: true
+          - refId: "C"
+            datasourceUid: "__expr__"
+            model:
+              conditions:
+                - evaluator:
+                    params: [1]
+                    type: "lt"
+                  operator:
+                    type: "and"
+                  query:
+                    params: [C]
+                  reducer:
+                    params: []
+                    type: "last"
+                  type: "query"
+              datasource:
+                name: "Expression"
+                type: "__expr__"
+                uid: "__expr__"
+              expression: "A"
+              type: "classic_conditions"
+
+      - uid: "setcast_telegram_webhook_pending"
+        title: "Копятся pending updates в Telegram webhook"
+        condition: "C"
+        for: 5m
+        noDataState: "OK"
+        execErrState: "Error"
+        annotations:
+          summary: "В очереди Telegram webhook накопилось более 10 непрочитанных апдейтов."
+        labels:
+          severity: "warning"
+        data:
+          - refId: "A"
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: "prometheus-setcast"
+            model:
+              editorMode: "code"
+              expr: "setcast_telegram_webhook_pending_updates"
+              instant: false
+              range: true
+          - refId: "C"
+            datasourceUid: "__expr__"
+            model:
+              conditions:
+                - evaluator:
+                    params: [10]
+                    type: "gt"
+                  operator:
+                    type: "and"
+                  query:
+                    params: [C]
+                  reducer:
+                    params: []
+                    type: "last"
+                  type: "query"
+              datasource:
+                name: "Expression"
+                type: "__expr__"
+                uid: "__expr__"
+              expression: "A"
+              type: "classic_conditions"
+
+      - uid: "setcast_telegram_webhook_rejected"
+        title: "Отклонения 401 на /webhook/telegram"
+        condition: "C"
+        for: 0m
+        noDataState: "OK"
+        execErrState: "Error"
+        annotations:
+          summary: "За последние 15 минут Telegram webhook получил 401 Invalid secret token."
+        labels:
+          severity: "warning"
+        data:
+          - refId: "A"
+            relativeTimeRange:
+              from: 900
+              to: 0
+            datasourceUid: "prometheus-setcast"
+            model:
+              editorMode: "code"
+              expr: 'sum(increase(setcast_http_requests_total{route_group="webhook_telegram",status="401"}[15m]))'
+              instant: false
+              range: true
+          - refId: "C"
+            datasourceUid: "__expr__"
+            model:
+              conditions:
+                - evaluator:
+                    params: [1]
+                    type: "gte"
+                  operator:
+                    type: "and"
+                  query:
+                    params: [C]
+                  reducer:
+                    params: []
+                    type: "last"
+                  type: "query"
+              datasource:
+                name: "Expression"
+                type: "__expr__"
+                uid: "__expr__"
+              expression: "A"
+              type: "classic_conditions"
+
+      - uid: "setcast_telegram_comment_drops"
+        title: "Потери комментариев / таймауты пересылок Telegram"
+        condition: "C"
+        for: 0m
+        noDataState: "OK"
+        execErrState: "Error"
+        annotations:
+          summary: "За последние 30 минут не отправился комментарий с треклистом или истёк таймаут автопересылки."
+        labels:
+          severity: "warning"
+        data:
+          - refId: "A"
+            relativeTimeRange:
+              from: 1800
+              to: 0
+            datasourceUid: "prometheus-setcast"
+            model:
+              editorMode: "code"
+              expr: "sum(increase(setcast_telegram_comment_dropped_total[30m]))"
+              instant: false
+              range: true
+          - refId: "C"
+            datasourceUid: "__expr__"
+            model:
+              conditions:
+                - evaluator:
+                    params: [1]
+                    type: "gte"
+                  operator:
+                    type: "and"
+                  query:
+                    params: [C]
+                  reducer:
+                    params: []
+                    type: "last"
+                  type: "query"
+              datasource:
+                name: "Expression"
+                type: "__expr__"
+                uid: "__expr__"
+              expression: "A"
+              type: "classic_conditions"
+
+      - uid: "setcast_audio_403_spike"
+        title: "Всплеск HTTP 403 при загрузке аудио"
+        condition: "C"
+        for: 0m
+        noDataState: "OK"
+        execErrState: "Error"
+        annotations:
+          summary: "За последние 30 минут зафиксировано 3+ ошибки HTTP 403 при скачивании аудио."
+        labels:
+          severity: "warning"
+        data:
+          - refId: "A"
+            relativeTimeRange:
+              from: 1800
+              to: 0
+            datasourceUid: "prometheus-setcast"
+            model:
+              editorMode: "code"
+              expr: 'sum(increase(setcast_audio_download_total{outcome="http_403"}[30m]))'
+              instant: false
+              range: true
+          - refId: "C"
+            datasourceUid: "__expr__"
+            model:
+              conditions:
+                - evaluator:
+                    params: [3]
+                    type: "gte"
+                  operator:
+                    type: "and"
+                  query:
+                    params: [C]
+                  reducer:
+                    params: []
+                    type: "last"
+                  type: "query"
+              datasource:
+                name: "Expression"
+                type: "__expr__"
+                uid: "__expr__"
+              expression: "A"
+              type: "classic_conditions"
+
+      - uid: "setcast_alerts_delivery_failed"
+        title: "Сбой доставки алертов Grafana в Telegram"
+        condition: "C"
+        for: 0m
+        noDataState: "OK"
+        execErrState: "Error"
+        annotations:
+          summary: "Не удалось доставить уведомление Grafana в TELEGRAM_ADMIN_CHAT_ID."
+        labels:
+          severity: "warning"
+        data:
+          - refId: "A"
+            relativeTimeRange:
+              from: 900
+              to: 0
+            datasourceUid: "prometheus-setcast"
+            model:
+              editorMode: "code"
+              expr: "increase(setcast_alerts_delivery_failed_total[15m])"
+              instant: false
+              range: true
+          - refId: "C"
+            datasourceUid: "__expr__"
+            model:
+              conditions:
+                - evaluator:
+                    params: [1]
+                    type: "gte"
+                  operator:
+                    type: "and"
+                  query:
+                    params: [C]
+                  reducer:
+                    params: []
+                    type: "last"
+                  type: "query"
+              datasource:
+                name: "Expression"
+                type: "__expr__"
+                uid: "__expr__"
+              expression: "A"
+              type: "classic_conditions"
