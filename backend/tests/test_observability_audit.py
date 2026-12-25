@@ -417,7 +417,7 @@ class ObservabilityAuditTests(unittest.TestCase):
         dashboard = json.loads(
             (
                 root
-                / "deploy/monitoring/grafana/provisioning/dashboards/json/setcast-logs.json"
+                / "services/monitoring/grafana/provisioning/dashboards/json/setcast-logs.json"
             ).read_text(encoding="utf-8")
         )
         comp_var = next(

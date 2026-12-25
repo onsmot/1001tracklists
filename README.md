@@ -29,7 +29,8 @@ setcast/
 │   │   └── shared/              # shared components, hooks, utils, api client
 │   └── tests/                   # frontend utility tests (node:test)
 ├── contracts/                   # shared types between backend and frontend (types.ts)
-├── deploy/                      # Dockerfiles, camoucat sidecar, Caddyfile, monitoring/
+├── services/                    # camoucat/, monitoring/, Caddyfile.snippet
+├── Dockerfile                   # Multi-stage build (frontend dist + backend)
 ├── docker-compose.yml           # Compose stack (setcast, bgutil, camoucat, monitoring)
 ├── docs/                        # architecture, API reference, and runbooks
 └── .env.example                 # environment variable template

@@ -447,7 +447,7 @@ class BrowserFallbackTests(unittest.TestCase):
             )
 
     def test_camoucat_geoip_precedence_and_service_validation(self) -> None:
-        from deploy import camoucat_service
+        from services.camoucat import service as camoucat_service
 
         proxy = {"server": "http://100.102.210.104:8080"}
         with patch.dict(

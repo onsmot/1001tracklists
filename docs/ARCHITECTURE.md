@@ -26,7 +26,7 @@ flowchart TD
         TG_OUT["Delivery (backend/modules/delivery/)<br/>Bot API <= 48 MB · Telethon <= 2 GB"]
     end
 
-    subgraph MON["Observability (deploy/monitoring/, 127.0.0.1)"]
+    subgraph MON["Observability (services/monitoring/, 127.0.0.1)"]
         PROM["Prometheus + node-exporter<br/>scrapes /metrics & VPS"]
         LOKI["Promtail + Loki<br/>setcast & bgutil logs"]
         GRAF["Grafana (/logs/)<br/>3 dashboards + 12 alerts"]
@@ -127,14 +127,14 @@ flowchart TD
 - Files `<= 48 MB` are sent via Bot API (`bot_api.py`); files `> 48 MB` (up to `2 GB`) use Telethon (`mtproto_client.py`).
 - Timecodes are emitted as plain text outside `<code>...</code>`; long tracklists are posted as comments under the auto-forwarded post.
 
-### 6. Observability & Alerting (`deploy/monitoring/`)
-- Five-container stack (`prometheus`, `node-exporter`, `loki`, `promtail`, `grafana`) bound strictly to `127.0.0.1` and exposed through Caddy (`deploy/Caddyfile.snippet`) under `/logs/` with mandatory Grafana login.
-- **3 provisioned dashboards** (`deploy/monitoring/grafana/provisioning/dashboards/json/`):
+### 6. Observability & Alerting (`services/monitoring/`)
+- Five-container stack (`prometheus`, `node-exporter`, `loki`, `promtail`, `grafana`) bound strictly to `127.0.0.1` and exposed through Caddy (`services/Caddyfile.snippet`) under `/logs/` with mandatory Grafana login.
+- **3 provisioned dashboards** (`services/monitoring/grafana/provisioning/dashboards/json/`):
   - `setcast-metrics.json` — worker health, active queue, anti-bot cooldown gauges, 1001Tracklists requests by role and Camoufox, RAM/DB/Caddy, VPS hardware;
   - `setcast-logs.json` — captcha summary (excluding false `overuse`), proxy failures, errors, component filter, and pipeline stages;
   - `setcast-audio-timecodes.json` — audio sources, storage volume, timecode completeness, `bgutil` logs, and tracked updates.
-- **12 alert rules** (`deploy/monitoring/grafana/provisioning/alerting/`) send notifications to Telegram via `POST /api/internal/alerts/grafana` (API/worker down, `failed` jobs, stalled head-of-line > 2h, `overuse` spikes, disk > 85%, Telegram webhook and alert delivery errors, audio `http_403` spikes).
+- **12 alert rules** (`services/monitoring/grafana/provisioning/alerting/`) send notifications to Telegram via `POST /api/internal/alerts/grafana` (API/worker down, `failed` jobs, stalled head-of-line > 2h, `overuse` spikes, disk > 85%, Telegram webhook and alert delivery errors, audio `http_403` spikes).
 
 ### 7. Frontend (`frontend/`, `contracts/types.ts`)
 - React + Vite + Tailwind SPA organized into vertical slices (`app/`, `features/{feed,inspector,queue,history,settings}/`, `shared/`), with its own `package.json`, `index.html`, `vite.config.ts`, `tsconfig.json`, and `tests/`.
-- In local development, Vite runs via `npm --prefix frontend run dev` using `frontend/vite.config.ts`; in production on the VPS, `deploy/Dockerfile` builds `frontend/dist` and serves it via `backend/main.py` (port 8000).
+- In local development, Vite runs via `npm --prefix frontend run dev` using `frontend/vite.config.ts`; in production on the VPS, `Dockerfile` builds `frontend/dist` and serves it via `backend/main.py` (port 8000).

@@ -61,7 +61,7 @@ sudo mkdir -p /srv/setcast-docs && sudo rm -rf /srv/setcast-docs/* && sudo cp -r
 caddy hash-password
 ```
 
-2. Uncomment the `/docs` block in `/etc/caddy/Caddyfile` (reference: `deploy/Caddyfile.snippet`) and replace `$2a$14$REPLACE_WITH_HASH` with your hash.
+2. Uncomment the `/docs` block in `/etc/caddy/Caddyfile` (reference: `services/Caddyfile.snippet`) and replace `$2a$14$REPLACE_WITH_HASH` with your hash.
 3. Validate and reload with zero downtime:
 
 ```bash

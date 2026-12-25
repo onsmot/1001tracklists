@@ -26,7 +26,7 @@ Shared type contracts with the backend live in `../contracts/types.ts` (`GENRE_O
 
 ## Commands
 
-Inside `frontend/` (and in Stage 1 of `deploy/Dockerfile`):
+Inside `frontend/` (and in Stage 1 of `Dockerfile`):
 
 ```bash
 npm run dev      # Vite dev server
@@ -45,5 +45,5 @@ npm --prefix frontend test
 
 ## Runtime Environments
 
-- **Production (VPS):** `deploy/Dockerfile` builds `frontend/dist`, which is then served by the Python server `backend/main.py` (port `8000`).
+- **Production (VPS):** `Dockerfile` builds `frontend/dist`, which is then served by the Python server `backend/main.py` (port `8000`).
 - **Local development:** `npm --prefix frontend run dev` starts the Vite dev server using `frontend/vite.config.ts`.
