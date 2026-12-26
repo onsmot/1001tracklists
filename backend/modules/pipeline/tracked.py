@@ -26,7 +26,10 @@ from backend.modules.delivery import (
     build_telegram_post_texts,
     compact_tracks_text,
     has_tracklist_timecodes,
+    is_plexamp_configured,
+    publish_to_plexamp,
     update_published_telegram_post,
+    write_set_lrc_to_plexamp,
 )
 from backend.storage import LocalStore
 
@@ -370,8 +373,9 @@ class TrackedReleasesMixin:
 
         Returns ``"resolved"``, ``"updated"``, ``"skipped"``, or ``"rate_limited"``.
         """
+        use_plexamp = is_plexamp_configured()
         token, channel_id = self.store.get_telegram_credentials()
-        if not token or not channel_id:
+        if not use_plexamp and (not token or not channel_id):
             return "skipped"
 
         record = self.store.get_history_record(rel.tracklist_id)
@@ -382,7 +386,8 @@ class TrackedReleasesMixin:
         settings = self.store.get_settings()
         mt_creds = self.store.get_mtproto_credentials()
         next_has_audio = rel.has_audio or bool(
-            record.file_size_bytes > 0 and record.telegram_audio_message_id
+            record.file_size_bytes > 0
+            and (record.publish_mode == "plexamp" or record.telegram_audio_message_id)
         )
         next_has_tc = rel.has_timecodes or has_tracklist_timecodes(record.tracks or [])
 
@@ -407,6 +412,143 @@ class TrackedReleasesMixin:
             else details
         )
         next_record = record
+
+        if use_plexamp:
+            if not next_has_audio:
+                candidate_sources = [
+                    s for s in effective_details.media_sources if s.downloadable
+                ]
+                if not candidate_sources:
+                    candidate_sources = search_external_media_sources(
+                        title=effective_details.set_title or effective_details.title,
+                        performer=effective_details.performer,
+                        date=effective_details.date or record.date or "",
+                        duration=effective_details.duration,
+                        proxy_url=self.scraper.proxy_url,
+                    )
+                if candidate_sources:
+                    temp_id = f"upd_{rel.tracklist_id}_{int(time.time() * 1000)}"
+                    try:
+                        prep = download_and_prepare_audio(
+                            job_id=temp_id,
+                            media_sources=candidate_sources,
+                            audio_format=record.format or settings.audio_format,
+                            title=effective_details.set_title,
+                            performer=effective_details.performer,
+                            album=effective_details.title,
+                            genre=effective_details.genres or record.genres,
+                            date=effective_details.date or record.date or "",
+                            artwork_url=record.artwork_url
+                            or effective_details.artwork_url,
+                            allow_large_mtproto=True,
+                            youtube_cookies_path=self.store.get_youtube_cookies_path(),
+                            mixcloud_cookies_path=self.store.get_mixcloud_cookies_path(),
+                            proxy_url=self.scraper.proxy_url,
+                            data_dir=self.store.data_dir,
+                        )
+                        try:
+                            if prep.audio_paths:
+                                publish_to_plexamp(
+                                    details=effective_details,
+                                    audio_paths=prep.audio_paths,
+                                    cover_hq_path=prep.cover_hq_path,
+                                )
+                                next_has_audio = True
+                                resolved_tc = next_has_tc or has_tracklist_timecodes(
+                                    effective_tracks
+                                )
+                                with self.store.transaction():
+                                    next_record = (
+                                        self.store.update_history_record(
+                                            rel.tracklist_id,
+                                            bitrateKbps=prep.bitrate_kbps,
+                                            fileSizeBytes=prep.total_size_bytes,
+                                            durationSeconds=prep.duration_seconds,
+                                            sourcePlatform=prep.source_platform,
+                                            tracks=[
+                                                t.to_dict()
+                                                for t in (
+                                                    effective_tracks
+                                                    or record.tracks
+                                                    or []
+                                                )
+                                            ],
+                                            trackCount=len(effective_tracks)
+                                            if effective_tracks
+                                            else record.track_count,
+                                            cueStatus=(
+                                                manual_cue_status
+                                                if manual_tracks
+                                                else compute_cue_status(
+                                                    effective_tracks
+                                                    or record.tracks
+                                                    or []
+                                                )
+                                            ),
+                                        )
+                                        or record
+                                    )
+                                    self._persist_tracked_state(
+                                        rel,
+                                        next_record,
+                                        has_audio=True,
+                                        has_tc=resolved_tc,
+                                    )
+                                next_has_tc = resolved_tc
+                        finally:
+                            for temp_f in (
+                                *prep.audio_paths,
+                                prep.cover_hq_path,
+                                prep.thumb_path,
+                            ):
+                                if temp_f:
+                                    Path(temp_f).unlink(missing_ok=True)
+                    except Exception as exc:
+                        logger.warning(
+                            "Tracked Plexamp audio publish failed for %s: %s",
+                            rel.tracklist_id,
+                            exc,
+                            exc_info=True,
+                        )
+            elif not next_has_tc and has_tracklist_timecodes(effective_tracks):
+                try:
+                    lrc_path = write_set_lrc_to_plexamp(
+                        details=effective_details, tracks=effective_tracks
+                    )
+                    if lrc_path is not None:
+                        with self.store.transaction():
+                            next_record = (
+                                self.store.update_history_record(
+                                    rel.tracklist_id,
+                                    trackCount=len(effective_tracks),
+                                    tracks=[t.to_dict() for t in effective_tracks],
+                                    cueStatus=(
+                                        manual_cue_status
+                                        if manual_tracks
+                                        else compute_cue_status(effective_tracks)
+                                    ),
+                                )
+                                or record
+                            )
+                            self._persist_tracked_state(
+                                rel,
+                                next_record,
+                                has_audio=next_has_audio,
+                                has_tc=True,
+                            )
+                        next_has_tc = True
+                except Exception as exc:
+                    logger.warning(
+                        "Tracked Plexamp .lrc update failed for %s: %s",
+                        rel.tracklist_id,
+                        exc,
+                        exc_info=True,
+                    )
+
+            self._persist_tracked_state(
+                rel, next_record, has_audio=next_has_audio, has_tc=next_has_tc
+            )
+            return "resolved" if (next_has_audio and next_has_tc) else "updated"
 
         if not next_has_audio:
             next_record, next_has_audio, next_has_tc = self._try_attach_tracked_audio(
@@ -452,7 +594,9 @@ class TrackedReleasesMixin:
         wait_fn: Callable[[float], Any] | None = None,
     ) -> None:
         token, channel_id = self.store.get_telegram_credentials()
-        if not token or not channel_id or int(limit) <= 0:
+        if (not is_plexamp_configured() and (not token or not channel_id)) or int(
+            limit
+        ) <= 0:
             return
         if should_stop is not None and should_stop():
             return

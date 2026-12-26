@@ -37,6 +37,8 @@ from backend.modules.catalog import (
 from backend.modules.delivery import (
     format_network_error,
     has_tracklist_timecodes,
+    is_plexamp_configured,
+    publish_to_plexamp,
     publish_to_telegram,
 )
 from backend.storage import LocalStore
@@ -227,7 +229,7 @@ class JobRunner(JobIntakeMixin, TrackedReleasesMixin):
                 thumb_path=prep.thumb_path,
             )
         except Exception as audio_exc:
-            if not job.send_to_telegram:
+            if not job.send_to_telegram or is_plexamp_configured():
                 raise
             warning = str(audio_exc)
             result["audio_warning"] = warning
@@ -267,12 +269,81 @@ class JobRunner(JobIntakeMixin, TrackedReleasesMixin):
         settings: Any,
         mt_creds: dict[str, Any] | None,
     ) -> tuple[int | None, str | None]:
+        audio_paths: list[str] = media["audio_paths"]
+        total_size_bytes: int = media["total_size_bytes"]
+        use_plexamp = is_plexamp_configured()
+
+        if use_plexamp:
+            self._update_job(
+                job.id,
+                status="uploading",
+                progress_text=f"Публикация в Plexamp / TG Drive ({total_size_bytes / 1024 / 1024:.1f} МБ)...",
+            )
+            try:
+                publish_to_plexamp(
+                    details=details,
+                    audio_paths=audio_paths,
+                    cover_hq_path=media["cover_hq_path"],
+                    on_progress=lambda txt: self._update_job(
+                        job.id, status="uploading", progress_text=txt
+                    ),
+                )
+                has_audio = len(audio_paths) > 0
+                has_tc = has_tracklist_timecodes(details.tracks)
+                with self.store.transaction():
+                    self.store.save_history_record(
+                        PublishedRecord(
+                            id=job.id,
+                            tracklist_id=details.id,
+                            tracklist_url=details.url,
+                            title=details.title,
+                            performer=details.performer,
+                            genres=details.genres,
+                            date=details.date,
+                            artwork_url=eff_art,
+                            format=job.format,
+                            bitrate_kbps=media["bitrate_kbps"],
+                            file_size_bytes=total_size_bytes,
+                            duration_seconds=media["duration_seconds"],
+                            track_count=len(details.tracks),
+                            source_platform=media["source_platform"],
+                            publish_mode="plexamp",
+                            tracks=details.tracks,
+                            cue_status=cue_status,
+                            published_at=utc_now_iso(),
+                        )
+                    )
+                    self.store.mark_tracklist_seen(
+                        tracklist_id=details.id,
+                        url=details.url,
+                        title=details.title,
+                        status="published",
+                    )
+                    if not has_audio or not has_tc:
+                        self.store.save_tracked_release(
+                            TrackedRelease(
+                                tracklist_id=details.id,
+                                url=details.url,
+                                title=details.title,
+                                performer=details.performer,
+                                artwork_url=eff_art,
+                                has_audio=has_audio,
+                                has_timecodes=has_tc,
+                                updated_at=utc_now_iso(),
+                            )
+                        )
+                    else:
+                        self.store.remove_tracked_release(details.id)
+                return None, None
+            finally:
+                for temp_f in (*audio_paths, media["cover_hq_path"], media["thumb_path"]):
+                    if temp_f:
+                        Path(temp_f).unlink(missing_ok=True)
+
         token, channel_id = self.store.get_telegram_credentials()
         if not token or not channel_id:
             raise RuntimeError("Telegram Bot Token или Channel ID не настроены.")
 
-        audio_paths: list[str] = media["audio_paths"]
-        total_size_bytes: int = media["total_size_bytes"]
         self._update_job(
             job.id,
             status="uploading",
@@ -504,7 +575,12 @@ class JobRunner(JobIntakeMixin, TrackedReleasesMixin):
 
             settings = self.store.get_settings()
             mt_creds = self.store.get_mtproto_credentials()
-            use_mtproto = (mt_creds is not None) if job.send_to_telegram else True
+            use_plexamp = is_plexamp_configured()
+            use_mtproto = (
+                True
+                if (use_plexamp or not job.send_to_telegram)
+                else (mt_creds is not None)
+            )
             media = self._prepare_job_media(
                 job=job,
                 details=details,
@@ -528,12 +604,16 @@ class JobRunner(JobIntakeMixin, TrackedReleasesMixin):
                 )
 
             done_text = (
-                "Опубликовано без аудио (поставлено в доотслеживание)"
-                if (job.send_to_telegram and media["audio_warning"])
+                "Опубликовано в Plexamp / TG Drive"
+                if (job.send_to_telegram and use_plexamp)
                 else (
-                    "Опубликовано в Telegram-канал"
-                    if job.send_to_telegram
-                    else "Аудиофайл готов к скачиванию"
+                    "Опубликовано без аудио (поставлено в доотслеживание)"
+                    if (job.send_to_telegram and media["audio_warning"])
+                    else (
+                        "Опубликовано в Telegram-канал"
+                        if job.send_to_telegram
+                        else "Аудиофайл готов к скачиванию"
+                    )
                 )
             )
             self._update_job(
