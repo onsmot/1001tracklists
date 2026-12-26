@@ -30,7 +30,26 @@ _MAX_BODY_BYTES = 64 * 1024
 _VK_OWNER_RE = re.compile(r"^-?\d{1,20}$")
 _VK_PLAYLIST_ID_RE = re.compile(r"^\d{1,20}$")
 _VK_ACCESS_HASH_RE = re.compile(r"^[A-Za-z0-9_-]{0,64}$")
+_VK_CODE_RE = re.compile(r"^[A-Za-z0-9]{4,12}$")
 _VK_STR = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMN0PQRSTUVWXYZO123456789+/="
+_VK_OTP_INPUT_SELECTORS = (
+    'input[autocomplete="one-time-code"]',
+    'input[name="otp"]',
+    'input[name="code"]',
+    'input[name="passcode"]',
+    'input[inputmode="numeric"]',
+    'input[type="tel"]',
+    'input[type="number"]',
+    'input[type="text"]',
+)
+_VK_SUBMIT_SELECTORS = (
+    'button[type="submit"]',
+    'button:has-text("Продолжить")',
+    'button:has-text("Подтвердить")',
+    'button:has-text("Войти")',
+    'button:has-text("Continue")',
+    'button:has-text("Verify")',
+)
 _VK_QR_SELECTORS = (
     'canvas[class*="qr" i]',
     'canvas[class*="Qr"]',
@@ -667,6 +686,8 @@ class _VKLoginManager:
         self._error = ""
         self._qr_png: bytes | None = None
         self._started_at = 0.0
+        self._pending_code: str | None = None
+        self._code_status = ""
 
     def has_saved_session(self) -> bool:
         path = _vk_state_path()
@@ -688,6 +709,7 @@ class _VKLoginManager:
                 "error": self._error,
                 "has_qr": bool(self._qr_png),
                 "started_at": self._started_at or None,
+                "code_status": self._code_status,
             }
 
     def qr_png(self) -> bytes | None:
@@ -695,7 +717,21 @@ class _VKLoginManager:
             return self._qr_png
 
     def cancel(self) -> None:
+        with self._lock:
+            self._pending_code = None
         self._stop_event.set()
+
+    def submit_code(self, raw_code: Any) -> tuple[int, dict[str, Any]]:
+        cleaned = re.sub(r"[\s-]+", "", str(raw_code or ""))
+        if not _VK_CODE_RE.match(cleaned):
+            return 400, {"error": "invalid_code"}
+        with self._lock:
+            in_prog = self._thread is not None and self._thread.is_alive()
+            if not in_prog:
+                return 409, {"error": "login_not_running"}
+            self._pending_code = cleaned
+            self._code_status = "pending"
+        return 200, {"ok": True, "queued": True}
 
     def start(self, *, proxy_url: str = "", timeout_s: float = 180.0) -> dict[str, Any]:
         with self._lock:
@@ -709,6 +745,8 @@ class _VKLoginManager:
             self._state = "starting"
             self._error = ""
             self._qr_png = None
+            self._pending_code = None
+            self._code_status = ""
             self._started_at = time.time()
             clamped = max(30.0, min(300.0, float(timeout_s)))
             self._thread = threading.Thread(
@@ -719,6 +757,47 @@ class _VKLoginManager:
             )
             self._thread.start()
         return {"started": True, "already_running": False, "state": "starting"}
+
+    def _apply_pending_code(self, page: Any, code: str) -> bool:
+        try:
+            boxes = page.locator('input[maxlength="1"]')
+            count = boxes.count()
+            if len(code) <= count <= 10:
+                first = boxes.first
+                if first.is_visible():
+                    first.click(timeout=3000)
+                    page.keyboard.type(code, delay=60)
+                    self._submit_code_form(page)
+                    return True
+        except Exception:
+            pass
+        for selector in _VK_OTP_INPUT_SELECTORS:
+            try:
+                loc = page.locator(selector).first
+                if loc.count() == 0 or not loc.is_visible():
+                    continue
+                loc.click(timeout=3000)
+                loc.fill("", timeout=3000)
+                page.keyboard.type(code, delay=50)
+                self._submit_code_form(page)
+                return True
+            except Exception:
+                continue
+        return False
+
+    def _submit_code_form(self, page: Any) -> None:
+        for selector in _VK_SUBMIT_SELECTORS:
+            try:
+                btn = page.locator(selector).first
+                if btn.count() > 0 and btn.is_visible():
+                    btn.click(timeout=2000)
+                    return
+            except Exception:
+                continue
+        try:
+            page.keyboard.press("Enter")
+        except Exception:
+            pass
 
     def _capture_qr(self, page: Any) -> bytes | None:
         for selector in _VK_QR_SELECTORS:
@@ -782,6 +861,21 @@ class _VKLoginManager:
                                         self._qr_png = png
                                         self._state = "waiting_qr"
                                 last_shot = now
+
+                            with self._lock:
+                                pending_code = self._pending_code
+                                self._pending_code = None
+                            if pending_code:
+                                entered = self._apply_pending_code(page, pending_code)
+                                with self._lock:
+                                    self._code_status = "submitted" if entered else "input_not_found"
+                                if entered:
+                                    logger.info("Submitted VK verification code into login form")
+                                else:
+                                    logger.warning("VK verification code input field not found on page")
+                                last_shot = 0.0
+                                page.wait_for_timeout(2000)
+                                continue
 
                             page.wait_for_timeout(1500)
 
@@ -1118,6 +1212,15 @@ class CamoucatHandler(BaseHTTPRequestHandler):
         if route == "/vk/qr-login/cancel":
             _VK_LOGIN_MGR.cancel()
             self._send_json(200, {"ok": True})
+            return
+        if route == "/vk/qr-login/code":
+            body, err = self._read_json_body()
+            if err is not None:
+                self._send_json(err[0], {"error": err[1]})
+                return
+            assert body is not None
+            code_status, payload = _VK_LOGIN_MGR.submit_code(body.get("code"))
+            self._send_json(code_status, payload)
             return
         if route == "/vk/playlist":
             body, err = self._read_json_body()
