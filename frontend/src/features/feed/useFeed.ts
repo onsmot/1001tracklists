@@ -68,7 +68,9 @@ export function useFeed(authenticated: boolean) {
 		if (!authenticated) return;
 		fetchGenres()
 			.then((res) => setGenres(res.genres))
-			.catch(() => {});
+			.catch((err) => {
+				console.debug("fetchGenres failed:", err);
+			});
 	}, [authenticated]);
 
 	useEffect(() => {

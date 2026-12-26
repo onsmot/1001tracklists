@@ -54,6 +54,8 @@ export async function logoutAdmin(): Promise<void> {
 	await apiFetch("/api/auth/logout", {
 		method: "POST",
 		skipAuthRedirect: true,
-	}).catch(() => {});
+	}).catch((err) => {
+		console.debug("logoutAdmin request failed:", err);
+	});
 	setAuthToken("");
 }

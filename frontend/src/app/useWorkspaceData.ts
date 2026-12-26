@@ -101,8 +101,9 @@ export function useWorkspaceData(authenticated: boolean, activeTab: NavTab) {
 				lineCount: boot.mixcloudCookies?.lineCount ?? 0,
 				updatedAt: boot.mixcloudCookies?.updatedAt,
 			});
-		} catch {
+		} catch (err) {
 			// handled by auth failure listener if 401
+			console.debug("refreshSidebarData failed:", err);
 		}
 	}, []);
 
@@ -113,7 +114,9 @@ export function useWorkspaceData(authenticated: boolean, activeTab: NavTab) {
 				setJobs(res.jobs);
 				setQueueStats(res.queueStats);
 			})
-			.catch(() => {});
+			.catch((err) => {
+				console.debug("refreshJobs poll failed:", err);
+			});
 	}, []);
 
 	const refreshHistory = useCallback(() => {
@@ -122,7 +125,9 @@ export function useWorkspaceData(authenticated: boolean, activeTab: NavTab) {
 				setHistory(res.history);
 				setHistoryLoaded(true);
 			})
-			.catch(() => {});
+			.catch((err) => {
+				console.debug("refreshHistory failed:", err);
+			});
 	}, []);
 
 	useEffect(() => {

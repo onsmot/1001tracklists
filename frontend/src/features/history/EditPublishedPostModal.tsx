@@ -24,11 +24,11 @@ import {
 	compactTracksTextClient,
 	estimateTracklistHtmlLength,
 } from "../../shared/utils/telegramFormatting.ts";
-import { HtmlImportForm } from "../inspector/HtmlImportForm.tsx";
+import { HtmlImportForm } from "../../shared/components/HtmlImportForm.tsx";
 import {
 	formatTrackPrefixClient,
 	sanitizeClientTracks,
-} from "../inspector/TelegramPreviewPane.tsx";
+} from "../../shared/utils/tracks.ts";
 
 interface EditPublishedPostModalProps {
 	record: PublishedRecord;

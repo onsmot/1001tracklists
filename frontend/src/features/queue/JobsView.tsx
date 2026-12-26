@@ -21,7 +21,7 @@ import { PaginationBar } from "../../shared/components/PaginationBar.tsx";
 import { usePageSize } from "../../shared/hooks/usePageSize.ts";
 import { parseAntiBotError } from "../../shared/utils/antiBot.ts";
 import { formatBytes, formatDuration } from "../../shared/utils/format.ts";
-import { HtmlImportForm } from "../inspector/HtmlImportForm.tsx";
+import { HtmlImportForm } from "../../shared/components/HtmlImportForm.tsx";
 
 interface JobsViewProps {
 	jobs: PublishJob[];

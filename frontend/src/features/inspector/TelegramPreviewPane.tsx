@@ -10,41 +10,10 @@ import {
 	ArtworkImage,
 	resolveArtworkSrc,
 } from "../../shared/components/ArtworkImage.tsx";
-import { hasTracklistTimecodes } from "../../shared/utils/tracks.ts";
-
-export function sanitizeClientTracks(tracks: TrackItem[]): TrackItem[] {
-	const hasAnyPositiveCue = tracks.some(
-		(t) =>
-			(t.cueSeconds !== null && t.cueSeconds > 0) ||
-			Boolean(
-				t.cueFormatted &&
-					t.cueFormatted !== "00:00" &&
-					t.cueFormatted !== "0:00",
-			),
-	);
-	return tracks.map((t, index) => {
-		const isZero =
-			t.cueSeconds === 0 ||
-			t.cueFormatted === "00:00" ||
-			t.cueFormatted === "0:00";
-		const isPlaceholderZero = isZero && (!hasAnyPositiveCue || index > 0);
-		if (!isPlaceholderZero && t.cueFormatted) {
-			return t;
-		}
-		return {
-			...t,
-			cueSeconds: isPlaceholderZero ? null : t.cueSeconds,
-			cueFormatted: isPlaceholderZero ? "" : t.cueFormatted,
-		};
-	});
-}
-
-export function formatTrackPrefixClient(tr: TrackItem, index: number): string {
-	const cleaned = tr.position.trim().replace(/\.$/, "");
-	if (!cleaned) return `${String(index + 1).padStart(2, "0")}.`;
-	if (/^\d+$/.test(cleaned)) return `${cleaned}.`;
-	return cleaned;
-}
+import {
+	formatTrackPrefixClient,
+	hasTracklistTimecodes,
+} from "../../shared/utils/tracks.ts";
 
 interface TelegramPreviewPaneProps {
 	details: TracklistDetails;

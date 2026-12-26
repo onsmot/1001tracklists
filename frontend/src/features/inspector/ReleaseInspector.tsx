@@ -21,12 +21,12 @@ import { ArtworkImage } from "../../shared/components/ArtworkImage.tsx";
 import { parseAntiBotError } from "../../shared/utils/antiBot.ts";
 import { readImageFileAsDataUrl } from "../../shared/utils/imageFile.ts";
 import { AudioSourceControls } from "./AudioSourceControls.tsx";
-import { HtmlImportForm } from "./HtmlImportForm.tsx";
+import { HtmlImportForm } from "../../shared/components/HtmlImportForm.tsx";
 import {
 	formatTrackPrefixClient,
 	sanitizeClientTracks,
-	TelegramPreviewPane,
-} from "./TelegramPreviewPane.tsx";
+} from "../../shared/utils/tracks.ts";
+import { TelegramPreviewPane } from "./TelegramPreviewPane.tsx";
 
 interface ReleaseInspectorProps {
 	details: TracklistDetails | null;
