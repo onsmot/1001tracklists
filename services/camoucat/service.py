@@ -20,12 +20,28 @@ import threading
 import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger("camoucat")
 
 _ALLOWED_HOSTS = {"1001tracklists.com", "www.1001tracklists.com"}
 _MAX_BODY_BYTES = 64 * 1024
+_VK_OWNER_RE = re.compile(r"^-?\d{1,20}$")
+_VK_PLAYLIST_ID_RE = re.compile(r"^\d{1,20}$")
+_VK_ACCESS_HASH_RE = re.compile(r"^[A-Za-z0-9_-]{0,64}$")
+_VK_STR = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMN0PQRSTUVWXYZO123456789+/="
+_VK_QR_SELECTORS = (
+    'canvas[class*="qr" i]',
+    'canvas[class*="Qr"]',
+    'img[src*="qr" i]',
+    '[class*="AuthQrCode"]',
+    '[class*="qrCode" i]',
+    '[data-testid*="qr" i]',
+    '[class*="vkc__AuthRoot"]',
+    '[class*="vkuiPanel"]',
+)
+_VK_LOGIN_HOST_MARKERS = ("id.vk.com", "login.vk.com", "id.vk.ru", "login.vk.ru")
 _TURNSTILE_IFRAME_SELECTOR = 'iframe[src*="challenges.cloudflare.com"]'
 _TURNSTILE_SELECTOR = (
     '.turnstile-container, .cf-turnstile, iframe[src*="challenges.cloudflare.com"]'
@@ -41,6 +57,7 @@ _FATAL_PAGE_ERRORS = (
 )
 
 _BROWSER_LOCK = threading.Lock()
+_VK_LOGIN_LOCK = threading.Lock()
 
 
 def _parse_bool(raw: str | None, default: bool = False) -> bool:
@@ -432,6 +449,591 @@ def fetch_page(
                     pass
 
 
+def _vk_state_path() -> Path:
+    data_dir = Path((os.environ.get("CAMOUCAT_DATA_DIR") or "/data").strip() or "/data")
+    return data_dir / "vk_storage_state.json"
+
+
+def validate_vk_playlist_params(
+    owner_id: Any, playlist_id: Any, access_hash: Any = ""
+) -> tuple[str, str, str]:
+    owner = str(owner_id if owner_id is not None else "").strip()
+    pl_id = str(playlist_id if playlist_id is not None else "").strip()
+    ahash = str(access_hash or "").strip()
+    if not _VK_OWNER_RE.match(owner):
+        raise ValueError("Invalid owner_id")
+    if not _VK_PLAYLIST_ID_RE.match(pl_id):
+        raise ValueError("Invalid playlist_id")
+    if not _VK_ACCESS_HASH_RE.match(ahash):
+        raise ValueError("Invalid access_hash")
+    return owner, pl_id, ahash
+
+
+def _vk_o(string: str) -> str:
+    if not string or len(string) % 4 == 1:
+        return ""
+    e = 0
+    result = ""
+    bs = 0
+    for ch in string:
+        idx = _VK_STR.find(ch)
+        if idx == -1:
+            continue
+        bs = bs * 64 + idx if (e % 4) else idx
+        e += 1
+        if (e - 1) % 4:
+            result += chr(255 & (bs >> ((-2 * e) & 6)))
+    return result
+
+
+def _vk_r(string: str, shift: int) -> str:
+    alphabet = _VK_STR + _VK_STR
+    chars = list(string)
+    for i in range(len(chars) - 1, -1, -1):
+        idx = alphabet.find(chars[i])
+        if idx != -1:
+            chars[i] = alphabet[idx - shift]
+    return "".join(chars)
+
+
+def _vk_s_child(string: str, seed: int) -> list[int]:
+    length = len(string)
+    if not length:
+        return []
+    order = [0] * length
+    seed_val = abs(int(seed))
+    for i in range(length - 1, -1, -1):
+        seed_val = (length * (i + 1) ^ seed_val + i) % length
+        order[i] = seed_val
+    return order
+
+
+def _vk_s(string: str, seed: int) -> str:
+    length = len(string)
+    if not length:
+        return string
+    order = _vk_s_child(string, seed)
+    chars = list(string)
+    for i in range(1, length):
+        j = order[length - 1 - i]
+        chars[i], chars[j] = chars[j], chars[i]
+    return "".join(chars)
+
+
+def _vk_i(string: str, key: int, user_id: int) -> str:
+    return _vk_s(string, int(key) ^ int(user_id))
+
+
+def _vk_x(string: str, key: str) -> str:
+    if not key:
+        return string
+    xor_val = ord(key[0])
+    return "".join(chr(ord(ch) ^ xor_val) for ch in string)
+
+
+def decode_vk_audio_url(url: str, user_id: int = 0) -> str:
+    """Decode VK ``audio_api_unavailable.mp3?extra=...`` URL into a direct/HLS stream URL."""
+    raw = str(url or "").strip()
+    if "audio_api_unavailable" not in raw:
+        return raw
+    try:
+        extra_part = raw.split("?extra=", 1)[1].split("#")
+        encoded = extra_part[0]
+        ops_raw = _vk_o(extra_part[1]) if len(extra_part) > 1 else ""
+        decoded = _vk_o(encoded)
+        if not ops_raw or not decoded:
+            return raw
+        ops = ops_raw.split(chr(9))
+        for op in reversed(ops):
+            args = op.split(chr(11))
+            cmd = args.pop(0) if args else ""
+            if cmd == "v":
+                decoded = decoded[::-1]
+            elif cmd == "r" and args:
+                decoded = _vk_r(decoded, int(args[0]))
+            elif cmd == "s" and args:
+                decoded = _vk_s(decoded, int(args[0]))
+            elif cmd == "i" and args:
+                decoded = _vk_i(decoded, int(args[0]), int(user_id))
+            elif cmd == "x" and args:
+                decoded = _vk_x(decoded, args[0])
+            else:
+                return raw
+        if decoded.startswith(("http://", "https://")):
+            return decoded
+    except Exception:
+        return raw
+    return raw
+
+
+def _has_valid_vk_remixsid(cookies: list[dict[str, Any]]) -> bool:
+    for item in cookies or []:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "")
+        domain = str(item.get("domain") or "").lower()
+        value = str(item.get("value") or "").strip()
+        if (
+            name == "remixsid"
+            and value
+            and value.upper() != "DELETED"
+            and ("vk.com" in domain or "vk.ru" in domain)
+        ):
+            return True
+    return False
+
+
+def _save_storage_state_atomic(ctx: Any, target_path: Path) -> None:
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target_path.with_name(f".{target_path.name}.tmp.{os.getpid()}.{threading.get_ident()}")
+    try:
+        state = ctx.storage_state()
+        raw = json.dumps(state, ensure_ascii=False)
+        tmp_path.write_text(raw, encoding="utf-8")
+        try:
+            os.chmod(tmp_path, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp_path, target_path)
+    finally:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _is_vk_login_url(url: str) -> bool:
+    try:
+        host = (urllib.parse.urlsplit(url or "").hostname or "").lower()
+    except ValueError:
+        return True
+    return any(marker in host for marker in _VK_LOGIN_HOST_MARKERS)
+
+
+def _open_context_and_page(browser: Any, *, state_path: Path | None = None) -> tuple[Any, Any, bool]:
+    """Return ``(context, page, owns_context)`` supporting both Browser and persistent context."""
+    state_data: dict[str, Any] | None = None
+    if state_path is not None and state_path.is_file():
+        try:
+            state_data = json.loads(state_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            logger.warning("Failed reading VK storage state: %s", exc)
+            state_data = None
+
+    if callable(getattr(browser, "new_context", None)):
+        ctx_kwargs: dict[str, Any] = {}
+        if state_data is not None:
+            ctx_kwargs["storage_state"] = state_data
+        ctx = browser.new_context(**ctx_kwargs)
+        page = ctx.new_page()
+        return ctx, page, True
+
+    page = browser.new_page()
+    ctx = page.context
+    if state_data and isinstance(state_data.get("cookies"), list):
+        try:
+            ctx.add_cookies(state_data["cookies"])
+        except Exception as exc:
+            logger.warning("Failed applying VK cookies to context: %s", exc)
+    return ctx, page, False
+
+
+def _browser_kwargs(proxy_url: str = "") -> tuple[Any, str, dict[str, Any]]:
+    browser_cls, engine_name = _import_browser_cls()
+    proxy_cfg = parse_proxy_for_playwright(proxy_url)
+    use_geoip = proxy_cfg is not None and _env_bool(
+        "CAMOUCAT_GEOIP", "CAMOUFOX_GEOIP", False
+    )
+    disable_coop = _env_bool("CAMOUCAT_DISABLE_COOP", "CAMOUFOX_DISABLE_COOP", False)
+    kwargs: dict[str, Any] = {
+        "headless": "virtual",
+        "humanize": True,
+        "geoip": use_geoip,
+        "disable_coop": disable_coop,
+    }
+    if proxy_cfg is not None:
+        kwargs["proxy"] = proxy_cfg
+    return browser_cls, engine_name, kwargs
+
+
+class _VKLoginManager:
+    """Manages an interactive one-time QR login inside Camoucat on the VPS IP."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._state = "idle"
+        self._error = ""
+        self._qr_png: bytes | None = None
+        self._started_at = 0.0
+
+    def has_saved_session(self) -> bool:
+        path = _vk_state_path()
+        if not path.is_file():
+            return False
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            return _has_valid_vk_remixsid(data.get("cookies") or [])
+        except Exception:
+            return False
+
+    def status(self) -> dict[str, Any]:
+        with self._lock:
+            in_prog = self._thread is not None and self._thread.is_alive()
+            return {
+                "authenticated": self.has_saved_session(),
+                "login_in_progress": in_prog,
+                "state": self._state,
+                "error": self._error,
+                "has_qr": bool(self._qr_png),
+                "started_at": self._started_at or None,
+            }
+
+    def qr_png(self) -> bytes | None:
+        with self._lock:
+            return self._qr_png
+
+    def cancel(self) -> None:
+        self._stop_event.set()
+
+    def start(self, *, proxy_url: str = "", timeout_s: float = 180.0) -> dict[str, Any]:
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                return {
+                    "started": False,
+                    "already_running": True,
+                    "state": self._state,
+                }
+            self._stop_event.clear()
+            self._state = "starting"
+            self._error = ""
+            self._qr_png = None
+            self._started_at = time.time()
+            clamped = max(30.0, min(300.0, float(timeout_s)))
+            self._thread = threading.Thread(
+                target=self._run,
+                kwargs={"proxy_url": proxy_url, "timeout_s": clamped},
+                name="vk-qr-login",
+                daemon=True,
+            )
+            self._thread.start()
+        return {"started": True, "already_running": False, "state": "starting"}
+
+    def _capture_qr(self, page: Any) -> bytes | None:
+        for selector in _VK_QR_SELECTORS:
+            try:
+                loc = page.locator(selector).first
+                if loc.count() == 0:
+                    continue
+                box = loc.bounding_box()
+                if not box or box.get("width", 0) < 80 or box.get("height", 0) < 80:
+                    continue
+                return loc.screenshot(type="png", timeout=5000)
+            except Exception:
+                continue
+        try:
+            return page.screenshot(type="png", timeout=5000)
+        except Exception:
+            return None
+
+    def _run(self, *, proxy_url: str, timeout_s: float) -> None:
+        deadline = time.monotonic() + timeout_s
+        try:
+            with _VK_LOGIN_LOCK:
+                browser_cls, engine_name, kwargs = _browser_kwargs(proxy_url)
+                logger.info("Starting VK QR login session (engine=%s, timeout=%ss)", engine_name, int(timeout_s))
+                with browser_cls(**kwargs) as browser:
+                    ctx, page, owns_ctx = _open_context_and_page(browser, state_path=None)
+                    try:
+                        page.goto("https://vk.com/", wait_until="domcontentloaded", timeout=45000)
+                        page.wait_for_timeout(2500)
+                        last_shot = 0.0
+                        while not self._stop_event.is_set():
+                            now = time.monotonic()
+                            if now >= deadline:
+                                with self._lock:
+                                    self._state = "timeout"
+                                    self._error = "QR login timed out"
+                                return
+
+                            try:
+                                cookies = ctx.cookies()
+                            except Exception:
+                                cookies = []
+                            current_url = str(page.url or "")
+                            if (
+                                _has_valid_vk_remixsid(cookies)
+                                and not _is_vk_login_url(current_url)
+                                and ("vk.com" in current_url or "vk.ru" in current_url)
+                            ):
+                                _save_storage_state_atomic(ctx, _vk_state_path())
+                                with self._lock:
+                                    self._state = "authenticated"
+                                    self._error = ""
+                                    self._qr_png = None
+                                logger.info("VK QR login succeeded and storage state saved")
+                                return
+
+                            if now - last_shot >= 2.5:
+                                png = self._capture_qr(page)
+                                if png:
+                                    with self._lock:
+                                        self._qr_png = png
+                                        self._state = "waiting_qr"
+                                last_shot = now
+
+                            page.wait_for_timeout(1500)
+
+                        with self._lock:
+                            self._state = "cancelled"
+                            self._qr_png = None
+                    finally:
+                        try:
+                            page.close()
+                        except Exception:
+                            pass
+                        if owns_ctx:
+                            try:
+                                ctx.close()
+                            except Exception:
+                                pass
+        except Exception as exc:
+            logger.exception("VK QR login failed: %s", exc)
+            with self._lock:
+                self._state = "error"
+                self._error = f"{type(exc).__name__}: {str(exc)[:180]}"
+                self._qr_png = None
+
+
+_VK_LOGIN_MGR = _VKLoginManager()
+
+_VK_PLAYLIST_FETCH_JS = """
+async ({ownerId, playlistId, accessHash, maxPages}) => {
+  const decodeHtml = (s) => {
+    const el = document.createElement('textarea');
+    el.innerHTML = String(s || '');
+    return el.value;
+  };
+  const parsePayload = (raw) => {
+    const cleaned = raw.startsWith('<!--') ? raw.slice(4) : raw;
+    const obj = JSON.parse(cleaned);
+    return obj && Array.isArray(obj.payload) ? obj.payload : [];
+  };
+  const postAl = async (act, fields) => {
+    const body = new URLSearchParams(fields);
+    const resp = await fetch(`/al_audio.php?act=${act}`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+        'X-Requested-With': 'XMLHttpRequest',
+      },
+      body: body.toString(),
+    });
+    const text = await resp.text();
+    return parsePayload(text);
+  };
+
+  let offset = 0;
+  let title = '';
+  let totalCount = 0;
+  const seen = new Set();
+  const rows = [];
+
+  for (let page = 0; page < maxPages; page++) {
+    const payload = await postAl('load_section', {
+      al: '1',
+      type: 'playlist',
+      owner_id: ownerId,
+      playlist_id: playlistId,
+      access_hash: accessHash || '',
+      from_id: '',
+      offset: String(offset),
+      is_loading_all: '1',
+      is_preload: '0',
+      context: '',
+      claim: '0',
+      ref: '',
+    });
+    const code = String(payload[0]);
+    if (code === '3') {
+      return {error: 'vk_session_expired', code};
+    }
+    const block = payload[1] && payload[1][0] && payload[1][0];
+    if (!block || typeof block !== 'object') {
+      return {error: 'unexpected_payload', code};
+    }
+    if (!title && block.title) title = decodeHtml(block.title);
+    if (block.totalCount) totalCount = Number(block.totalCount) || totalCount;
+    const list = Array.isArray(block.list) ? block.list : [];
+    if (list.length === 0) break;
+
+    let added = 0;
+    for (const s of list) {
+      if (!Array.isArray(s) || s.length < 6) continue;
+      const aid = String(s[0]);
+      const oid = String(s[1]);
+      const key = `${oid}_${aid}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const hashes = String(s[13] || '').split('/');
+      const fullId = hashes.length >= 6 && hashes[2] && hashes[5]
+        ? `${oid}_${aid}_${hashes[2]}_${hashes[5]}`
+        : key;
+      rows.push({
+        id: aid,
+        owner_id: oid,
+        full_id: fullId,
+        url: String(s[2] || ''),
+        title: decodeHtml(s[3] || 'Untitled'),
+        artist: decodeHtml(s[4] || 'Unknown Artist'),
+        duration: Number(s[5]) || 0,
+      });
+      added++;
+    }
+
+    const nextOffset = Number(block.nextOffset);
+    const hasMore = Boolean(block.hasMore);
+    if (!hasMore && totalCount > 0 && rows.length >= totalCount) break;
+    if (Number.isFinite(nextOffset) && nextOffset > offset) {
+      offset = nextOffset;
+    } else if (added > 0 && list.length >= 10) {
+      offset += list.length;
+    } else {
+      break;
+    }
+  }
+
+  const missing = rows.filter((r) => !r.url || r.url.includes('audio_api_unavailable'));
+  for (let i = 0; i < missing.length; i += 10) {
+    const chunk = missing.slice(i, i + 10);
+    const ids = chunk.map((r) => r.full_id).join(',');
+    const payload = await postAl('reload_audios', {
+      al: '1',
+      act: 'reload_audios',
+      audio_ids: ids,
+    });
+    const list = payload[1] && Array.isArray(payload[1][0]) ? payload[1][0] : [];
+    const byKey = new Map();
+    for (const s of list) {
+      if (Array.isArray(s) && s.length >= 3) {
+        byKey.set(`${String(s[1])}_${String(s[0])}`, String(s[2] || ''));
+      }
+    }
+    for (const row of chunk) {
+      const updated = byKey.get(`${row.owner_id}_${row.id}`);
+      if (updated) row.url = updated;
+    }
+  }
+
+  const userId = Number((window.vk && window.vk.id) || 0) || 0;
+  return {
+    ok: true,
+    title,
+    total_count: totalCount || rows.length,
+    user_id: userId,
+    tracks: rows.map(({full_id, ...rest}) => rest),
+  };
+}
+"""
+
+
+def fetch_vk_playlist(
+    owner_id: Any,
+    playlist_id: Any,
+    *,
+    access_hash: str = "",
+    proxy_url: str = "",
+    timeout_s: float = 90.0,
+) -> dict[str, Any]:
+    owner, pl_id, ahash = validate_vk_playlist_params(owner_id, playlist_id, access_hash)
+    state_path = _vk_state_path()
+    if not _VK_LOGIN_MGR.has_saved_session():
+        return {"ok": False, "error": "vk_not_authenticated", "http_status": 401}
+
+    playlist_url = f"https://vk.com/music/playlist/{owner}_{pl_id}"
+    if ahash:
+        playlist_url = f"{playlist_url}_{ahash}"
+
+    browser_cls, engine_name, kwargs = _browser_kwargs(proxy_url)
+    clamped = max(20.0, min(180.0, float(timeout_s)))
+    nav_timeout_ms = int(min(45.0, clamped - 10.0) * 1000)
+
+    logger.info("Fetching VK playlist %s_%s via camoucat (%s)", owner, pl_id, engine_name)
+    with _BROWSER_LOCK:
+        with browser_cls(**kwargs) as browser:
+            ctx, page, owns_ctx = _open_context_and_page(browser, state_path=state_path)
+            try:
+                page.goto(playlist_url, wait_until="domcontentloaded", timeout=nav_timeout_ms)
+                page.wait_for_timeout(2000)
+                cookies = ctx.cookies()
+                if _is_vk_login_url(str(page.url or "")) or not _has_valid_vk_remixsid(cookies):
+                    return {"ok": False, "error": "vk_session_expired", "http_status": 401}
+
+                # Persist refreshed slogin cookies without leaking them.
+                _save_storage_state_atomic(ctx, state_path)
+
+                raw_result = page.evaluate(
+                    _VK_PLAYLIST_FETCH_JS,
+                    {
+                        "ownerId": owner,
+                        "playlistId": pl_id,
+                        "accessHash": ahash,
+                        "maxPages": 20,
+                    },
+                )
+                if not isinstance(raw_result, dict) or raw_result.get("error"):
+                    err = str((raw_result or {}).get("error") or "playlist_fetch_failed")
+                    http_status = 401 if err == "vk_session_expired" else 502
+                    return {"ok": False, "error": err, "http_status": http_status}
+
+                user_id = int(raw_result.get("user_id") or 0)
+                tracks: list[dict[str, Any]] = []
+                for item in raw_result.get("tracks") or []:
+                    if not isinstance(item, dict):
+                        continue
+                    url = decode_vk_audio_url(str(item.get("url") or ""), user_id)
+                    if not url or "audio_api_unavailable" in url:
+                        continue
+                    path_lower = urllib.parse.urlsplit(url).path.lower()
+                    tracks.append(
+                        {
+                            "owner_id": str(item.get("owner_id") or ""),
+                            "id": str(item.get("id") or ""),
+                            "artist": str(item.get("artist") or "Unknown Artist").strip(),
+                            "title": str(item.get("title") or "Untitled").strip(),
+                            "duration": int(item.get("duration") or 0),
+                            "url": url,
+                            "is_hls": ".m3u8" in path_lower,
+                        }
+                    )
+                logger.info(
+                    "Resolved VK playlist %s_%s title=%r total=%s playable=%s",
+                    owner,
+                    pl_id,
+                    raw_result.get("title") or "",
+                    raw_result.get("total_count") or 0,
+                    len(tracks),
+                )
+                return {
+                    "ok": True,
+                    "title": str(raw_result.get("title") or ""),
+                    "total_count": int(raw_result.get("total_count") or len(tracks)),
+                    "tracks": tracks,
+                }
+            finally:
+                try:
+                    page.close()
+                except Exception:
+                    pass
+                if owns_ctx:
+                    try:
+                        ctx.close()
+                    except Exception:
+                        pass
+
+
 class CamoucatHandler(BaseHTTPRequestHandler):
     auth_token: str = ""
 
@@ -446,41 +1048,113 @@ class CamoucatHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    def _send_bytes(self, code: int, data: bytes, content_type: str) -> None:
+        self.send_response(code)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
     def _is_authorized(self) -> bool:
         if not self.auth_token:
             return True
         provided = (self.headers.get("X-Camoucat-Token") or "").strip()
         return hmac.compare_digest(provided, self.auth_token)
 
+    def _read_json_body(self) -> tuple[dict[str, Any] | None, tuple[int, str] | None]:
+        try:
+            length = int(self.headers.get("Content-Length") or "0")
+        except ValueError:
+            return None, (400, "invalid_content_length")
+        if length <= 0 or length > _MAX_BODY_BYTES:
+            return None, (400, "invalid_body_size")
+        try:
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+        except Exception:
+            return None, (400, "invalid_json")
+        if not isinstance(body, dict):
+            return None, (400, "body_must_be_object")
+        return body, None
+
     def do_GET(self) -> None:
-        if self.path.split("?", 1)[0] == "/health":
+        route = self.path.split("?", 1)[0]
+        if route == "/health":
             self._send_json(200, {"ok": True, "engine": "camoucat"})
+            return
+        if route == "/vk/status":
+            if not self._is_authorized():
+                self._send_json(401, {"error": "unauthorized"})
+                return
+            self._send_json(200, _VK_LOGIN_MGR.status())
+            return
+        if route == "/vk/qr-login/qr.png":
+            if not self._is_authorized():
+                self._send_json(401, {"error": "unauthorized"})
+                return
+            png = _VK_LOGIN_MGR.qr_png()
+            if not png:
+                self._send_json(404, {"error": "qr_not_ready"})
+                return
+            self._send_bytes(200, png, "image/png")
             return
         self._send_json(404, {"error": "not_found"})
 
     def do_POST(self) -> None:
-        if self.path.split("?", 1)[0] != "/fetch":
-            self._send_json(404, {"error": "not_found"})
-            return
+        route = self.path.split("?", 1)[0]
         if not self._is_authorized():
             self._send_json(401, {"error": "unauthorized"})
             return
-        try:
-            length = int(self.headers.get("Content-Length") or "0")
-        except ValueError:
-            self._send_json(400, {"error": "invalid_content_length"})
+        if route == "/vk/qr-login/start":
+            body, _ = self._read_json_body()
+            body = body or {}
+            proxy_url = str(body.get("proxy_url") or "").strip()
+            try:
+                timeout_s = float(body.get("timeout_s") or 180.0)
+            except (TypeError, ValueError):
+                timeout_s = 180.0
+            self._send_json(200, _VK_LOGIN_MGR.start(proxy_url=proxy_url, timeout_s=timeout_s))
             return
-        if length <= 0 or length > _MAX_BODY_BYTES:
-            self._send_json(400, {"error": "invalid_body_size"})
+        if route == "/vk/qr-login/cancel":
+            _VK_LOGIN_MGR.cancel()
+            self._send_json(200, {"ok": True})
             return
-        try:
-            body = json.loads(self.rfile.read(length).decode("utf-8"))
-        except Exception:
-            self._send_json(400, {"error": "invalid_json"})
+        if route == "/vk/playlist":
+            body, err = self._read_json_body()
+            if err is not None:
+                self._send_json(err[0], {"error": err[1]})
+                return
+            assert body is not None
+            try:
+                timeout_s = float(body.get("timeout_s") or 90.0)
+            except (TypeError, ValueError):
+                timeout_s = 90.0
+            try:
+                result = fetch_vk_playlist(
+                    body.get("owner_id"),
+                    body.get("playlist_id"),
+                    access_hash=str(body.get("access_hash") or ""),
+                    proxy_url=str(body.get("proxy_url") or "").strip(),
+                    timeout_s=timeout_s,
+                )
+            except ValueError as exc:
+                self._send_json(400, {"error": str(exc)})
+                return
+            except Exception as exc:
+                logger.exception("VK playlist fetch error: %s", exc)
+                self._send_json(502, {"error": f"{type(exc).__name__}: {str(exc)[:200]}"})
+                return
+            status_code = int(result.pop("http_status", 200))
+            self._send_json(status_code, result)
             return
-        if not isinstance(body, dict):
-            self._send_json(400, {"error": "body_must_be_object"})
+        if route != "/fetch":
+            self._send_json(404, {"error": "not_found"})
             return
+        body, err = self._read_json_body()
+        if err is not None:
+            self._send_json(err[0], {"error": err[1]})
+            return
+        assert body is not None
         target_url = str(body.get("url") or "").strip()
         proxy_url = str(body.get("proxy_url") or "").strip()
         try:
