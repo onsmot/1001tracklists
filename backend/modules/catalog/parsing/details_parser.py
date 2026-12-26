@@ -216,6 +216,63 @@ def extract_media_sources(soup: Any, raw_html: str) -> list[MediaSource]:
     return sources
 
 
+def _extract_row_cue_seconds(soup: Any, row: Any, idx: int) -> int | None:
+    row_id = str(row.get("id") or "")
+    pos_id = str(row.get("data-id") or "")
+    input_candidates = [
+        row.select_one(
+            'input[id$="_cue_seconds"], input[id*="cue_seconds"], input[name*="cue_seconds"]'
+        ),
+        soup.select_one(f"#{row_id}_cue_seconds") if row_id else None,
+        soup.select_one(f"#tlp{pos_id}_cue_seconds") if pos_id else None,
+        soup.select_one(f"#tlp{idx}_cue_seconds"),
+    ]
+    cue_from_input: int | None = None
+    for inp in input_candidates:
+        if not inp:
+            continue
+        val = (
+            inp.get("value")
+            if inp.get("value") is not None
+            else inp.get("data-value")
+        )
+        if val is None or str(val).strip() == "":
+            continue
+        try:
+            n = int(float(str(val).strip()))
+        except ValueError:
+            continue
+        if n >= 0:
+            cue_from_input = n
+            break
+
+    if cue_from_input is None:
+        row_cue_sec = row.get("data-cue-seconds")
+        if row_cue_sec and re.fullmatch(r"\d+", str(row_cue_sec).strip()):
+            cue_from_input = int(str(row_cue_sec).strip())
+
+    cue_from_text = parse_cue_text_to_seconds(str(row.get("data-cue") or ""))
+    if cue_from_text is None:
+        for cue_node in row.select(
+            '.cueValueField, [id$="_cue"], [id$="_cue_value"], .cue, .bCue, [data-cue]'
+        ):
+            candidate = (
+                cue_node.get("data-cue")
+                or cue_node.get("value")
+                or clean_text(cue_node.get_text(" ", strip=True))
+            )
+            parsed_cue = parse_cue_text_to_seconds(str(candidate or ""))
+            if parsed_cue is not None:
+                cue_from_text = parsed_cue
+                break
+
+    if cue_from_text is not None and cue_from_text > 0:
+        return cue_from_text
+    if cue_from_input is not None and cue_from_input > 0:
+        return cue_from_input
+    return cue_from_text if cue_from_text is not None else cue_from_input
+
+
 def parse_tracklist_details_html(html: str, source_url: str) -> TracklistDetails:
     """Parse full tracklist metadata, cue points, tracks, and media links from HTML.
 
@@ -294,68 +351,10 @@ def parse_tracklist_details_html(html: str, source_url: str) -> TracklistDetails
     raw_tracks: list[TrackItem] = []
 
     for idx, row in enumerate(rows):
-        row_id = str(row.get("id") or "")
-        pos_id = str(row.get("data-id") or "")
         pos_node = row.select_one('[id$="_tracknumber_value"]')
-        pos_text = (
-            clean_text(pos_node.get_text(" ", strip=True))
-            if pos_node and clean_text(pos_node.get_text(" ", strip=True))
-            else f"{idx + 1:02d}"
-        )
-
-        input_candidates = [
-            row.select_one(
-                'input[id$="_cue_seconds"], input[id*="cue_seconds"], input[name*="cue_seconds"]'
-            ),
-            soup.select_one(f"#{row_id}_cue_seconds") if row_id else None,
-            soup.select_one(f"#tlp{pos_id}_cue_seconds") if pos_id else None,
-            soup.select_one(f"#tlp{idx}_cue_seconds"),
-        ]
-        cue_from_input: int | None = None
-        for inp in input_candidates:
-            if not inp:
-                continue
-            val = (
-                inp.get("value")
-                if inp.get("value") is not None
-                else inp.get("data-value")
-            )
-            if val is not None and str(val).strip() != "":
-                try:
-                    n = int(float(str(val).strip()))
-                    if n >= 0:
-                        cue_from_input = n
-                        break
-                except ValueError:
-                    pass
-        if cue_from_input is None:
-            row_cue_sec = row.get("data-cue-seconds")
-            if row_cue_sec and re.fullmatch(r"\d+", str(row_cue_sec).strip()):
-                cue_from_input = int(str(row_cue_sec).strip())
-
-        cue_from_text = parse_cue_text_to_seconds(str(row.get("data-cue") or ""))
-        if cue_from_text is None:
-            for cue_node in row.select(
-                '.cueValueField, [id$="_cue"], [id$="_cue_value"], .cue, .bCue, [data-cue]'
-            ):
-                candidate = (
-                    cue_node.get("data-cue")
-                    or cue_node.get("value")
-                    or clean_text(cue_node.get_text(" ", strip=True))
-                )
-                parsed_cue = parse_cue_text_to_seconds(str(candidate or ""))
-                if parsed_cue is not None:
-                    cue_from_text = parsed_cue
-                    break
-
-        if cue_from_text is not None and cue_from_text > 0:
-            raw_cue_num: int | None = cue_from_text
-        elif cue_from_input is not None and cue_from_input > 0:
-            raw_cue_num = cue_from_input
-        elif cue_from_text is not None:
-            raw_cue_num = cue_from_text
-        else:
-            raw_cue_num = cue_from_input
+        pos_val = clean_text(pos_node.get_text(" ", strip=True)) if pos_node else ""
+        pos_text = pos_val or f"{idx + 1:02d}"
+        raw_cue_num = _extract_row_cue_seconds(soup, row, idx)
 
         name_meta = row.select_one('meta[itemprop="name"]')
         track_name = (

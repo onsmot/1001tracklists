@@ -344,6 +344,114 @@ def _fetch_html_via_sidecar(
     return status, final_url, html
 
 
+def _log_challenge_diag(
+    label: str,
+    page: Any,
+    *,
+    status: int,
+    final_url: str,
+    html: str,
+    clicks_done: int,
+) -> None:
+    _, raw_cookies = _extract_cookies_dict(page)
+    diag = diagnose_challenge_html(status, html, cookies=raw_cookies)
+    logger.warning(
+        "%s on %s: type=%s status=%s title=%r len=%s cf_clearance=%s iframe=%s clicks=%s",
+        label,
+        final_url,
+        diag["challenge_type"],
+        diag["status"],
+        diag["title"],
+        diag["html_len"],
+        diag["has_cf_clearance"],
+        diag["has_turnstile_iframe"],
+        clicks_done,
+    )
+
+
+def _poll_until_resolved(
+    page: Any,
+    *,
+    initial_status: int,
+    initial_url: str,
+    latest_status: list[int],
+    hard_deadline: float,
+    proxy_url: str,
+) -> tuple[int, str, str]:
+    status = initial_status
+    final_url = initial_url
+    html = ""
+    clicks_done = 0
+    next_click_at = 0.0
+
+    while True:
+        # Always read fresh content — never act on html captured
+        # before a blocking click or wait_for_timeout.
+        try:
+            new_html = page.content()
+            new_url = str(page.url or final_url)
+        except Exception as exc:
+            if _is_fatal_page_error(exc):
+                return status, final_url, html
+            remaining = hard_deadline - time.monotonic()
+            if remaining <= 0:
+                return status, final_url, html
+            time.sleep(min(1.5, remaining))
+            continue
+
+        html = new_html
+        final_url = new_url
+        if isinstance(latest_status[0], int):
+            status = latest_status[0]
+
+        if _has_resolved_tracklist(html):
+            cookies_dict, _ = _extract_cookies_dict(page)
+            user_agent = _extract_user_agent(page)
+            _save_browser_session_cookies(
+                cookies=cookies_dict,
+                user_agent=user_agent,
+                proxy_url=proxy_url,
+            )
+            return 200, final_url, html
+
+        if "limited due to overuse" in html.lower():
+            _log_challenge_diag(
+                "Blocked",
+                page,
+                status=status,
+                final_url=final_url,
+                html=html,
+                clicks_done=clicks_done,
+            )
+            return status, final_url, html
+
+        now = time.monotonic()
+        if now >= hard_deadline:
+            _log_challenge_diag(
+                "Timeout",
+                page,
+                status=status,
+                final_url=final_url,
+                html=html,
+                clicks_done=clicks_done,
+            )
+            return status, final_url, html
+
+        # Interactive Turnstile may render late or reset after a PoW pass.
+        if clicks_done < _MAX_TURNSTILE_CLICKS and now >= next_click_at:
+            remaining_ms = int(max(0.0, hard_deadline - now) * 1000)
+            attempted = _try_click_turnstile(page, wait_ms=min(3000, remaining_ms))
+            clicks_done += int(attempted)
+            next_click_at = time.monotonic() + (
+                _CLICK_RETRY_INTERVAL_S if attempted else 2.0
+            )
+
+        remaining = hard_deadline - time.monotonic()
+        if remaining <= 0:
+            return status, final_url, html
+        page.wait_for_timeout(min(1500, int(remaining * 1000)))
+
+
 def fetch_html_with_browser(
     target_url: str,
     *,
@@ -424,95 +532,14 @@ def fetch_html_with_browser(
                 )
                 status = int(resp.status) if resp is not None else 200
                 latest_status[0] = status
-                final_url = str(page.url or target_url)
-                html = ""
-                clicks_done = 0
-                next_click_at = 0.0
-
-                while True:
-                    # Always read fresh content — never act on html captured
-                    # before a blocking click or wait_for_timeout.
-                    try:
-                        new_html = page.content()
-                        new_url = str(page.url or final_url)
-                    except Exception as exc:
-                        if _is_fatal_page_error(exc):
-                            return status, final_url, html
-                        remaining = hard_deadline - time.monotonic()
-                        if remaining <= 0:
-                            return status, final_url, html
-                        time.sleep(min(1.5, remaining))
-                        continue
-
-                    html = new_html
-                    final_url = new_url
-                    if isinstance(latest_status[0], int):
-                        status = latest_status[0]
-
-                    if _has_resolved_tracklist(html):
-                        cookies_dict, _ = _extract_cookies_dict(page)
-                        user_agent = _extract_user_agent(page)
-                        _save_browser_session_cookies(
-                            cookies=cookies_dict,
-                            user_agent=user_agent,
-                            proxy_url=proxy_url,
-                        )
-                        return 200, final_url, html
-
-                    if "limited due to overuse" in html.lower():
-                        _, raw_cookies = _extract_cookies_dict(page)
-                        diag = diagnose_challenge_html(
-                            status, html, cookies=raw_cookies
-                        )
-                        logger.warning(
-                            "Blocked on %s: type=%s status=%s title=%r len=%s cf_clearance=%s iframe=%s clicks=%s",
-                            final_url,
-                            diag["challenge_type"],
-                            diag["status"],
-                            diag["title"],
-                            diag["html_len"],
-                            diag["has_cf_clearance"],
-                            diag["has_turnstile_iframe"],
-                            clicks_done,
-                        )
-                        return status, final_url, html
-
-                    now = time.monotonic()
-                    if now >= hard_deadline:
-                        _, raw_cookies = _extract_cookies_dict(page)
-                        diag = diagnose_challenge_html(
-                            status, html, cookies=raw_cookies
-                        )
-                        logger.warning(
-                            "Timeout on %s: type=%s status=%s title=%r len=%s cf_clearance=%s iframe=%s clicks=%s",
-                            final_url,
-                            diag["challenge_type"],
-                            diag["status"],
-                            diag["title"],
-                            diag["html_len"],
-                            diag["has_cf_clearance"],
-                            diag["has_turnstile_iframe"],
-                            clicks_done,
-                        )
-                        return status, final_url, html
-
-                    # Interactive Turnstile may render late or reset after a PoW pass.
-                    if clicks_done < _MAX_TURNSTILE_CLICKS and now >= next_click_at:
-                        remaining_ms = int(max(0.0, hard_deadline - now) * 1000)
-                        attempted = _try_click_turnstile(
-                            page, wait_ms=min(3000, remaining_ms)
-                        )
-                        if attempted:
-                            clicks_done += 1
-                            next_click_at = time.monotonic() + _CLICK_RETRY_INTERVAL_S
-                        else:
-                            # If widget isn't visible yet, check again on a later poll.
-                            next_click_at = time.monotonic() + 2.0
-
-                    remaining = hard_deadline - time.monotonic()
-                    if remaining <= 0:
-                        return status, final_url, html
-                    page.wait_for_timeout(min(1500, int(remaining * 1000)))
+                return _poll_until_resolved(
+                    page,
+                    initial_status=status,
+                    initial_url=str(page.url or target_url),
+                    latest_status=latest_status,
+                    hard_deadline=hard_deadline,
+                    proxy_url=proxy_url,
+                )
             finally:
                 try:
                     page.close()

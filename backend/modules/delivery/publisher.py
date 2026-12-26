@@ -48,9 +48,10 @@ def _send_audio_parts(
     performer: str,
     duration_seconds: int,
     caption_for_part: Callable[[int, str], str],
+    reply_to_first_id: int | None = None,
     mtproto: dict[str, Any] | None,
     on_session_updated: Callable[[str], None] | None,
-    on_progress: Callable[[str], None] | None,
+    on_progress: Callable[[str], None] | None = None,
 ) -> int:
     """Upload one or more audio parts and return the first message ID (or 0)."""
     first_msg_id = 0
@@ -66,6 +67,7 @@ def _send_audio_parts(
             performer=performer,
             duration_seconds=duration_seconds,
             caption=caption_for_part(idx, part_title),
+            reply_to_id=reply_to_first_id if idx == 0 else None,
             part_index=idx,
             total_parts=total,
             mtproto=mtproto,
@@ -99,24 +101,32 @@ def _try_send_comment(
     anchor_id: int,
     tracklist_html: str,
     wait_for_forward: Callable[[int], tuple[int, int] | None],
+    warnings: list[str] | None = None,
+    label: str = "post",
 ) -> TelegramTracklistTarget | None:
     if not tracklist_html or not anchor_id:
         return None
     if not linked_chat_id:
         inc_telegram_comment_dropped("no_linked_chat")
-        logger.warning(
-            "Comment for post %s skipped: channel has no linked discussion chat (linked_chat_id=None)",
-            anchor_id,
+        msg = (
+            f"Comment for {label} ({anchor_id}) skipped: "
+            "channel has no linked discussion chat (linked_chat_id=None)"
         )
+        if warnings is not None:
+            warnings.append(msg)
+        logger.warning("%s", msg)
         return None
     forwarded = wait_for_forward(anchor_id)
     if not forwarded:
         inc_telegram_forward_timeout()
         inc_telegram_comment_dropped("no_forward_id")
-        logger.warning(
-            "Timed out waiting for Telegram auto-forward for post %s — tracklist comment skipped",
-            anchor_id,
+        msg = (
+            f"Timed out waiting for Telegram auto-forward for {label} ({anchor_id}) "
+            "— tracklist comment skipped"
         )
+        if warnings is not None:
+            warnings.append(msg)
+        logger.warning("%s", msg)
         return None
     d_chat, d_msg = forwarded
     try:
@@ -124,12 +134,10 @@ def _try_send_comment(
     except Exception as exc:
         reason = _classify_comment_error(exc)
         inc_telegram_comment_dropped(reason)
-        logger.warning(
-            "Failed to send comment (%s, reason=%s): %s",
-            d_chat,
-            reason,
-            exc,
-        )
+        msg = f"Failed to send comment for {label} ({d_chat}, reason={reason}): {exc}"
+        if warnings is not None:
+            warnings.append(msg)
+        logger.warning("%s", msg)
         return None
 
 
@@ -521,6 +529,7 @@ def attach_audio_to_published_post(
             "channelId": target_channel,
             "audioMessageId": record.telegram_audio_message_id,
             "tracklistTarget": record.telegram_tracklist_target,
+            "warnings": [],
         }
 
     numeric_channel_id, linked_chat_id = fetch_channel_chat_info(token, target_channel)
@@ -555,52 +564,34 @@ def attach_audio_to_published_post(
             final_tracklist = compacted
             use_caption = True
 
-    first_audio_msg_id = 0
-    for idx, ap in enumerate(audio_paths):
-        part_title = (
-            f"{details.set_title} (Part {idx + 1}/{len(audio_paths)})"
-            if len(audio_paths) > 1
-            else details.set_title
+    first_caption = (
+        ""
+        if is_photo_mode
+        else (
+            final_tracklist
+            if use_caption
+            else truncate_telegram_html(full_caption_html, 1024)
         )
-        if idx == 0:
-            cap = (
-                ""
-                if is_photo_mode
-                else (
-                    final_tracklist
-                    if use_caption
-                    else truncate_telegram_html(full_caption_html, 1024)
-                )
-            )
-        else:
-            cap = part_title
-        reply_id = (
-            (record.telegram_photo_message_id or record.telegram_message_id or None)
-            if idx == 0
-            else None
-        )
-        msg_id = _send_single_audio(
-            token=token,
-            channel_id=target_channel,
-            audio_path=ap,
-            thumb_path=thumb_path,
-            title=part_title,
-            performer=details.performer,
-            duration_seconds=duration_seconds,
-            caption=cap,
-            reply_to_id=reply_id,
-            part_index=idx,
-            total_parts=len(audio_paths),
-            mtproto=mtproto,
-            on_session_updated=on_session_updated,
-        )
-        if idx == 0:
-            first_audio_msg_id = msg_id
+    )
+    first_audio_msg_id = _send_audio_parts(
+        token=token,
+        channel_id=target_channel,
+        audio_paths=audio_paths,
+        thumb_path=thumb_path,
+        set_title=details.set_title,
+        performer=details.performer,
+        duration_seconds=duration_seconds,
+        caption_for_part=lambda idx, pt: first_caption if idx == 0 else pt,
+        reply_to_first_id=(
+            record.telegram_photo_message_id or record.telegram_message_id or None
+        ),
+        mtproto=mtproto,
+        on_session_updated=on_session_updated,
+    )
 
     warnings: list[str] = []
     next_target = record.telegram_tracklist_target
     if is_photo_mode and first_audio_msg_id:
-        # 1) Update original cover caption: replace "Аудио пока нет..." with clickable link to the new audio.
         link_channel = channel_id if channel_id.startswith("@") else numeric_channel_id
         audio_url = build_telegram_message_url(link_channel, first_audio_msg_id)
         if record.telegram_photo_message_id and audio_url:
@@ -626,7 +617,6 @@ def attach_audio_to_published_post(
                     warnings.append(msg)
                     logger.warning("%s", msg)
 
-        # 2) Duplicate tracklist + 1001Tracklists link into the new audio's comments WITHOUT deleting cover comment.
         if tracklist_html:
             if not linked_chat_id:
                 inc_telegram_comment_dropped("no_linked_chat")
@@ -645,31 +635,19 @@ def attach_audio_to_published_post(
                 warnings.append(msg)
                 logger.warning("%s", msg)
             else:
-                forwarded = forward_resolver(numeric_channel_id, first_audio_msg_id)
-                if forwarded:
-                    d_chat, d_msg = forwarded
-                    try:
-                        next_target = _send_comment_chunks(
-                            token, d_chat, d_msg, tracklist_html
-                        )
-                    except Exception as exc:
-                        reason = _classify_comment_error(exc)
-                        inc_telegram_comment_dropped(reason)
-                        msg = (
-                            f"Failed to duplicate comment for audio "
-                            f"({d_chat}, reason={reason}): {exc}"
-                        )
-                        warnings.append(msg)
-                        logger.warning("%s", msg)
-                else:
-                    inc_telegram_forward_timeout()
-                    inc_telegram_comment_dropped("no_forward_id")
-                    msg = (
-                        f"Timed out waiting for auto-forward for late audio "
-                        f"({first_audio_msg_id}) — comment not sent."
-                    )
-                    warnings.append(msg)
-                    logger.warning("%s", msg)
+                sent_target = _try_send_comment(
+                    token=token,
+                    linked_chat_id=linked_chat_id,
+                    anchor_id=first_audio_msg_id,
+                    tracklist_html=tracklist_html,
+                    wait_for_forward=lambda mid: forward_resolver(
+                        numeric_channel_id, mid
+                    ),
+                    warnings=warnings,
+                    label="late audio",
+                )
+                if sent_target is not None:
+                    next_target = sent_target
     elif use_caption and first_audio_msg_id:
         if (
             record.telegram_tracklist_target

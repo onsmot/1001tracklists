@@ -86,6 +86,19 @@ _SOURCE_LINK_LINE_RE = re.compile(r'^<a\s+href="[^"]+">1001Tracklists</a>$', re.
 _TRACKLIST_HEADER_RE = re.compile(r"^(?:<b>)?Треклист:(?:</b>)?$", re.I)
 
 
+def _parse_html_tag_token(token: str) -> tuple[str, bool, bool] | None:
+    """Return ``(tag_name, is_close, is_self_closing)`` for an HTML tag token, else ``None``."""
+    if not (token.startswith("<") and token.endswith(">")):
+        return None
+    tag_m = _HTML_TAG_NAME_RE.match(token)
+    if not tag_m:
+        return None
+    is_close = bool(tag_m.group(1))
+    tag_name = tag_m.group(2).lower()
+    is_self = tag_m.group(3).rstrip().endswith("/") or tag_name in _VOID_HTML_TAGS
+    return tag_name, is_close, is_self
+
+
 def truncate_telegram_html(text: str, max_len: int = 1024) -> str:
     """Truncate Telegram HTML without splitting tags/entities or leaving unclosed tags."""
     if not text or max_len <= 0:
@@ -102,44 +115,39 @@ def truncate_telegram_html(text: str, max_len: int = 1024) -> str:
 
     for match in _HTML_TOKEN_RE.finditer(text):
         token = match.group(0)
-        if token.startswith("<") and token.endswith(">"):
-            tag_m = _HTML_TAG_NAME_RE.match(token)
-            if not tag_m:
-                if used + len(token) + _closing_len(open_tags) > max_len:
-                    break
-                out.append(token)
-                used += len(token)
-                continue
-            is_close = bool(tag_m.group(1))
-            tag_name = tag_m.group(2).lower()
-            is_self = tag_m.group(3).rstrip().endswith("/") or tag_name in _VOID_HTML_TAGS
-            if is_close:
-                if tag_name in open_tags:
-                    # Only emit closing tag if we have room; it reduces future closing cost
-                    idx = len(open_tags) - 1 - open_tags[::-1].index(tag_name)
-                    new_stack = open_tags[:idx]
-                    if used + len(token) + _closing_len(new_stack) <= max_len:
-                        out.append(token)
-                        used += len(token)
-                        open_tags.pop(idx)
-                continue
-            if is_self:
-                if used + len(token) + _closing_len(open_tags) > max_len:
-                    break
-                out.append(token)
-                used += len(token)
-                continue
-            next_stack = [*open_tags, tag_name]
-            if used + len(token) + _closing_len(next_stack) > max_len:
-                break
-            out.append(token)
-            used += len(token)
-            open_tags = next_stack
-        else:
+        parsed = _parse_html_tag_token(token)
+        if parsed is None:
             if used + len(token) + _closing_len(open_tags) > max_len:
                 break
             out.append(token)
             used += len(token)
+            continue
+
+        tag_name, is_close, is_self = parsed
+        if is_close:
+            if tag_name not in open_tags:
+                continue
+            idx = len(open_tags) - 1 - open_tags[::-1].index(tag_name)
+            new_stack = open_tags[:idx]
+            if used + len(token) + _closing_len(new_stack) <= max_len:
+                out.append(token)
+                used += len(token)
+                open_tags.pop(idx)
+            continue
+
+        if is_self:
+            if used + len(token) + _closing_len(open_tags) > max_len:
+                break
+            out.append(token)
+            used += len(token)
+            continue
+
+        next_stack = [*open_tags, tag_name]
+        if used + len(token) + _closing_len(next_stack) > max_len:
+            break
+        out.append(token)
+        used += len(token)
+        open_tags = next_stack
 
     for tag in reversed(open_tags):
         out.append(f"</{tag}>")
@@ -413,15 +421,15 @@ def _split_long_html_line(line: str, max_len: int) -> list[str]:
     def _track_tags(tok_slice: list[str]) -> list[tuple[str, str]]:
         stack: list[tuple[str, str]] = []
         for t in tok_slice:
-            if t.startswith("<") and t.endswith(">"):
-                m = _HTML_TAG_NAME_RE.match(t)
-                if m:
-                    name = m.group(2).lower()
-                    if m.group(1):
-                        if stack and stack[-1][0] == name:
-                            stack.pop()
-                    elif name not in {"br"} and not t.endswith("/>"):
-                        stack.append((name, t))
+            parsed = _parse_html_tag_token(t)
+            if parsed is None:
+                continue
+            name, is_close, is_self = parsed
+            if is_close:
+                if stack and stack[-1][0] == name:
+                    stack.pop()
+            elif not is_self:
+                stack.append((name, t))
         return stack
 
     def _flush_slice(head: list[str], tail: list[str]) -> None:
@@ -436,15 +444,9 @@ def _split_long_html_line(line: str, max_len: int) -> list[str]:
         cur_len = sum(len(t) for t in cur)
 
     for tok in tokens:
-        tag_name = ""
-        is_open = False
-        is_close = False
-        if tok.startswith("<") and tok.endswith(">"):
-            m = _HTML_TAG_NAME_RE.match(tok)
-            if m:
-                tag_name = m.group(2).lower()
-                is_close = bool(m.group(1))
-                is_open = not is_close and tag_name not in {"br"} and not tok.endswith("/>")
+        parsed_tok = _parse_html_tag_token(tok)
+        is_close = parsed_tok[1] if parsed_tok else False
+        is_open = (parsed_tok is not None) and (not is_close) and (not parsed_tok[2])
 
         tentative_tags = _track_tags(cur + [tok])
         reserved_close = len(_closing_suffix(tentative_tags))

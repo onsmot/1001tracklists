@@ -777,6 +777,99 @@ class ScraperClient:
             self.hourly_budget_wait_seconds(),
         )
 
+    def _resolve_with_browser_fallback(
+        self,
+        *,
+        safe_url: str,
+        role: str,
+        via: str,
+        challenge_type: str,
+        http_reason: str,
+        is_overuse: bool,
+    ) -> tuple[int, str, str, str] | None:
+        is_browser_challenge = challenge_type in (
+            "turnstile_widget",
+            "managed_challenge",
+            "js_forward",
+            "partial_206",
+        )
+        if not is_browser_challenge or is_overuse:
+            return None
+
+        from .browser_fetcher import (
+            fetch_html_with_browser,
+            is_browser_fallback_available,
+        )
+
+        if not is_browser_fallback_available():
+            logger.info(
+                "Challenge (%s) on %s role=%s via=%s; Camoufox fallback unavailable.",
+                http_reason,
+                safe_url,
+                role,
+                via,
+            )
+            return None
+
+        logger.info(
+            "Challenge (%s) on %s role=%s via=%s; trying Camoufox browser fallback...",
+            http_reason,
+            safe_url,
+            role,
+            via,
+        )
+        try:
+            b_status, b_final_url, b_html = fetch_html_with_browser(
+                safe_url, proxy_url=self._proxy_url
+            )
+        except Exception as b_exc:
+            exc_brief = f"{type(b_exc).__name__}: {str(b_exc)[:120]}"
+            combined = f"HTTP: {http_reason} → Camoufox error: {exc_brief}"
+            self._record_camoufox_outcome(role, "error")
+            logger.warning(
+                "Camoufox fallback error on %s role=%s via=%s: %s",
+                safe_url,
+                role,
+                via,
+                b_exc,
+            )
+            return None, "", "", combined  # type: ignore[return-value]
+
+        b_reason = describe_anti_bot_reason(b_status, b_html)
+        if not b_reason and 200 <= b_status < 300:
+            self._apply_browser_session(self._proxy_url)
+            self._record_camoufox_outcome(role, "resolved")
+            self._post_camoufox_rest_until = max(
+                self._post_camoufox_rest_until,
+                time.monotonic() + POST_CAMOUFOX_REST_S,
+            )
+            logger.info(
+                "Camoufox resolved %s role=%s via=%s (len=%s, tlpItem=%s, cf_clearance=%s); resting %sm before next request",
+                safe_url,
+                role,
+                via,
+                len(b_html),
+                b_html.count("tlpItem"),
+                "yes" if self._cookies.get("cf_clearance") else "no",
+                int(POST_CAMOUFOX_REST_S // 60),
+            )
+            return b_status, b_final_url, b_html, ""
+
+        actual_reason = b_reason or f"HTTP {b_status}"
+        combined = f"HTTP: {http_reason} → Camoufox: {actual_reason}"
+        self._record_camoufox_outcome(
+            role,
+            "overuse" if "overuse" in actual_reason.lower() else "blocked",
+        )
+        logger.warning(
+            "Camoufox still blocked on %s role=%s via=%s: %s",
+            safe_url,
+            role,
+            via,
+            combined,
+        )
+        return b_status, b_final_url, b_html, combined
+
     def fetch_tracklist_details(
         self, raw_url: str, force_refresh: bool = False
     ) -> TracklistDetails:
@@ -821,95 +914,22 @@ class ScraperClient:
             anti_bot_reason = describe_anti_bot_reason(status, html)
             via = self.route_label()
             if anti_bot_reason:
-                http_reason = anti_bot_reason
                 # A challenged response means any previously cached cf_clearance is invalid.
                 if self._cookies.get("cf_clearance"):
                     self._clear_cf_clearance(reason=challenge_type or anti_bot_reason)
-                is_browser_challenge = challenge_type in (
-                    "turnstile_widget",
-                    "managed_challenge",
-                    "js_forward",
-                    "partial_206",
+                fallback = self._resolve_with_browser_fallback(
+                    safe_url=safe_url,
+                    role=role,
+                    via=via,
+                    challenge_type=challenge_type,
+                    http_reason=anti_bot_reason,
+                    is_overuse=is_overuse,
                 )
-                if is_browser_challenge and not is_overuse:
-                    from .browser_fetcher import (
-                        fetch_html_with_browser,
-                        is_browser_fallback_available,
-                    )
-
-                    if is_browser_fallback_available():
-                        logger.info(
-                            "Challenge (%s) on %s role=%s via=%s; trying Camoufox browser fallback...",
-                            http_reason,
-                            safe_url,
-                            role,
-                            via,
-                        )
-                        try:
-                            b_status, b_final_url, b_html = fetch_html_with_browser(
-                                safe_url, proxy_url=self._proxy_url
-                            )
-                            b_reason = describe_anti_bot_reason(b_status, b_html)
-                            if not b_reason and 200 <= b_status < 300:
-                                status, final_url, html = b_status, b_final_url, b_html
-                                anti_bot_reason = ""
-                                self._apply_browser_session(self._proxy_url)
-                                self._record_camoufox_outcome(role, "resolved")
-                                self._post_camoufox_rest_until = max(
-                                    self._post_camoufox_rest_until,
-                                    time.monotonic() + POST_CAMOUFOX_REST_S,
-                                )
-                                logger.info(
-                                    "Camoufox resolved %s role=%s via=%s (len=%s, tlpItem=%s, cf_clearance=%s); resting %sm before next request",
-                                    safe_url,
-                                    role,
-                                    via,
-                                    len(html),
-                                    html.count("tlpItem"),
-                                    "yes"
-                                    if self._cookies.get("cf_clearance")
-                                    else "no",
-                                    int(POST_CAMOUFOX_REST_S // 60),
-                                )
-                            else:
-                                actual_reason = b_reason or f"HTTP {b_status}"
-                                anti_bot_reason = (
-                                    f"HTTP: {http_reason} → Camoufox: {actual_reason}"
-                                )
-                                self._record_camoufox_outcome(
-                                    role,
-                                    "overuse"
-                                    if "overuse" in actual_reason.lower()
-                                    else "blocked",
-                                )
-                                logger.warning(
-                                    "Camoufox still blocked on %s role=%s via=%s: %s",
-                                    safe_url,
-                                    role,
-                                    via,
-                                    anti_bot_reason,
-                                )
-                        except Exception as b_exc:
-                            exc_brief = f"{type(b_exc).__name__}: {str(b_exc)[:120]}"
-                            anti_bot_reason = (
-                                f"HTTP: {http_reason} → Camoufox error: {exc_brief}"
-                            )
-                            self._record_camoufox_outcome(role, "error")
-                            logger.warning(
-                                "Camoufox fallback error on %s role=%s via=%s: %s",
-                                safe_url,
-                                role,
-                                via,
-                                b_exc,
-                            )
-                    else:
-                        logger.info(
-                            "Challenge (%s) on %s role=%s via=%s; Camoufox fallback unavailable.",
-                            http_reason,
-                            safe_url,
-                            role,
-                            via,
-                        )
+                if fallback is not None:
+                    b_status, b_final_url, b_html, next_reason = fallback
+                    anti_bot_reason = next_reason
+                    if not next_reason:
+                        status, final_url, html = b_status, b_final_url, b_html
 
         if anti_bot_reason:
             self._record_subpage_rate_limit(anti_bot_reason)

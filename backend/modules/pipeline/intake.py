@@ -394,7 +394,11 @@ class JobIntakeMixin:
         return updated
 
     def enrich_next_discovered_job(self, *, prefer_local_only: bool = False) -> bool:
-        """Local Worker 2 fallback: lease and enrich one ``discovered`` job without blocking Worker 3."""
+        """Local Worker 2 fallback: lease and enrich one ``discovered`` job without blocking Worker 3.
+
+        Returns ``True`` if a job was attempted (success, cache hit, or non-rate-limit failure
+        so the worker loop can continue), and ``False`` when paused or idle.
+        """
         if self.scraper.rate_limit_remaining_seconds() > 0:
             return False
         settings = self.store.get_settings()
@@ -448,7 +452,11 @@ class JobIntakeMixin:
         except Exception as exc:
             self.apply_enrich_result(job.id, error=str(exc), source="local")
             logger.warning(
-                "Failed to enrich %s (order=%s): %s", job.id, job.queue_order, exc
+                "Failed to enrich %s (order=%s): %s",
+                job.id,
+                job.queue_order,
+                exc,
+                exc_info=True,
             )
             return True
 
@@ -490,6 +498,7 @@ class JobIntakeMixin:
                     'autoPoll failed for genre "%s": %s',
                     slug or "all",
                     format_network_error(exc),
+                    exc_info=not isinstance(exc, (TimeoutError, ConnectionError, OSError)),
                 )
 
         if total_scanned == 0 and last_err is not None:

@@ -332,12 +332,18 @@ def _run_yt_dlp_strategies(
         except Exception as strat_exc:
             last_err = str(strat_exc)
             retryable = _is_retryable_strategy_error(last_err)
-            if not retryable and s_idx + 1 >= len(strategies):
-                raise
-            if not retryable:
+            if s_idx + 1 >= len(strategies):
                 logger.warning(
-                    "Strategy %s failed, trying next: %s",
+                    "Strategy %s failed (final, retryable=%s): %s",
                     strat["label"],
+                    retryable,
+                    last_err[:180],
+                )
+            else:
+                logger.warning(
+                    "Strategy %s failed (retryable=%s), trying next: %s",
+                    strat["label"],
+                    retryable,
                     last_err[:180],
                 )
         finally:
@@ -556,6 +562,120 @@ def _download_single_source(
     return None, source.platform, last_err
 
 
+def _is_transient_download_error(err: Exception | None, message: str) -> bool:
+    if isinstance(err, (TimeoutError, ConnectionError, OSError)):
+        return True
+    lower_err = (message or "").lower()
+    return any(
+        marker in lower_err
+        for marker in (
+            "timed out",
+            "timeout",
+            "connection reset",
+            "temporary failure",
+            "http error 502",
+            "http error 503",
+            "http error 504",
+            "502",
+            "503",
+            "504",
+        )
+    )
+
+
+def _cleanup_leftover_sources(dl_dir: Path, safe_id: str) -> None:
+    for leftover in dl_dir.glob(f"{safe_id}_src.*"):
+        leftover.unlink(missing_ok=True)
+
+
+def _build_ffmpeg_args(
+    *,
+    downloaded_raw: Path,
+    out_path: Path,
+    audio_format: str,
+    is_copy_m4a: bool,
+    cover_hq_path: str | None,
+    bitrate_kbps: int,
+    title: str,
+    performer: str,
+    album: str,
+    genre: str,
+    date: str,
+) -> list[str]:
+    args = [
+        "ffmpeg",
+        "-progress",
+        "pipe:1",
+        "-nostats",
+        "-y",
+        "-threads",
+        "0",
+        "-i",
+        str(downloaded_raw),
+    ]
+    if is_copy_m4a:
+        args.extend(["-vn", "-c:a", "copy", "-movflags", "+faststart"])
+    else:
+        if cover_hq_path and audio_format == "mp3":
+            args.extend(
+                [
+                    "-i",
+                    cover_hq_path,
+                    "-map",
+                    "0:a",
+                    "-map",
+                    "1:v",
+                    "-c:v",
+                    "mjpeg",
+                    "-disposition:v",
+                    "attached_pic",
+                ]
+            )
+        else:
+            args.append("-vn")
+        if audio_format == "m4a":
+            args.extend(
+                [
+                    "-c:a",
+                    "aac",
+                    "-b:a",
+                    f"{bitrate_kbps}k",
+                    "-movflags",
+                    "+faststart",
+                ]
+            )
+        else:
+            args.extend(
+                [
+                    "-c:a",
+                    "libmp3lame",
+                    "-compression_level",
+                    "7",
+                    "-b:a",
+                    f"{bitrate_kbps}k",
+                    "-id3v2_version",
+                    "3",
+                ]
+            )
+
+    args.extend(
+        [
+            "-metadata",
+            f"title={title}",
+            "-metadata",
+            f"artist={performer}",
+            "-metadata",
+            f"album={album}",
+            "-metadata",
+            f"genre={genre or 'Electronic'}",
+            "-metadata",
+            f"date={date or ''}",
+            str(out_path),
+        ]
+    )
+    return args
+
+
 def _transcode_audio(
     *,
     downloaded_raw: Path,
@@ -611,77 +731,18 @@ def _transcode_audio(
             and downloaded_raw.name.lower().endswith(".m4a")
             and raw_size <= target_max_bytes
         )
-
-        args = [
-            "ffmpeg",
-            "-progress",
-            "pipe:1",
-            "-nostats",
-            "-y",
-            "-threads",
-            "0",
-            "-i",
-            str(downloaded_raw),
-        ]
-        if is_copy_m4a:
-            args.extend(["-vn", "-c:a", "copy", "-movflags", "+faststart"])
-        else:
-            if cover_hq_path and audio_format == "mp3":
-                args.extend(
-                    [
-                        "-i",
-                        cover_hq_path,
-                        "-map",
-                        "0:a",
-                        "-map",
-                        "1:v",
-                        "-c:v",
-                        "mjpeg",
-                        "-disposition:v",
-                        "attached_pic",
-                    ]
-                )
-            else:
-                args.append("-vn")
-            if audio_format == "m4a":
-                args.extend(
-                    [
-                        "-c:a",
-                        "aac",
-                        "-b:a",
-                        f"{bitrate_kbps}k",
-                        "-movflags",
-                        "+faststart",
-                    ]
-                )
-            else:
-                args.extend(
-                    [
-                        "-c:a",
-                        "libmp3lame",
-                        "-compression_level",
-                        "7",
-                        "-b:a",
-                        f"{bitrate_kbps}k",
-                        "-id3v2_version",
-                        "3",
-                    ]
-                )
-
-        args.extend(
-            [
-                "-metadata",
-                f"title={title}",
-                "-metadata",
-                f"artist={performer}",
-                "-metadata",
-                f"album={album}",
-                "-metadata",
-                f"genre={genre or 'Electronic'}",
-                "-metadata",
-                f"date={date or ''}",
-                str(out_path),
-            ]
+        args = _build_ffmpeg_args(
+            downloaded_raw=downloaded_raw,
+            out_path=out_path,
+            audio_format=audio_format,
+            is_copy_m4a=is_copy_m4a,
+            cover_hq_path=cover_hq_path,
+            bitrate_kbps=bitrate_kbps,
+            title=title,
+            performer=performer,
+            album=album,
+            genre=genre,
+            date=date,
         )
 
         label = (
@@ -770,6 +831,7 @@ def download_and_prepare_audio(
 
     for source in ordered:
         for attempt in (1, 2):
+            caught_err: Exception | None = None
             try:
                 if on_stage:
                     on_stage(
@@ -793,44 +855,28 @@ def download_and_prepare_audio(
                     last_err = err
                 if downloaded_raw:
                     break
-                if last_err:
-                    raise RuntimeError(last_err)
             except Exception as err:
+                caught_err = err
                 last_err = str(err)
-                lower_err = last_err.lower()
-                is_transient = isinstance(
-                    err, (TimeoutError, ConnectionError, OSError)
-                ) or any(
-                    marker in lower_err
-                    for marker in (
-                        "timed out",
-                        "timeout",
-                        "connection reset",
-                        "temporary failure",
-                        "http error 502",
-                        "http error 503",
-                        "http error 504",
-                        "502",
-                        "503",
-                        "504",
-                    )
-                )
-                will_retry = attempt < 2 and (
-                    is_transient or _is_retryable_strategy_error(last_err)
-                )
-                logger.warning(
-                    "Audio download attempt %d failed platform=%s retry=%s: %s",
-                    attempt + 1,
-                    used_platform or "unknown",
-                    will_retry,
-                    last_err,
-                )
-                if not will_retry:
-                    break
             finally:
                 if not downloaded_raw:
-                    for leftover in dl_dir.glob(f"{safe_id}_src.*"):
-                        leftover.unlink(missing_ok=True)
+                    _cleanup_leftover_sources(dl_dir, safe_id)
+
+            if caught_err is None and not last_err:
+                break
+            will_retry = attempt < 2 and (
+                _is_transient_download_error(caught_err, last_err)
+                or _is_retryable_strategy_error(last_err)
+            )
+            logger.warning(
+                "Audio download attempt %d failed platform=%s retry=%s: %s",
+                attempt,
+                used_platform or "unknown",
+                will_retry,
+                last_err,
+            )
+            if not will_retry:
+                break
         if downloaded_raw:
             break
 
