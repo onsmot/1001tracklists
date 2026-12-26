@@ -244,7 +244,7 @@ def handle_internal_enrich_next(
         safe_limit = int(limit)
         # Budget ~2 min per leased job so large batches do not expire mid-run.
         lease_s = max(120, min(1800, safe_limit * 120))
-    except Exception:
+    except (TypeError, ValueError):
         safe_limit = 8
         lease_s = 900
     # Exclude jobs handed off to the local VPS enricher so GHA does not keep hitting blocks.

@@ -18,6 +18,7 @@ from .settings_repo import SettingsRepository
 
 _REPO_DELEGATES: dict[str, tuple[str, ...]] = {
     "settings_repo": (
+        "fetch_one",
         "get_admin_password_hash",
         "set_admin_password_hash",
         "get_settings",

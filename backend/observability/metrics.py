@@ -2,18 +2,24 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import socket
 import threading
 import time
 import urllib.parse
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import Any, Protocol
 
 from backend.core import parse_iso_timestamp, telemetry_snapshot
 
-if TYPE_CHECKING:
-    from backend.api import SetCastServerState
+logger = logging.getLogger("observability.metrics")
+
+
+class _MetricsState(Protocol):
+    store: Any
+    scraper: Any
+    worker_running: bool
 
 _PROCESS_START_UNIX = time.time()
 _PROXY_PROBE_LOCK = threading.Lock()
@@ -200,7 +206,7 @@ def _read_cached_rss_and_downloads(data_dir: Path) -> tuple[tuple[int, int], int
     return rss, dl_bytes
 
 
-def _read_db_health_snapshot(state: SetCastServerState) -> tuple[float, float, float]:
+def _read_db_health_snapshot(state: _MetricsState) -> tuple[float, float, float]:
     """Return ``(forwards_last_seen_ts, job_head_age_s, last_publish_db_ts)``."""
     now_s = time.time()
     forwards_last_seen = 0.0
@@ -212,7 +218,8 @@ def _read_db_health_snapshot(state: SetCastServerState) -> tuple[float, float, f
         )
         if row and row["max_ts"]:
             forwards_last_seen = float(row["max_ts"])
-    except Exception:
+    except Exception as exc:
+        logger.warning("Failed to query telegram_forwards health metric: %s", exc)
         forwards_last_seen = 0.0
     try:
         row = state.store.fetch_one(
@@ -226,7 +233,8 @@ def _read_db_health_snapshot(state: SetCastServerState) -> tuple[float, float, f
             oldest_ts = parse_iso_timestamp(str(row["oldest"]))
             if oldest_ts > 0:
                 job_head_age_s = max(0.0, now_s - oldest_ts)
-    except Exception:
+    except Exception as exc:
+        logger.warning("Failed to query jobs head age metric: %s", exc)
         job_head_age_s = 0.0
     try:
         row = state.store.fetch_one(
@@ -234,12 +242,13 @@ def _read_db_health_snapshot(state: SetCastServerState) -> tuple[float, float, f
         )
         if row and row["max_pub"]:
             last_publish_db_ts = parse_iso_timestamp(str(row["max_pub"]))
-    except Exception:
+    except Exception as exc:
+        logger.warning("Failed to query history last publish metric: %s", exc)
         last_publish_db_ts = 0.0
     return forwards_last_seen, job_head_age_s, last_publish_db_ts
 
 
-def render_prometheus_metrics(state: SetCastServerState) -> str:
+def render_prometheus_metrics(state: _MetricsState) -> str:
     """Render live SetCast queue, Telegram, audio, storage, process, and scraper metrics."""
     qstats = state.store.queue_stats()
     history = state.store.load_history()
