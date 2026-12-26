@@ -1,0 +1,623 @@
+"""Standalone VK public audio -> TG Drive (rclone mount) -> Plexamp sync worker.
+
+Uses a personal VK service token (``VK_SERVICE_TOKEN``) and ``wall.get`` to pull
+MP3 attachments plus post cover artwork, writes clean ID3v2.3 tags (no public
+names or links anywhere in folders, tags, or playlists), saves tracks into
+``<TGDRIVE_MUSIC_PATH>/VK/<Primary Artist>/<Album>/``, and refreshes Plex.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import logging
+import os
+import re
+import signal
+import sqlite3
+import threading
+import time
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+import httpx
+from mutagen.id3 import APIC, ID3, ID3NoHeaderError, TALB, TCON, TDRC, TIT2, TPE1, TPE2, TRCK
+
+logging.basicConfig(
+    level=os.environ.get("LOG_LEVEL", "INFO").upper(),
+    format="%(asctime)s [%(levelname)s] [vk-sync] %(message)s",
+)
+logger = logging.getLogger("vk-sync")
+
+_INVALID_FS_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_MULTI_SPACE = re.compile(r"\s+")
+_PRIMARY_SPLIT = re.compile(
+    r"\s+(?:b2b|vs\.?|feat\.?|ft\.?|x|with|&)\s+|\s*[,;&/]\s*", re.IGNORECASE
+)
+_HASHTAG_RE = re.compile(r"#([A-Za-zА-Яа-яЁё0-9_+-]{2,32})")
+_NORM_KEY_RE = re.compile(r"[^a-zа-яё0-9]+", re.IGNORECASE)
+_STOP_HASHTAGS = frozenset(
+    {
+        "new",
+        "release",
+        "music",
+        "audio",
+        "track",
+        "single",
+        "ep",
+        "lp",
+        "album",
+        "premiere",
+        "fresh",
+        "exclusive",
+        "musicvideo",
+        "музыка",
+        "трек",
+        "релиз",
+        "премьера",
+        "свежее",
+        "новинка",
+        "альбом",
+        "сингл",
+    }
+)
+_ALBUM_HINT_RE = re.compile(
+    r"(?:^|\n)\s*(?:album|ep|lp|альбом|мини-альбом)\s*[:\-—]\s*([^\n]{2,80})",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True)
+class SyncConfig:
+    vk_service_token: str
+    vk_api_version: str
+    public_targets: list[str]
+    vk_proxy_url: str
+    music_path: Path
+    vk_subdir: str
+    plex_url: str
+    plex_token: str
+    plex_vk_section_id: str
+    plex_vk_mount_path: str
+    rclone_rc_url: str
+    data_dir: Path
+    interval_seconds: int
+    max_tracks_per_run: int
+    min_duration_sec: int
+    max_duration_sec: int
+    posts_per_public: int
+
+
+def _env_str(name: str, default: str = "") -> str:
+    val = (os.environ.get(name) or "").strip()
+    return val if val else default
+
+
+def _env_int(name: str, default: int, *, lo: int, hi: int) -> int:
+    raw = _env_str(name)
+    try:
+        val = int(raw) if raw else default
+    except ValueError:
+        val = default
+    return max(lo, min(hi, val))
+
+
+def load_config() -> SyncConfig:
+    raw_targets = _env_str("VK_PUBLIC_IDS")
+    targets = [t.strip() for t in raw_targets.split(",") if t.strip()]
+    return SyncConfig(
+        vk_service_token=_env_str("VK_SERVICE_TOKEN"),
+        vk_api_version=_env_str("VK_API_VERSION", "5.199"),
+        public_targets=targets,
+        vk_proxy_url=_env_str("VK_PROXY_URL"),
+        music_path=Path(_env_str("TGDRIVE_MUSIC_PATH", "/mnt/teldrive-music")),
+        vk_subdir=_env_str("PLEX_VK_SUBDIR", "vk").strip("/") or "vk",
+        plex_url=_env_str("PLEX_URL").rstrip("/"),
+        plex_token=_env_str("PLEX_TOKEN"),
+        plex_vk_section_id=_env_str("PLEX_VK_SECTION_ID"),
+        plex_vk_mount_path=_env_str("PLEX_VK_MOUNT_PATH", "/music/vk").rstrip("/"),
+        rclone_rc_url=_env_str("RCLONE_RC_URL").rstrip("/"),
+        data_dir=Path(_env_str("VK_SYNC_DATA_DIR", "/data")),
+        interval_seconds=_env_int("VK_SYNC_INTERVAL_MIN", 30, lo=1, hi=1440) * 60,
+        max_tracks_per_run=_env_int("VK_MAX_TRACKS_PER_RUN", 20, lo=1, hi=200),
+        min_duration_sec=_env_int("VK_MIN_DURATION_SEC", 60, lo=0, hi=36000),
+        max_duration_sec=_env_int("VK_MAX_DURATION_SEC", 10800, lo=60, hi=86400),
+        posts_per_public=_env_int("VK_POSTS_PER_PUBLIC", 20, lo=1, hi=100),
+    )
+
+
+def sanitize_fs_component(value: str, fallback: str = "Unknown", max_len: int = 100) -> str:
+    cleaned = _INVALID_FS_CHARS.sub(" ", str(value or ""))
+    cleaned = _MULTI_SPACE.sub(" ", cleaned).strip(" .")
+    if not cleaned or cleaned in (".", ".."):
+        return fallback
+    if len(cleaned) > max_len:
+        cleaned = cleaned[:max_len].rstrip(" .")
+    return cleaned or fallback
+
+
+def extract_primary_artist(artist: str, fallback: str = "Unknown Artist") -> str:
+    raw = (artist or "").strip()
+    if not raw:
+        return fallback
+    first = _PRIMARY_SPLIT.split(raw, maxsplit=1)[0].strip()
+    return sanitize_fs_component(first or raw, fallback=fallback, max_len=80)
+
+
+def normalize_dedup_key(artist: str, title: str) -> str:
+    a = _NORM_KEY_RE.sub("", (artist or "").lower())
+    t = _NORM_KEY_RE.sub("", (title or "").lower())
+    return f"{a}::{t}"
+
+
+def is_safe_media_url(url: str) -> bool:
+    try:
+        parsed = urlparse((url or "").strip())
+    except ValueError:
+        return False
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return False
+    host = parsed.hostname.strip().lower()
+    if host in ("localhost", "0.0.0.0"):
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
+            return False
+    except ValueError:
+        pass
+    return True
+
+
+def extract_genres_from_post(text: str) -> list[str]:
+    """Extract clean genre tags from VK post hashtags (skipping generic stop tags)."""
+    seen: set[str] = set()
+    genres: list[str] = []
+    for raw_tag in _HASHTAG_RE.findall(text or ""):
+        # VK hashtags often have @public_name suffix; strip trailing underscores/digits safely.
+        tag = raw_tag.split("@", 1)[0].replace("_", " ").strip()
+        key = tag.lower()
+        if not tag or key in _STOP_HASHTAGS or key in seen:
+            continue
+        seen.add(key)
+        genres.append(tag.title() if tag.islower() else tag)
+        if len(genres) >= 4:
+            break
+    return genres
+
+
+def extract_album_name(
+    post_text: str,
+    *,
+    artist_group_size: int,
+    track_title: str,
+    year: int,
+) -> str:
+    """Infer album/EP name from post text for multi-track posts, else clean Single label."""
+    if artist_group_size > 1:
+        m = _ALBUM_HINT_RE.search(post_text or "")
+        if m:
+            return sanitize_fs_component(m.group(1), fallback=f"Singles ({year})", max_len=90)
+        return f"Singles ({year})"
+    title_clean = sanitize_fs_component(track_title, fallback="Track", max_len=80)
+    return f"{title_clean} - Single"
+
+
+def pick_best_photo_url(attachments: list[dict[str, Any]]) -> str:
+    """Return the largest image URL from the first ``photo`` attachment in a post."""
+    for att in attachments or []:
+        if att.get("type") != "photo":
+            continue
+        photo = att.get("photo") or {}
+        sizes = photo.get("sizes") or []
+        best_url = ""
+        best_area = -1
+        for sz in sizes:
+            url = str(sz.get("url") or "")
+            if not url or not is_safe_media_url(url):
+                continue
+            area = int(sz.get("width") or 0) * int(sz.get("height") or 0)
+            if area >= best_area:
+                best_area = area
+                best_url = url
+        if best_url:
+            return best_url
+    return ""
+
+
+def build_track_dest_path(
+    *,
+    vk_root: Path,
+    primary_artist: str,
+    album: str,
+    artist: str,
+    title: str,
+    track_no: int | None = None,
+) -> Path:
+    root_resolved = vk_root.resolve()
+    safe_artist_dir = sanitize_fs_component(primary_artist, fallback="Unknown Artist", max_len=80)
+    safe_album_dir = sanitize_fs_component(album, fallback="Singles", max_len=90)
+    base_name = sanitize_fs_component(f"{artist} - {title}", fallback="Track", max_len=110)
+    filename = f"{track_no:02d} - {base_name}.mp3" if track_no is not None else f"{base_name}.mp3"
+    target = (root_resolved / safe_artist_dir / safe_album_dir / filename).resolve()
+    if not target.is_relative_to(root_resolved):
+        raise ValueError(f"Refusing to write outside VK root: {target}")
+    return target
+
+
+def write_id3_tags(
+    mp3_path: Path,
+    *,
+    title: str,
+    artist: str,
+    album_artist: str,
+    album: str,
+    year: int,
+    genres: list[str],
+    track_no: int | None = None,
+    track_total: int | None = None,
+    cover_bytes: bytes | None = None,
+    cover_mime: str = "image/jpeg",
+) -> None:
+    """Write clean ID3v2.3 tags (no VK public name or URL anywhere)."""
+    try:
+        tags = ID3(str(mp3_path))
+    except ID3NoHeaderError:
+        tags = ID3()
+
+    tags.delall("COMM")
+    tags.delall("WOAR")
+    tags.delall("WXXX")
+    tags.add(TIT2(encoding=3, text=title))
+    tags.add(TPE1(encoding=3, text=artist))
+    tags.add(TPE2(encoding=3, text=album_artist))
+    tags.add(TALB(encoding=3, text=album))
+    tags.add(TDRC(encoding=3, text=str(year)))
+    if genres:
+        tags.add(TCON(encoding=3, text=genres))
+    if track_no is not None:
+        trck_val = f"{track_no}/{track_total}" if track_total else str(track_no)
+        tags.add(TRCK(encoding=3, text=trck_val))
+    if cover_bytes:
+        tags.delall("APIC")
+        tags.add(
+            APIC(
+                encoding=3,
+                mime=cover_mime,
+                type=3,
+                desc="Cover",
+                data=cover_bytes,
+            )
+        )
+    tags.save(str(mp3_path), v2_version=3)
+
+
+class SyncStore:
+    """Tiny WAL SQLite state store for deduplicating synced VK tracks."""
+
+    def __init__(self, db_path: Path) -> None:
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(str(db_path), timeout=15.0)
+        self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS synced_tracks (
+                vk_track_id TEXT PRIMARY KEY,
+                dedup_key TEXT NOT NULL,
+                dest_path TEXT NOT NULL,
+                synced_at TEXT NOT NULL
+            )
+            """
+        )
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_synced_dedup_key ON synced_tracks(dedup_key)"
+        )
+        self._conn.commit()
+
+    def is_synced(self, vk_track_id: str, dedup_key: str) -> bool:
+        row = self._conn.execute(
+            "SELECT 1 FROM synced_tracks WHERE vk_track_id = ? OR dedup_key = ? LIMIT 1",
+            (vk_track_id, dedup_key),
+        ).fetchone()
+        return row is not None
+
+    def mark_synced(self, vk_track_id: str, dedup_key: str, dest_path: str) -> None:
+        now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        self._conn.execute(
+            """
+            INSERT OR REPLACE INTO synced_tracks (vk_track_id, dedup_key, dest_path, synced_at)
+            VALUES (?, ?, ?, ?)
+            """,
+            (vk_track_id, dedup_key, dest_path, now_iso),
+        )
+        self._conn.commit()
+
+    def close(self) -> None:
+        self._conn.close()
+
+
+def _fetch_wall_posts(client: httpx.Client, cfg: SyncConfig, target: str) -> list[dict[str, Any]]:
+    params: dict[str, Any] = {
+        "count": cfg.posts_per_public,
+        "v": cfg.vk_api_version,
+        "access_token": cfg.vk_service_token,
+    }
+    if target.lstrip("-").isdigit():
+        params["owner_id"] = target if target.startswith("-") else f"-{target}"
+    else:
+        params["domain"] = target
+    resp = client.get("https://api.vk.com/method/wall.get", params=params)
+    resp.raise_for_status()
+    payload = resp.json()
+    if "error" in payload:
+        err = payload["error"]
+        raise RuntimeError(f"VK API error {err.get('error_code')}: {err.get('error_msg')}")
+    return list((payload.get("response") or {}).get("items") or [])
+
+
+def _download_cover(client: httpx.Client, url: str) -> tuple[bytes | None, str]:
+    if not url or not is_safe_media_url(url):
+        return None, "image/jpeg"
+    try:
+        resp = client.get(url, timeout=20.0)
+        if resp.status_code != 200:
+            return None, "image/jpeg"
+        ct = (resp.headers.get("content-type") or "image/jpeg").split(";", 1)[0].strip().lower()
+        if ct not in ("image/jpeg", "image/png", "image/webp"):
+            ct = "image/jpeg"
+        data = resp.content
+        if len(data) < 64 or len(data) > 8 * 1024 * 1024:
+            return None, ct
+        return data, ct
+    except Exception as exc:
+        logger.warning("Cover download skipped: %s", exc)
+        return None, "image/jpeg"
+
+
+def _download_mp3_to_temp(client: httpx.Client, url: str, tmp_path: Path) -> int:
+    if not is_safe_media_url(url):
+        raise ValueError("Refusing unsafe audio URL")
+    total = 0
+    with client.stream("GET", url, timeout=120.0) as resp:
+        if resp.status_code != 200:
+            raise RuntimeError(f"Audio download HTTP {resp.status_code}")
+        with tmp_path.open("wb") as fh:
+            for chunk in resp.iter_bytes(chunk_size=65536):
+                fh.write(chunk)
+                total += len(chunk)
+                if total > 300 * 1024 * 1024:
+                    raise RuntimeError("Audio file exceeds 300 MB safety cap")
+    if total < 10_000:
+        raise RuntimeError(f"Downloaded file too small ({total} bytes)")
+    return total
+
+
+def _refresh_rclone_and_plex(cfg: SyncConfig, refreshed_dirs: set[Path]) -> None:
+    if not refreshed_dirs:
+        return
+    if cfg.rclone_rc_url:
+        try:
+            with httpx.Client(timeout=10.0) as client:
+                resp = client.post(
+                    f"{cfg.rclone_rc_url}/vfs/refresh",
+                    json={"dir": cfg.vk_subdir, "recursive": "true"},
+                )
+                if resp.status_code >= 400:
+                    logger.warning("rclone vfs/refresh returned HTTP %s", resp.status_code)
+        except Exception as exc:
+            logger.warning("rclone vfs/refresh failed: %s", exc)
+
+    if not (cfg.plex_url and cfg.plex_token and cfg.plex_vk_section_id):
+        logger.warning(
+            "Skipping Plex refresh: PLEX_URL, PLEX_TOKEN, or PLEX_VK_SECTION_ID not set"
+        )
+        return
+
+    vk_root = (cfg.music_path / cfg.vk_subdir).resolve()
+    refresh_url = f"{cfg.plex_url}/library/sections/{cfg.plex_vk_section_id}/refresh"
+    with httpx.Client(timeout=15.0) as client:
+        for album_dir in sorted(refreshed_dirs):
+            params: dict[str, str] = {"X-Plex-Token": cfg.plex_token}
+            try:
+                rel = album_dir.resolve().relative_to(vk_root)
+                params["path"] = f"{cfg.plex_vk_mount_path}/{rel.as_posix()}"
+            except ValueError:
+                pass
+            try:
+                resp = client.get(refresh_url, params=params)
+                if resp.status_code >= 400:
+                    logger.warning("Plex refresh HTTP %s for %s", resp.status_code, album_dir)
+                else:
+                    logger.info("Triggered Plex refresh path=%s", params.get("path", "<all>"))
+            except Exception as exc:
+                logger.warning("Plex refresh failed for %s: %s", album_dir, exc)
+
+
+def _sync_post(
+    *,
+    client: httpx.Client,
+    cfg: SyncConfig,
+    store: SyncStore,
+    vk_root: Path,
+    post: dict[str, Any],
+    remaining_budget: int,
+) -> tuple[int, set[Path]]:
+    attachments = post.get("attachments") or []
+    audios = [att["audio"] for att in attachments if att.get("type") == "audio" and att.get("audio")]
+    if not audios:
+        return 0, set()
+
+    post_text = str(post.get("text") or "")
+    genres = extract_genres_from_post(post_text)
+    post_ts = int(post.get("date") or time.time())
+    year = datetime.fromtimestamp(post_ts, tz=timezone.utc).year
+    photo_url = pick_best_photo_url(attachments)
+    cover_bytes: bytes | None = None
+    cover_mime = "image/jpeg"
+    cover_loaded = False
+
+    # Count how many tracks in this post share each primary artist (for EP/album grouping).
+    artist_counts: dict[str, int] = {}
+    artist_seq: dict[str, int] = {}
+    for a in audios:
+        pa = extract_primary_artist(str(a.get("artist") or ""))
+        artist_counts[pa] = artist_counts.get(pa, 0) + 1
+
+    synced_count = 0
+    touched_dirs: set[Path] = set()
+
+    for a in audios:
+        if synced_count >= remaining_budget:
+            break
+        owner_id = a.get("owner_id")
+        audio_id = a.get("id")
+        url = str(a.get("url") or "")
+        duration = int(a.get("duration") or 0)
+        artist = (str(a.get("artist") or "")).strip() or "Unknown Artist"
+        title = (str(a.get("title") or "")).strip() or "Untitled"
+
+        if not url or "audio_api_unavailable" in url or ".m3u8" in urlparse(url).path.lower():
+            continue
+        if duration < cfg.min_duration_sec or duration > cfg.max_duration_sec:
+            continue
+
+        vk_track_id = f"{owner_id}_{audio_id}"
+        dedup_key = normalize_dedup_key(artist, title)
+        if store.is_synced(vk_track_id, dedup_key):
+            continue
+
+        primary_artist = extract_primary_artist(artist)
+        group_size = artist_counts.get(primary_artist, 1)
+        seq = artist_seq.get(primary_artist, 0) + 1
+        artist_seq[primary_artist] = seq
+
+        album = extract_album_name(
+            post_text, artist_group_size=group_size, track_title=title, year=year
+        )
+        track_no = seq if group_size > 1 else None
+        dest = build_track_dest_path(
+            vk_root=vk_root,
+            primary_artist=primary_artist,
+            album=album,
+            artist=artist,
+            title=title,
+            track_no=track_no,
+        )
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = dest.with_name(f".{dest.name}.tmp.{os.getpid()}")
+
+        try:
+            if not cover_loaded and photo_url:
+                cover_bytes, cover_mime = _download_cover(client, photo_url)
+                cover_loaded = True
+            size_bytes = _download_mp3_to_temp(client, url, tmp_path)
+            write_id3_tags(
+                tmp_path,
+                title=title,
+                artist=artist,
+                album_artist=primary_artist,
+                album=album,
+                year=year,
+                genres=genres,
+                track_no=track_no,
+                track_total=group_size if group_size > 1 else None,
+                cover_bytes=cover_bytes,
+                cover_mime=cover_mime,
+            )
+            os.replace(tmp_path, dest)
+            store.mark_synced(vk_track_id, dedup_key, str(dest))
+            synced_count += 1
+            touched_dirs.add(dest.parent)
+            logger.info(
+                "Synced %s - %s | album=%s | genres=%s | bytes=%s",
+                artist,
+                title,
+                album,
+                ",".join(genres) or "-",
+                size_bytes,
+            )
+        except Exception as exc:
+            tmp_path.unlink(missing_ok=True)
+            logger.warning("Failed syncing %s - %s: %s", artist, title, exc)
+
+    return synced_count, touched_dirs
+
+
+def run_once(cfg: SyncConfig, store: SyncStore) -> int:
+    if not cfg.vk_service_token or not cfg.public_targets:
+        logger.info("VK_SERVICE_TOKEN or VK_PUBLIC_IDS not set — idle.")
+        return 0
+
+    vk_root = cfg.music_path / cfg.vk_subdir
+    vk_root.mkdir(parents=True, exist_ok=True)
+
+    client_kwargs: dict[str, Any] = {"timeout": 30.0, "follow_redirects": True}
+    if cfg.vk_proxy_url:
+        client_kwargs["proxy"] = cfg.vk_proxy_url
+
+    total_synced = 0
+    touched_dirs: set[Path] = set()
+    with httpx.Client(**client_kwargs) as client:
+        for target in cfg.public_targets:
+            if total_synced >= cfg.max_tracks_per_run:
+                break
+            try:
+                posts = _fetch_wall_posts(client, cfg, target)
+            except Exception as exc:
+                logger.warning("Failed fetching wall for target #%s: %s", cfg.public_targets.index(target) + 1, exc)
+                continue
+            for post in posts:
+                if total_synced >= cfg.max_tracks_per_run:
+                    break
+                added, dirs = _sync_post(
+                    client=client,
+                    cfg=cfg,
+                    store=store,
+                    vk_root=vk_root,
+                    post=post,
+                    remaining_budget=cfg.max_tracks_per_run - total_synced,
+                )
+                total_synced += added
+                touched_dirs.update(dirs)
+
+    _refresh_rclone_and_plex(cfg, touched_dirs)
+    return total_synced
+
+
+def main() -> None:
+    cfg = load_config()
+    stop_event = threading.Event()
+
+    def _handle_stop(_signum: int, _frame: Any) -> None:
+        stop_event.set()
+
+    signal.signal(signal.SIGTERM, _handle_stop)
+    signal.signal(signal.SIGINT, _handle_stop)
+
+    store = SyncStore(cfg.data_dir / "vk_sync.db")
+    logger.info(
+        "Started vk-sync (targets=%s, interval=%ss, max_per_run=%s, root=%s/%s)",
+        len(cfg.public_targets),
+        cfg.interval_seconds,
+        cfg.max_tracks_per_run,
+        cfg.music_path,
+        cfg.vk_subdir,
+    )
+    try:
+        while not stop_event.is_set():
+            try:
+                count = run_once(cfg, store)
+                if count > 0:
+                    logger.info("Cycle complete: synced %s new track(s)", count)
+            except Exception as exc:
+                logger.exception("Unexpected error during sync cycle: %s", exc)
+            stop_event.wait(cfg.interval_seconds)
+    finally:
+        store.close()
+        logger.info("Stopped vk-sync cleanly")
+
+
+if __name__ == "__main__":
+    main()
