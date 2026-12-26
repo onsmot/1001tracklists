@@ -1,9 +1,11 @@
 """Standalone VK public audio -> TG Drive (rclone mount) -> Plexamp sync worker.
 
 Uses a personal VK service token (``VK_SERVICE_TOKEN``) and ``wall.get`` to pull
-MP3 attachments plus post cover artwork, writes clean ID3v2.3 tags (no public
-names or links anywhere in folders, tags, or playlists), saves tracks into
-``<TGDRIVE_MUSIC_PATH>/VK/<Primary Artist>/<Album>/``, and refreshes Plex.
+MP3 attachments plus post cover artwork, parses structured release metadata
+(Title, Style/Genre, Label, Release Date) from post text, excludes videos, DJ
+sets, and Extended versions, writes clean ID3v2.3 tags (semicolon-separated
+genres for Plex Music, no public names or links anywhere), saves tracks into
+``<TGDRIVE_MUSIC_PATH>/vk/<Primary Artist>/<Album>/``, and refreshes Plex.
 """
 
 from __future__ import annotations
@@ -14,16 +16,30 @@ import os
 import re
 import signal
 import sqlite3
+import subprocess
 import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 import httpx
-from mutagen.id3 import APIC, ID3, ID3NoHeaderError, TALB, TCON, TDRC, TIT2, TPE1, TPE2, TRCK
+from mutagen.id3 import (
+    APIC,
+    ID3,
+    ID3NoHeaderError,
+    TALB,
+    TCON,
+    TDOR,
+    TDRC,
+    TIT2,
+    TPE1,
+    TPE2,
+    TPUB,
+    TRCK,
+)
 
 logging.basicConfig(
     level=os.environ.get("LOG_LEVEL", "INFO").upper(),
@@ -36,7 +52,8 @@ _MULTI_SPACE = re.compile(r"\s+")
 _PRIMARY_SPLIT = re.compile(
     r"\s+(?:b2b|vs\.?|feat\.?|ft\.?|x|with|&)\s+|\s*[,;&/]\s*", re.IGNORECASE
 )
-_HASHTAG_RE = re.compile(r"#([A-Za-zА-Яа-яЁё0-9_+-]{2,32})")
+_HASHTAG_RE = re.compile(r"#([A-Za-zА-Яа-яЁё0-9_@+-]{2,50})")
+_NUMERIC_TAG_RE = re.compile(r"^\d{1,3}$")
 _NORM_KEY_RE = re.compile(r"[^a-zа-яё0-9]+", re.IGNORECASE)
 _STOP_HASHTAGS = frozenset(
     {
@@ -63,10 +80,43 @@ _STOP_HASHTAGS = frozenset(
         "сингл",
     }
 )
+
+# Structured VK release post parsers (e.g. Style / Genre, Label, Release Date, [club...|Artist — Title])
+_STYLE_LINE_RE = re.compile(r"(?:^|\n)\s*(?:style|genre|жанр|стиль)\s*:\s*([^\n]+)", re.IGNORECASE)
+_LABEL_LINE_RE = re.compile(r"(?:^|\n)\s*(?:label|лейбл)\s*:\s*([^\n]+)", re.IGNORECASE)
+_DATE_LINE_RE = re.compile(
+    r"(?:^|\n)\s*(?:release\s*date|released|date|дата\s*выхода)\s*:\s*([^\n]+)",
+    re.IGNORECASE,
+)
+_ISO_DATE_RE = re.compile(r"(\d{4}-\d{2}-\d{2})")
+_YEAR_RE = re.compile(r"\b((?:19|20)\d{2})\b")
+_VK_MENTION_RE = re.compile(
+    r"\[(?:(?:club|public|id)\d+|https?://[^|\]]+)\|([^\]]+)\]", re.IGNORECASE
+)
+_VK_TAG_SUFFIX_RE = re.compile(r"@[A-Za-z0-9_]+")
+_WORLD_EXCL_RE = re.compile(r"^\s*(?:world\s+exclusive|exclusive|premiere)\s*:\s*", re.IGNORECASE)
 _ALBUM_HINT_RE = re.compile(
     r"(?:^|\n)\s*(?:album|ep|lp|альбом|мини-альбом)\s*[:\-—]\s*([^\n]{2,80})",
     re.IGNORECASE,
 )
+_FULL_ALBUM_LINK_RE = re.compile(
+    r"(?:весь\s+альбом|вся\s+компиляция|full\s+album)\s*:\s*(\S+)", re.IGNORECASE
+)
+_VK_PLAYLIST_ACT_RE = re.compile(r"audio_playlist(-?\d+)_(\d+)", re.IGNORECASE)
+_VK_PLAYLIST_PATH_RE = re.compile(
+    r"/music/(?:playlist|album)/(-?\d+)_(\d+)(?:_([A-Za-z0-9_-]+))?", re.IGNORECASE
+)
+_VK_WALL_POST_RE = re.compile(r"wall(-?\d+_\d+)", re.IGNORECASE)
+_TITLE_SEP_RE = re.compile(r"\s+[—–-]\s+")
+_CAMEL_SPLIT_RE = re.compile(r"([a-z])([A-Z])")
+
+# Exclusion patterns
+_EXTENDED_RE = re.compile(r"\bextended\b", re.IGNORECASE)
+_SET_TITLE_RE = re.compile(
+    r"\b(?:live\s*(?:@|at\b)|dj\s*set|essential\s*mix|radio\s*show|podcast|mixset|boiler\s*room|asot\s*\d+|abgt\s*\d+)\b",
+    re.IGNORECASE,
+)
+_TRACKLIST_TEXT_RE = re.compile(r"(?:^|\n)\s*tracklist\s*:", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -88,11 +138,47 @@ class SyncConfig:
     min_duration_sec: int
     max_duration_sec: int
     posts_per_public: int
+    skip_extended: bool = True
+    skip_posts_with_video: bool = False
+    max_release_age_days: int = 365
+    camoucat_base_url: str = ""
+    camoucat_auth_token: str = ""
+    ffmpeg_bin: str = "ffmpeg"
+
+
+@dataclass(frozen=True)
+class PlaylistRef:
+    owner_id: str
+    playlist_id: str
+    access_hash: str = ""
+
+
+@dataclass(frozen=True)
+class ParsedPostMeta:
+    """Structured release metadata extracted from a VK post body (no public references)."""
+
+    release_artist: str
+    release_title: str
+    genres: list[str]
+    label: str
+    release_date: str
+    year: int
+    is_tracklist_post: bool
+    has_full_album_link: bool
 
 
 def _env_str(name: str, default: str = "") -> str:
     val = (os.environ.get(name) or "").strip()
     return val if val else default
+
+
+def _env_bool(name: str, default: bool = False) -> bool:
+    raw = _env_str(name).lower()
+    if raw in ("1", "true", "yes", "on"):
+        return True
+    if raw in ("0", "false", "no", "off"):
+        return False
+    return default
 
 
 def _env_int(name: str, default: int, *, lo: int, hi: int) -> int:
@@ -123,8 +209,14 @@ def load_config() -> SyncConfig:
         interval_seconds=_env_int("VK_SYNC_INTERVAL_MIN", 30, lo=1, hi=1440) * 60,
         max_tracks_per_run=_env_int("VK_MAX_TRACKS_PER_RUN", 20, lo=1, hi=200),
         min_duration_sec=_env_int("VK_MIN_DURATION_SEC", 60, lo=0, hi=36000),
-        max_duration_sec=_env_int("VK_MAX_DURATION_SEC", 10800, lo=60, hi=86400),
+        max_duration_sec=_env_int("VK_MAX_DURATION_SEC", 1500, lo=60, hi=86400),
         posts_per_public=_env_int("VK_POSTS_PER_PUBLIC", 20, lo=1, hi=100),
+        skip_extended=_env_bool("VK_SKIP_EXTENDED", True),
+        skip_posts_with_video=_env_bool("VK_SKIP_POSTS_WITH_VIDEO", False),
+        max_release_age_days=_env_int("VK_MAX_RELEASE_AGE_DAYS", 365, lo=0, hi=36500),
+        camoucat_base_url=_env_str("CAMOUCAT_BASE_URL").rstrip("/"),
+        camoucat_auth_token=_env_str("CAMOUCAT_AUTH_TOKEN"),
+        ffmpeg_bin=_env_str("FFMPEG_BIN", "ffmpeg"),
     )
 
 
@@ -171,21 +263,118 @@ def is_safe_media_url(url: str) -> bool:
     return True
 
 
+def _clean_genre_token(raw: str) -> str:
+    token = _VK_TAG_SUFFIX_RE.sub("", raw or "")
+    token = token.lstrip("#").replace("_", " ").strip()
+    if not token:
+        return ""
+    if " " not in token:
+        token = _CAMEL_SPLIT_RE.sub(r"\1 \2", token)
+        token = re.sub(r"\bDrumand\s*Bass\b", "Drum & Bass", token, flags=re.IGNORECASE)
+    token = _MULTI_SPACE.sub(" ", token).strip()
+    return token.title() if token.islower() else token
+
+
+def _is_ignored_hashtag(tag_raw: str) -> bool:
+    base = tag_raw.split("@", 1)[0].strip().lower().replace("_", "")
+    if not base or _NUMERIC_TAG_RE.match(base):
+        return True
+    if base.startswith("speeeedy"):
+        return True
+    return base in _STOP_HASHTAGS
+
+
 def extract_genres_from_post(text: str) -> list[str]:
-    """Extract clean genre tags from VK post hashtags (skipping generic stop tags)."""
+    """Extract ordered genre list (first = primary genre for Plex).
+
+    Prefers structured ``Style:`` / ``Genre:`` lines (split by ``/``, ``,``, or
+    hashtags), falling back to non-rubric post hashtags when absent.
+    """
     seen: set[str] = set()
     genres: list[str] = []
-    for raw_tag in _HASHTAG_RE.findall(text or ""):
-        # VK hashtags often have @public_name suffix; strip trailing underscores/digits safely.
-        tag = raw_tag.split("@", 1)[0].replace("_", " ").strip()
-        key = tag.lower()
-        if not tag or key in _STOP_HASHTAGS or key in seen:
-            continue
+
+    def _push(raw: str) -> None:
+        cleaned = _clean_genre_token(raw)
+        key = cleaned.lower()
+        if not cleaned or key in _STOP_HASHTAGS or key in seen:
+            return
         seen.add(key)
-        genres.append(tag.title() if tag.islower() else tag)
-        if len(genres) >= 4:
-            break
+        genres.append(cleaned)
+
+    m_style = _STYLE_LINE_RE.search(text or "")
+    if m_style:
+        style_raw = m_style.group(1).strip()
+        if "#" in style_raw:
+            for tag in _HASHTAG_RE.findall(style_raw):
+                if not _is_ignored_hashtag(tag):
+                    _push(tag)
+        else:
+            for part in re.split(r"[/,|;]+", style_raw):
+                _push(part)
+        if genres:
+            return genres
+
+    for raw_tag in _HASHTAG_RE.findall(text or ""):
+        if _is_ignored_hashtag(raw_tag):
+            continue
+        _push(raw_tag)
     return genres
+
+
+def _extract_label(text: str) -> str:
+    m = _LABEL_LINE_RE.search(text or "")
+    if not m:
+        return ""
+    raw = _VK_TAG_SUFFIX_RE.sub("", m.group(1))
+    raw = raw.replace("#", "").strip()
+    return _MULTI_SPACE.sub(" ", raw)[:120]
+
+
+def _extract_release_date(text: str, fallback_year: int) -> tuple[str, int]:
+    m = _DATE_LINE_RE.search(text or "")
+    if m:
+        raw = m.group(1).strip()
+        m_iso = _ISO_DATE_RE.search(raw)
+        if m_iso:
+            iso = m_iso.group(1)
+            return iso, int(iso[:4])
+        m_yr = _YEAR_RE.search(raw)
+        if m_yr:
+            yr = m_yr.group(1)
+            return yr, int(yr)
+    return str(fallback_year), fallback_year
+
+
+def _extract_release_header(text: str) -> tuple[str, str]:
+    """Extract ``(artist, release_title)`` from ``[club...|Artist — Title]``."""
+    m = _VK_MENTION_RE.search(text or "")
+    if not m:
+        return "", ""
+    inner = _WORLD_EXCL_RE.sub("", m.group(1)).strip()
+    # Fix common post typo like "[club...|Track (BUNT. Remix])"
+    if "(" in inner and ")" not in inner:
+        inner = inner + ")"
+    parts = _TITLE_SEP_RE.split(inner, maxsplit=1)
+    if len(parts) == 2:
+        return _MULTI_SPACE.sub(" ", parts[0]).strip(), _MULTI_SPACE.sub(" ", parts[1]).strip()
+    return "", _MULTI_SPACE.sub(" ", inner).strip()
+
+
+def parse_post_metadata(text: str, post_ts: int) -> ParsedPostMeta:
+    """Parse Style/Genre, Label, Release Date, and release header from a VK post."""
+    fallback_year = datetime.fromtimestamp(post_ts, tz=timezone.utc).year
+    release_artist, release_title = _extract_release_header(text)
+    release_date, year = _extract_release_date(text, fallback_year)
+    return ParsedPostMeta(
+        release_artist=release_artist,
+        release_title=release_title,
+        genres=extract_genres_from_post(text),
+        label=_extract_label(text),
+        release_date=release_date,
+        year=year,
+        is_tracklist_post=bool(_TRACKLIST_TEXT_RE.search(text or "")),
+        has_full_album_link=bool(_FULL_ALBUM_LINK_RE.search(text or "")),
+    )
 
 
 def extract_album_name(
@@ -194,15 +383,64 @@ def extract_album_name(
     artist_group_size: int,
     track_title: str,
     year: int,
+    release_title: str = "",
 ) -> str:
-    """Infer album/EP name from post text for multi-track posts, else clean Single label."""
+    """Infer album/EP name from structured header or post text, else clean Single label."""
     if artist_group_size > 1:
+        if release_title:
+            return sanitize_fs_component(release_title, fallback=f"Singles ({year})", max_len=90)
         m = _ALBUM_HINT_RE.search(post_text or "")
         if m:
             return sanitize_fs_component(m.group(1), fallback=f"Singles ({year})", max_len=90)
         return f"Singles ({year})"
     title_clean = sanitize_fs_component(track_title, fallback="Track", max_len=80)
     return f"{title_clean} - Single"
+
+
+def is_release_too_old(
+    release_date: str,
+    max_age_days: int,
+    *,
+    now_date: datetime | None = None,
+) -> bool:
+    """Return ``True`` when parsed ``Release Date`` is older than ``max_age_days``."""
+    if max_age_days <= 0 or not release_date:
+        return False
+    today = (now_date or datetime.now(timezone.utc)).date()
+    m_iso = _ISO_DATE_RE.search(release_date)
+    if m_iso:
+        try:
+            rel_day = datetime.strptime(m_iso.group(1), "%Y-%m-%d").date()
+            return (today - rel_day).days > max_age_days
+        except ValueError:
+            return False
+    m_yr = _YEAR_RE.search(release_date)
+    if m_yr:
+        rel_year = int(m_yr.group(1))
+        cutoff_year = today.year - max(1, max_age_days // 365)
+        return rel_year < cutoff_year
+    return False
+
+
+def is_excluded_audio(
+    *,
+    artist: str,
+    title: str,
+    duration: int,
+    cfg: SyncConfig,
+    is_tracklist_post: bool,
+) -> str | None:
+    """Return a short exclusion reason when an audio item should be skipped, else ``None``."""
+    if cfg.skip_extended and _EXTENDED_RE.search(title or ""):
+        return "extended"
+    if duration < cfg.min_duration_sec:
+        return "too_short"
+    if duration > cfg.max_duration_sec:
+        return "too_long_or_set"
+    combined = f"{artist} - {title}"
+    if duration >= 1200 and (is_tracklist_post or _SET_TITLE_RE.search(combined)):
+        return "dj_set"
+    return None
 
 
 def pick_best_photo_url(attachments: list[dict[str, Any]]) -> str:
@@ -254,14 +492,15 @@ def write_id3_tags(
     artist: str,
     album_artist: str,
     album: str,
-    year: int,
+    release_date: str,
     genres: list[str],
+    label: str = "",
     track_no: int | None = None,
     track_total: int | None = None,
     cover_bytes: bytes | None = None,
     cover_mime: str = "image/jpeg",
 ) -> None:
-    """Write clean ID3v2.3 tags (no VK public name or URL anywhere)."""
+    """Write clean ID3v2.3 tags (``;``-delimited genres for Plex, no public references)."""
     try:
         tags = ID3(str(mp3_path))
     except ID3NoHeaderError:
@@ -274,9 +513,14 @@ def write_id3_tags(
     tags.add(TPE1(encoding=3, text=artist))
     tags.add(TPE2(encoding=3, text=album_artist))
     tags.add(TALB(encoding=3, text=album))
-    tags.add(TDRC(encoding=3, text=str(year)))
+    if release_date:
+        tags.add(TDRC(encoding=3, text=release_date))
+        tags.add(TDOR(encoding=3, text=release_date[:4]))
+    if label:
+        tags.add(TPUB(encoding=3, text=label))
     if genres:
-        tags.add(TCON(encoding=3, text=genres))
+        # Plex Music ID3v2.3 splits multi-genres strictly on ';' (not mutagen's default '/').
+        tags.add(TCON(encoding=3, text=";".join(genres)))
     if track_no is not None:
         trck_val = f"{track_no}/{track_total}" if track_total else str(track_no)
         tags.add(TRCK(encoding=3, text=trck_val))
@@ -376,6 +620,193 @@ def _download_cover(client: httpx.Client, url: str) -> tuple[bytes | None, str]:
         return None, "image/jpeg"
 
 
+def parse_vk_playlist_url(url: str) -> PlaylistRef | None:
+    """Extract ``(owner_id, playlist_id, access_hash)`` from a VK playlist/album URL."""
+    raw = (url or "").strip()
+    if not raw:
+        return None
+    try:
+        parsed = urlparse(raw)
+    except ValueError:
+        return None
+    host = (parsed.hostname or "").lower()
+    if host and not (
+        host == "vk.com"
+        or host.endswith(".vk.com")
+        or host == "vk.ru"
+        or host.endswith(".vk.ru")
+    ):
+        return None
+    qs = parse_qs(parsed.query)
+    access_hash = (qs.get("access_hash") or [""])[0].strip()
+
+    for act in qs.get("act") or []:
+        m = _VK_PLAYLIST_ACT_RE.search(act)
+        if m:
+            return PlaylistRef(
+                owner_id=m.group(1),
+                playlist_id=m.group(2),
+                access_hash=access_hash,
+            )
+
+    m_path = _VK_PLAYLIST_PATH_RE.search(parsed.path or "")
+    if m_path:
+        return PlaylistRef(
+            owner_id=m_path.group(1),
+            playlist_id=m_path.group(2),
+            access_hash=(m_path.group(3) or access_hash).strip(),
+        )
+    return None
+
+
+def parse_vk_wall_post_ref(url: str) -> str | None:
+    """Extract ``-owner_post`` ID from a VK wall post URL."""
+    m = _VK_WALL_POST_RE.search(url or "")
+    return m.group(1) if m else None
+
+
+def _extract_playlist_ref_from_attachments(attachments: list[dict[str, Any]]) -> PlaylistRef | None:
+    for att in attachments or []:
+        atype = att.get("type")
+        if atype == "audio_playlist":
+            pl = att.get("audio_playlist") or {}
+            oid = str(pl.get("owner_id") or "").strip()
+            pid = str(pl.get("id") or "").strip()
+            ahash = str(pl.get("access_key") or pl.get("access_hash") or "").strip()
+            if oid and pid:
+                return PlaylistRef(owner_id=oid, playlist_id=pid, access_hash=ahash)
+        elif atype == "link":
+            link_url = str((att.get("link") or {}).get("url") or "")
+            ref = parse_vk_playlist_url(link_url)
+            if ref is not None:
+                return ref
+    return None
+
+
+def _fetch_wall_post_by_id(client: httpx.Client, cfg: SyncConfig, post_ref: str) -> dict[str, Any] | None:
+    resp = client.get(
+        "https://api.vk.com/method/wall.getById",
+        params={
+            "posts": post_ref,
+            "v": cfg.vk_api_version,
+            "access_token": cfg.vk_service_token,
+        },
+    )
+    resp.raise_for_status()
+    payload = resp.json()
+    if "error" in payload:
+        return None
+    raw_resp = payload.get("response")
+    items = raw_resp.get("items") if isinstance(raw_resp, dict) else raw_resp
+    if isinstance(items, list) and items and isinstance(items[0], dict):
+        return items[0]
+    return None
+
+
+def _resolve_playlist_ref(
+    client: httpx.Client, cfg: SyncConfig, post: dict[str, Any], post_text: str
+) -> PlaylistRef | None:
+    direct = _extract_playlist_ref_from_attachments(post.get("attachments") or [])
+    if direct is not None:
+        return direct
+    m = _FULL_ALBUM_LINK_RE.search(post_text or "")
+    if not m:
+        return None
+    hint_url = m.group(1).strip().rstrip(".,;)")
+    parsed = parse_vk_playlist_url(hint_url)
+    if parsed is not None:
+        return parsed
+    wall_ref = parse_vk_wall_post_ref(hint_url)
+    if wall_ref and cfg.vk_service_token:
+        try:
+            linked_post = _fetch_wall_post_by_id(client, cfg, wall_ref)
+            if linked_post is not None:
+                return _extract_playlist_ref_from_attachments(linked_post.get("attachments") or [])
+        except Exception as exc:
+            logger.warning("Failed resolving linked album post %s: %s", wall_ref, exc)
+    return None
+
+
+def _fetch_playlist_via_camoucat(
+    client: httpx.Client, cfg: SyncConfig, ref: PlaylistRef
+) -> tuple[str, list[dict[str, Any]]]:
+    """Fetch full playlist tracks via Camoucat's authenticated VK browser session."""
+    if not cfg.camoucat_base_url:
+        return "", []
+    headers: dict[str, str] = {}
+    if cfg.camoucat_auth_token:
+        headers["X-Camoucat-Token"] = cfg.camoucat_auth_token
+    body: dict[str, Any] = {
+        "owner_id": ref.owner_id,
+        "playlist_id": ref.playlist_id,
+        "access_hash": ref.access_hash,
+        "timeout_s": 90,
+    }
+    if cfg.vk_proxy_url:
+        body["proxy_url"] = cfg.vk_proxy_url
+    try:
+        resp = client.post(
+            f"{cfg.camoucat_base_url}/vk/playlist",
+            json=body,
+            headers=headers,
+            timeout=120.0,
+        )
+    except Exception as exc:
+        logger.warning("Camoucat playlist request failed: %s", exc)
+        return "", []
+    if resp.status_code == 401:
+        try:
+            err = (resp.json() or {}).get("error") or "unauthorized"
+        except Exception:
+            err = "unauthorized"
+        logger.warning(
+            "Camoucat VK session unavailable (%s) — complete QR login on /vk/qr-login/start",
+            err,
+        )
+        return "", []
+    if resp.status_code >= 400:
+        logger.warning("Camoucat playlist returned HTTP %s", resp.status_code)
+        return "", []
+    data = resp.json()
+    if not isinstance(data, dict) or not data.get("ok"):
+        return "", []
+    title = str(data.get("title") or "").strip()
+    tracks = [t for t in (data.get("tracks") or []) if isinstance(t, dict)]
+    return title, tracks
+
+
+def _download_hls_to_temp(m3u8_url: str, tmp_path: Path, ffmpeg_bin: str = "ffmpeg") -> int:
+    if not is_safe_media_url(m3u8_url):
+        raise ValueError("Refusing unsafe HLS URL")
+    cmd = [
+        ffmpeg_bin,
+        "-nostdin",
+        "-y",
+        "-loglevel",
+        "error",
+        "-protocol_whitelist",
+        "https,tls,tcp,crypto,file",
+        "-i",
+        m3u8_url,
+        "-vn",
+        "-c:a",
+        "libmp3lame",
+        "-b:a",
+        "320k",
+        "-f",
+        "mp3",
+        str(tmp_path),
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300, check=False)
+    if proc.returncode != 0:
+        err = (proc.stderr or "").strip()[:200]
+        raise RuntimeError(f"ffmpeg HLS conversion failed (rc={proc.returncode}): {err}")
+    total = tmp_path.stat().st_size if tmp_path.exists() else 0
+    if total < 10_000:
+        raise RuntimeError(f"Converted MP3 too small ({total} bytes)")
+    return total
+
+
 def _download_mp3_to_temp(client: httpx.Client, url: str, tmp_path: Path) -> int:
     if not is_safe_media_url(url):
         raise ValueError("Refusing unsafe audio URL")
@@ -445,61 +876,122 @@ def _sync_post(
     remaining_budget: int,
 ) -> tuple[int, set[Path]]:
     attachments = post.get("attachments") or []
+    has_video = any(att.get("type") == "video" for att in attachments)
+    if cfg.skip_posts_with_video and has_video:
+        return 0, set()
+
     audios = [att["audio"] for att in attachments if att.get("type") == "audio" and att.get("audio")]
+    post_text = str(post.get("text") or "")
+    post_ts = int(post.get("date") or time.time())
+    meta = parse_post_metadata(post_text, post_ts)
+
+    playlist_ref = _resolve_playlist_ref(client, cfg, post, post_text)
+    if not audios and playlist_ref is None:
+        return 0, set()
+
+    if is_release_too_old(meta.release_date, cfg.max_release_age_days):
+        logger.debug(
+            "Skipped old release (date=%s, max_age_days=%s): %s",
+            meta.release_date,
+            cfg.max_release_age_days,
+            meta.release_title or "post",
+        )
+        return 0, set()
+
+    playlist_title = ""
+    if playlist_ref is not None and cfg.camoucat_base_url:
+        pl_title, pl_tracks = _fetch_playlist_via_camoucat(client, cfg, playlist_ref)
+        if pl_tracks and (not audios or len(pl_tracks) > len(audios)):
+            logger.info(
+                "Expanded album playlist %s_%s via camoucat (%s tracks vs %s attached)",
+                playlist_ref.owner_id,
+                playlist_ref.playlist_id,
+                len(pl_tracks),
+                len(audios),
+            )
+            audios = pl_tracks
+            playlist_title = pl_title
+    elif meta.has_full_album_link or playlist_ref is not None:
+        logger.info(
+            "Post references a full album/compilation link (camoucat unavailable; "
+            "syncing up to %s attached audio tracks): %s",
+            len(audios),
+            meta.release_title or "album",
+        )
+
     if not audios:
         return 0, set()
 
-    post_text = str(post.get("text") or "")
-    genres = extract_genres_from_post(post_text)
-    post_ts = int(post.get("date") or time.time())
-    year = datetime.fromtimestamp(post_ts, tz=timezone.utc).year
+    # Filter out Extended versions, videos/sets, and unplayable tracks before album grouping.
+    eligible: list[dict[str, Any]] = []
+    for a in audios:
+        url = str(a.get("url") or "")
+        if not url or "audio_api_unavailable" in url:
+            continue
+        is_hls = bool(a.get("is_hls")) or ".m3u8" in urlparse(url).path.lower()
+        if is_hls and not cfg.ffmpeg_bin:
+            continue
+        duration = int(a.get("duration") or 0)
+        artist = (str(a.get("artist") or "")).strip() or "Unknown Artist"
+        title = (str(a.get("title") or "")).strip() or "Untitled"
+        reason = is_excluded_audio(
+            artist=artist,
+            title=title,
+            duration=duration,
+            cfg=cfg,
+            is_tracklist_post=meta.is_tracklist_post,
+        )
+        if reason:
+            logger.debug("Skipped track (%s): %s - %s (%ss)", reason, artist, title, duration)
+            continue
+        eligible.append(a)
+
+    if not eligible:
+        return 0, set()
+
+    distinct_primary = {extract_primary_artist(str(a.get("artist") or "")) for a in eligible}
+    is_various_artists = len(distinct_primary) > 1
+    group_size = len(eligible)
+    effective_release_title = meta.release_title or playlist_title
+
     photo_url = pick_best_photo_url(attachments)
     cover_bytes: bytes | None = None
     cover_mime = "image/jpeg"
     cover_loaded = False
-
-    # Count how many tracks in this post share each primary artist (for EP/album grouping).
-    artist_counts: dict[str, int] = {}
-    artist_seq: dict[str, int] = {}
-    for a in audios:
-        pa = extract_primary_artist(str(a.get("artist") or ""))
-        artist_counts[pa] = artist_counts.get(pa, 0) + 1
+    cover_written_dirs: set[Path] = set()
 
     synced_count = 0
     touched_dirs: set[Path] = set()
 
-    for a in audios:
+    for seq, a in enumerate(eligible, start=1):
         if synced_count >= remaining_budget:
             break
         owner_id = a.get("owner_id")
         audio_id = a.get("id")
         url = str(a.get("url") or "")
-        duration = int(a.get("duration") or 0)
+        is_hls = bool(a.get("is_hls")) or ".m3u8" in urlparse(url).path.lower()
         artist = (str(a.get("artist") or "")).strip() or "Unknown Artist"
         title = (str(a.get("title") or "")).strip() or "Untitled"
-
-        if not url or "audio_api_unavailable" in url or ".m3u8" in urlparse(url).path.lower():
-            continue
-        if duration < cfg.min_duration_sec or duration > cfg.max_duration_sec:
-            continue
 
         vk_track_id = f"{owner_id}_{audio_id}"
         dedup_key = normalize_dedup_key(artist, title)
         if store.is_synced(vk_track_id, dedup_key):
             continue
 
-        primary_artist = extract_primary_artist(artist)
-        group_size = artist_counts.get(primary_artist, 1)
-        seq = artist_seq.get(primary_artist, 0) + 1
-        artist_seq[primary_artist] = seq
-
+        album_artist = (
+            "Various Artists" if is_various_artists else extract_primary_artist(artist)
+        )
         album = extract_album_name(
-            post_text, artist_group_size=group_size, track_title=title, year=year
+            post_text,
+            artist_group_size=group_size,
+            track_title=title,
+            year=meta.year,
+            release_title=effective_release_title,
         )
         track_no = seq if group_size > 1 else None
         dest = build_track_dest_path(
             vk_root=vk_root,
-            primary_artist=primary_artist,
+            primary_artist=album_artist,
             album=album,
             artist=artist,
             title=title,
@@ -512,30 +1004,42 @@ def _sync_post(
             if not cover_loaded and photo_url:
                 cover_bytes, cover_mime = _download_cover(client, photo_url)
                 cover_loaded = True
-            size_bytes = _download_mp3_to_temp(client, url, tmp_path)
+            if is_hls:
+                size_bytes = _download_hls_to_temp(url, tmp_path, cfg.ffmpeg_bin)
+            else:
+                size_bytes = _download_mp3_to_temp(client, url, tmp_path)
             write_id3_tags(
                 tmp_path,
                 title=title,
                 artist=artist,
-                album_artist=primary_artist,
+                album_artist=album_artist,
                 album=album,
-                year=year,
-                genres=genres,
+                release_date=meta.release_date,
+                genres=meta.genres,
+                label=meta.label,
                 track_no=track_no,
                 track_total=group_size if group_size > 1 else None,
                 cover_bytes=cover_bytes,
                 cover_mime=cover_mime,
             )
             os.replace(tmp_path, dest)
+            if group_size > 1 and cover_bytes and dest.parent not in cover_written_dirs:
+                ext = ".png" if cover_mime == "image/png" else ".jpg"
+                cover_file = dest.parent / f"cover{ext}"
+                if not cover_file.exists():
+                    cover_file.write_bytes(cover_bytes)
+                cover_written_dirs.add(dest.parent)
             store.mark_synced(vk_track_id, dedup_key, str(dest))
             synced_count += 1
             touched_dirs.add(dest.parent)
             logger.info(
-                "Synced %s - %s | album=%s | genres=%s | bytes=%s",
+                "Synced %s - %s | album=%s | date=%s | label=%s | genres=%s | bytes=%s",
                 artist,
                 title,
                 album,
-                ",".join(genres) or "-",
+                meta.release_date,
+                meta.label or "-",
+                ";".join(meta.genres) or "-",
                 size_bytes,
             )
         except Exception as exc:
@@ -560,13 +1064,13 @@ def run_once(cfg: SyncConfig, store: SyncStore) -> int:
     total_synced = 0
     touched_dirs: set[Path] = set()
     with httpx.Client(**client_kwargs) as client:
-        for target in cfg.public_targets:
+        for idx, target in enumerate(cfg.public_targets, start=1):
             if total_synced >= cfg.max_tracks_per_run:
                 break
             try:
                 posts = _fetch_wall_posts(client, cfg, target)
             except Exception as exc:
-                logger.warning("Failed fetching wall for target #%s: %s", cfg.public_targets.index(target) + 1, exc)
+                logger.warning("Failed fetching wall for target #%s: %s", idx, exc)
                 continue
             for post in posts:
                 if total_synced >= cfg.max_tracks_per_run:
@@ -598,10 +1102,11 @@ def main() -> None:
 
     store = SyncStore(cfg.data_dir / "vk_sync.db")
     logger.info(
-        "Started vk-sync (targets=%s, interval=%ss, max_per_run=%s, root=%s/%s)",
+        "Started vk-sync (targets=%s, interval=%ss, max_per_run=%s, skip_extended=%s, root=%s/%s)",
         len(cfg.public_targets),
         cfg.interval_seconds,
         cfg.max_tracks_per_run,
+        cfg.skip_extended,
         cfg.music_path,
         cfg.vk_subdir,
     )
