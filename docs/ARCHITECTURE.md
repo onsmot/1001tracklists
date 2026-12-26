@@ -1,6 +1,6 @@
 # SetCast Architecture
 
-**SetCast** is a self-hosted system for monitoring new DJ sets on `1001Tracklists`, searching/downloading/transcoding audio, and publishing to a Telegram channel with support for files up to **2 GB** (via MTProto) and clickable timecodes.
+**SetCast** is a self-hosted system for monitoring new DJ sets on `1001Tracklists`, searching/downloading/transcoding audio, and publishing to **Plexamp / TG Drive** (`/music/sets`, with synced `.lrc` tracklists) or a Telegram channel (up to **2 GB** via MTProto). The Telegram bot stays active in Plexamp-only mode for admin commands (`/status`, `/poll`, `/publish`) and Grafana alerts. Alongside `setcast`, the standalone **`vk-sync`** service syncs MP3 tracks and full albums from VK publics into `/music/vk`.
 
 The architecture is built as a **modular monolith** around a **single VPS with SQLite WAL** (single source of truth), two optional stateless workers in **GitHub Actions**, and a local observability stack (`Prometheus + Loki + Promtail + Grafana`).
 
@@ -23,12 +23,18 @@ flowchart TD
         SCRAPER["Catalog (backend/modules/catalog/)<br/>parsing · scraping · Camoufox"]
         PUB["Worker 3 — Publisher<br/>(strict queue_order ASC)"]
         MEDIA["Audio (backend/modules/audio/)<br/>search/ · download/ (yt-dlp · ffmpeg)"]
-        TG_OUT["Delivery (backend/modules/delivery/)<br/>Bot API <= 48 MB · Telethon <= 2 GB"]
+        TG_OUT["Delivery (backend/modules/delivery/)<br/>Plexamp/TG Drive · Bot API · Telethon"]
+    end
+
+    subgraph SIDECARS["Sidecars (docker-compose.yml)"]
+        CAT["Camoucat (8191)<br/>Turnstile + VK QR session"]
+        VKS["vk-sync (services/vk-sync/)<br/>wall.get + ffmpeg HLS + ID3v2.3"]
+        TGD["TG Drive (rclone mount)<br/>/music/sets · /music/vk -> Plexamp"]
     end
 
     subgraph MON["Observability (services/monitoring/, 127.0.0.1)"]
         PROM["Prometheus + node-exporter<br/>scrapes /metrics & VPS"]
-        LOKI["Promtail + Loki<br/>setcast & bgutil logs"]
+        LOKI["Promtail + Loki<br/>setcast, bgutil, camoucat, vk-sync logs"]
         GRAF["Grafana (/logs/)<br/>3 dashboards + 12 alerts"]
     end
 
@@ -66,6 +72,9 @@ flowchart TD
     MEDIA <--> SRC
     PUB --> TG_OUT
     TG_OUT <--> TG
+    TG_OUT -->|"atomic write + .lrc + refresh"| TGD
+    VKS -->|"atomic MP3 + ID3v2.3 + cover"| TGD
+    VKS -.->|"POST /vk/playlist"| CAT
 
     PROM -->|"GET 127.0.0.1:8000/metrics"| OBS
     LOKI -->|"Docker logs"| VPS
@@ -90,7 +99,7 @@ flowchart TD
 ## Subsystems
 
 ### 1. VPS (`docker-compose.yml`, `backend/main.py`)
-- Primary containers: `setcast` (Python HTTP server + built React `dist/` + background workers + Camoufox) and `setcast-bgutil` (YouTube PO Token provider on `127.0.0.1:4416`).
+- Primary containers: `setcast` (Python HTTP server + built React `dist/` + background workers), `setcast-bgutil` (YouTube PO Token provider on `127.0.0.1:4416`), `setcast-camoucat` (anti-detect Firefox sidecar on `127.0.0.1:8191` with persistent `camoucat_data:/data` volume for VK QR-login state), and `setcast-vk-sync` (standalone VK public sync worker with `vk_sync_data:/data` and `ffmpeg`).
 - **SQLite WAL (`backend/storage/`)** — single source of truth:
   - `settings` — `app_settings`, `autopoll_state`, `enrich_cooldown_state`, `feed_cache`, `feed_cursor`, YouTube/Mixcloud cookies, `mtproto_config`, `admin_auth_hash`, `telegram_channel_override`;
   - `jobs` — strict queue ordered by monotonic `queue_order ASC` with statuses `discovered -> scraping -> ready -> downloading -> transcoding -> uploading -> completed / failed`;
@@ -124,8 +133,8 @@ flowchart TD
 ### 5. Audio & Publishing (`backend/modules/audio/`, `backend/modules/delivery/`, `backend/modules/pipeline/`)
 - **Worker 3 (Publisher)** strictly publishes the head job in `queue_order ASC`, never overtaking unfinished earlier sets.
 - Source priority: `SoundCloud -> Apple Podcasts -> HearThis.at -> Direct -> YouTube -> Mixcloud` (plus polymorphic search via `AudioSearchProvider` in `backend/modules/audio/search/`).
-- Files `<= 48 MB` are sent via Bot API (`bot_api.py`); files `> 48 MB` (up to `2 GB`) use Telethon (`mtproto_client.py`).
-- Timecodes are emitted as plain text outside `<code>...</code>`; long tracklists are posted as comments under the auto-forwarded post.
+- **Plexamp-only mode (`plexamp.py`)**: active when `PLEX_URL`, `PLEX_TOKEN`, `PLEX_SETS_SECTION_ID`, and `TGDRIVE_MUSIC_PATH` are set. Writes sets atomically into `<TGDRIVE_MUSIC_PATH>/sets/<Primary Artist>/<Album>/` with synced `.lrc` tracklists (`write_set_lrc_to_plexamp`), triggers optional `rclone rc` `vfs/refresh` and partial Plex library refresh, removes the 48 MB upload cap, and keeps `webhook.py` / `alerts.py` active when `TELEGRAM_BOT_TOKEN` is set.
+- **Telegram mode**: files `<= 48 MB` are sent via Bot API (`bot_api.py`); files `> 48 MB` (up to `2 GB`) use Telethon (`mtproto_client.py`). Timecodes are emitted as plain text outside `<code>...</code>`; long tracklists are posted as comments under the auto-forwarded post.
 
 ### 6. Observability & Alerting (`services/monitoring/`)
 - Five-container stack (`prometheus`, `node-exporter`, `loki`, `promtail`, `grafana`) bound strictly to `127.0.0.1` and exposed through Caddy (`services/Caddyfile.snippet`) under `/logs/` with mandatory Grafana login.
@@ -138,3 +147,9 @@ flowchart TD
 ### 7. Frontend (`frontend/`, `contracts/types.ts`)
 - React + Vite + Tailwind SPA organized into vertical slices (`app/`, `features/{feed,inspector,queue,history,settings}/`, `shared/`), with its own `package.json`, `index.html`, `vite.config.ts`, `tsconfig.json`, and `tests/`.
 - In local development, Vite runs via `npm --prefix frontend run dev` using `frontend/vite.config.ts`; in production on the VPS, `Dockerfile` builds `frontend/dist` and serves it via `backend/main.py` (port 8000).
+
+### 8. VK Sync & Camoucat VK Playlists (`services/vk-sync/`, `services/camoucat/`)
+- **`services/vk-sync/sync.py`** polls configured VK publics via `VK_SERVICE_TOKEN` (`wall.get`, `v=5.199`) and writes clean MP3s into `<TGDRIVE_MUSIC_PATH>/vk/<Album Artist>/<Album>/` (never mentioning VK publics in folders, ID3 tags, or logs).
+- Structured post parsing extracts `Style:`/`Genre:` -> semicolon-delimited ID3v2.3 `TCON` (first genre primary for Plex Music), `Label:` -> `TPUB`, `Release Date:` -> `TDRC`/`TDOR`, and `[club...|Artist — Title]` -> `TALB`; strips `COMM`/`WOAR`/`WXXX`, embeds post cover art as `APIC` (plus `cover.jpg` for multi-track albums), and deduplicates in SQLite WAL (`/data/vk_sync.db`).
+- Excludes Extended mixes (`VK_SKIP_EXTENDED=1`), DJ sets/live recordings (`> VK_MAX_DURATION_SEC` or tracklist posts >= 20 min), old/retro releases (`VK_MAX_RELEASE_AGE_DAYS=365`), and optionally video posts (`VK_SKIP_POSTS_WITH_VIDEO=1`).
+- **Full albums (11+ tracks)**: posts with `audio_playlist` attachments, `link` playlist URLs, or `Весь альбом:` / `Вся компиляция:` wall references call `POST http://127.0.0.1:8191/vk/playlist` on `setcast-camoucat`. Camoucat holds a persistent VK browser session (`camoucat_data:/data/vk_storage_state.json`, created once via `/vk/qr-login/start` + `/vk/qr-login/qr.png`), executes `al_audio.php` (`load_section` + `reload_audios`) inside the real browser context, and decodes `audio_api_unavailable` URLs. HLS `.m3u8` streams are converted to 320 kbps MP3 via `ffmpeg`. If the session is missing/expired (`401`), `vk-sync` falls back to the attached post MP3s.

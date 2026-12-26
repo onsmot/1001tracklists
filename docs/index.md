@@ -1,6 +1,6 @@
 # SetCast Docs
 
-Unified technical documentation portal for **SetCast** — a self-hosted system for monitoring DJ sets on `1001Tracklists`, downloading audio (up to 2 GB via MTProto), and publishing to a Telegram channel with clickable timecodes.
+Unified technical documentation portal for **SetCast** — a self-hosted system for monitoring DJ sets on `1001Tracklists`, downloading audio, and publishing to **Plexamp / TG Drive** (with optional Telegram channel publishing, Telegram bot commands, Grafana alerts, and a standalone **vk-sync** worker for VK public tracks and full albums).
 
 <div class="grid cards" markdown>
 
@@ -45,8 +45,11 @@ flowchart LR
     UI["React SPA<br/>(frontend/src/)"] <-->|"HTTPS Bearer"| API["SetCast VPS<br/>(backend/main.py)"]
     TG["Telegram<br/>Bot API / MTProto"] <-->|"webhook + send"| API
     API <--> DB[("SQLite WAL<br/>data/setcast.db")]
-    API <--> SCR["1001Tracklists<br/>HTTP / Camoufox"]
+    API <--> SCR["1001Tracklists<br/>HTTP / Camoucat"]
     API <--> AUD["Audio sources<br/>+ bgutil (4416)"]
+    API --> PLEX["Plexamp / TG Drive<br/>(/music/sets)"]
+    VK["vk-sync worker<br/>(VK API + ffmpeg)"] --> PLEX_VK["Plexamp / TG Drive<br/>(/music/vk)"]
+    VK -.->|"11+ track playlists"| CAT["Camoucat (8191)<br/>VK QR session"]
     GHA["GitHub Actions<br/>Collector / Enricher"] -.->|"/api/internal/*"| API
     OBS["Prometheus + Loki<br/>+ Grafana (/logs/)"] <-->|"metrics / alerts"| API
 ```

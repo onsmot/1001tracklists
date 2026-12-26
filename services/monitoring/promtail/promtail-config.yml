@@ -21,6 +21,7 @@ scrape_configs:
               - setcast
               - setcast-bgutil
               - setcast-camoucat
+              - setcast-vk-sync
     relabel_configs:
       - source_labels: ['__meta_docker_container_name']
         regex: '/(.*)'
@@ -28,7 +29,7 @@ scrape_configs:
       - source_labels: ['__meta_docker_container_log_stream']
         target_label: 'stream'
       - source_labels: ['__meta_docker_container_name']
-        regex: '/setcast(-bgutil|-camoucat)?$'
+        regex: '/setcast(-bgutil|-camoucat|-vk-sync)?$'
         action: keep
     pipeline_stages:
       - docker: {}

@@ -117,6 +117,10 @@ sequenceDiagram
 | `handle_update_post()` | `backend/api/post_handlers.py` | `state`, JSON body with `tracklistId`, `tracks`, `targetPlacement` | HTTP `200 { record, deletedCommentCount }`; syncs Telegram and `history` |
 | `resolve_telegram_forward()` | `backend/storage/cache_repo.py` | `channel_id`, `channel_message_id`, `timeout_s=45.0` | Polls `telegram_forwards` every `0.5s`; returns `(discussion_chat_id, discussion_msg_id) \| None` |
 | `fetch_channel_chat_info()` | `backend/modules/delivery/bot_api.py` | `token`, `channel_id` | `(numeric_channel_id, linked_chat_id \| None)`; logs warning on failure |
+| `publish_to_plexamp()` | `backend/modules/delivery/plexamp.py` | `details`, audio/cover paths, `cfg` | Writes MP3 + `.lrc` atomically under `/music/sets`, triggers `rclone` & partial Plex refresh |
+| `write_set_lrc_to_plexamp()` | `backend/modules/delivery/plexamp.py` | `record`, `tracks`, `cfg` | Atomically updates synced `.lrc` tracklist file and refreshes Plex item path |
+| `fetch_vk_playlist()` | `services/camoucat/service.py` | `owner_id`, `playlist_id`, `access_hash` | Loads `vk_storage_state.json`, runs in-page `load_section`/`reload_audios`, decodes URLs |
+| `run_once()` / `_sync_post()` | `services/vk-sync/sync.py` | `SyncConfig`, `SyncStore` | Parses post metadata, expands playlists via Camoucat, converts HLS via `ffmpeg`, writes ID3v2.3 |
 
 ---
 
@@ -143,3 +147,5 @@ sequenceDiagram
    - `backend/tests/test_publisher_and_providers.py` — `publish_to_telegram` + search providers
    - `backend/tests/test_delivery_and_audio.py` — `webhook` + `post_manager` + caption <-> comments move
    - `backend/tests/test_delivery_transports_and_tracked.py` — `bot_api` + `mtproto` + `tracked`
+   - `backend/tests/test_plexamp.py` — Plexamp-only publish, `.lrc`, sanitization, partial refresh
+   - `services/vk-sync/test_sync.py` — VK post parsing, filters, playlist expansion/fallback, URL decoder

@@ -117,7 +117,7 @@ nav:
       - Observability: reference/backend/observability.md
       - Catalog (1001TL & GHA): reference/backend/catalog.md
       - Audio (Search & Download): reference/backend/audio.md
-      - Delivery (Telegram): reference/backend/delivery.md
+      - Delivery (Telegram & Plexamp): reference/backend/delivery.md
       - Pipeline (Queue & Tracked): reference/backend/pipeline.md
   - Frontend API:
       - reference/frontend/index.md
@@ -128,4 +128,5 @@ nav:
       - Telegram Webhook & Comments: runbooks/telegram-webhook.md
       - Anti-bot, 403 & Camoufox: runbooks/antibot-and-proxy.md
       - Audio, cookies & bgutil: runbooks/audio-and-bgutil.md
+      - Plexamp & VK Sync: runbooks/plexamp-and-vk-sync.md
       - Monitoring & Debugging: runbooks/observability-and-debug.md
