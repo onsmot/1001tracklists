@@ -60,6 +60,7 @@ services:
       MAX_PER_RUN: ${MAX_PER_RUN:-8}
     volumes:
       - setcast_data:/app/data
+      - ${TGDRIVE_MUSIC_PATH:-/mnt/teldrive-music}:${TGDRIVE_MUSIC_PATH:-/mnt/teldrive-music}:rslave
     logging:
       driver: json-file
       options:
@@ -165,8 +166,30 @@ services:
         max-size: "10m"
         max-file: "3"
 
+  vk-sync:
+    build:
+      context: ./services/vk-sync
+      dockerfile: Dockerfile
+    container_name: setcast-vk-sync
+    restart: unless-stopped
+    network_mode: host
+    env_file:
+      - .env
+    environment:
+      TGDRIVE_MUSIC_PATH: ${TGDRIVE_MUSIC_PATH:-/mnt/teldrive-music}
+      VK_SYNC_DATA_DIR: /data
+    volumes:
+      - vk_sync_data:/data
+      - ${TGDRIVE_MUSIC_PATH:-/mnt/teldrive-music}:${TGDRIVE_MUSIC_PATH:-/mnt/teldrive-music}:rslave
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
 volumes:
   setcast_data:
+  vk_sync_data:
   loki_data:
   promtail_positions:
   prometheus_data:

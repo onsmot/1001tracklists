@@ -16,26 +16,27 @@
         "name": "container",
         "label": "Container",
         "type": "custom",
-        "query": "setcast,setcast-bgutil",
+        "query": "setcast,setcast-bgutil,setcast-vk-sync",
         "current": {
           "text": "setcast",
           "value": "setcast",
           "selected": true
         },
         "includeAll": true,
-        "allValue": "setcast|setcast-bgutil",
+        "allValue": "setcast|setcast-bgutil|setcast-vk-sync",
         "multi": false,
         "options": [
           { "text": "All", "value": "$__all", "selected": false },
           { "text": "setcast", "value": "setcast", "selected": true },
-          { "text": "setcast-bgutil", "value": "setcast-bgutil", "selected": false }
+          { "text": "setcast-bgutil", "value": "setcast-bgutil", "selected": false },
+          { "text": "setcast-vk-sync", "value": "setcast-vk-sync", "selected": false }
         ]
       },
       {
         "name": "component",
         "label": "Component",
         "type": "custom",
-        "query": "alerts,api,api.posts,audioPipeline,audio_search,browser_fetcher,catalog.parser,enricher,ffmpeg,ghaCollector,ghaEnricher,ghaTrigger,hearthis,internal,jobRunner,main,mtproto,observability.metrics,scraper,storage.history,storage.jobs,store,telegram,telegram.webhook,tracked",
+        "query": "alerts,api,api.posts,audioPipeline,audio_search,browser_fetcher,catalog.parser,enricher,ffmpeg,ghaCollector,ghaEnricher,ghaTrigger,hearthis,internal,jobRunner,main,mtproto,observability.metrics,plexamp,scraper,storage.history,storage.jobs,store,telegram,telegram.webhook,tracked",
         "current": {
           "text": ["All"],
           "value": ["$__all"],
@@ -64,6 +65,7 @@
           { "text": "main", "value": "main", "selected": false },
           { "text": "mtproto", "value": "mtproto", "selected": false },
           { "text": "observability.metrics", "value": "observability.metrics", "selected": false },
+          { "text": "plexamp", "value": "plexamp", "selected": false },
           { "text": "scraper", "value": "scraper", "selected": false },
           { "text": "storage.history", "value": "storage.history", "selected": false },
           { "text": "storage.jobs", "value": "storage.jobs", "selected": false },
