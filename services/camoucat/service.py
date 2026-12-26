@@ -1021,12 +1021,72 @@ async ({ownerId, playlistId, accessHash, maxPages}) => {
     }
   }
 
-  const userId = Number((window.vk && window.vk.id) || 0) || 0;
+  const collectUserIds = () => {
+    const out = [];
+    const add = (val) => {
+      const n = Number(val || 0) || 0;
+      if (n >= 1000 && out.includes(n) === false && out.length < 12) out.push(n);
+    };
+    add(window.vk && window.vk.id);
+    add(window.cur && (window.cur.viewer_id || window.cur.uid || window.cur.id));
+    const html = document.documentElement ? document.documentElement.innerHTML : '';
+    const htmlPatterns = [
+      /"viewer_id"\s*:\s*(\d{4,15})/g,
+      /vk\.id\s*=\s*(\d{4,15})/g,
+      /"me"\s*:\s*\{[^{}]{0,300}"id"\s*:\s*(\d{4,15})/g,
+      /"user_id"\s*:\s*(\d{4,15})/g,
+      /"uid"\s*:\s*(\d{4,15})/g,
+    ];
+    for (const re of htmlPatterns) {
+      let m = re.exec(html);
+      while (m) {
+        add(m[1]);
+        m = re.exec(html);
+      }
+    }
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i) || '';
+        const v = localStorage.getItem(k) || '';
+        if (/^\d{4,15}$/.test(v) && /user|uid|viewer/i.test(k)) add(v);
+        const m = v.match(/"(?:viewer_id|user_id|uid)"\s*:\s*(\d{4,15})/);
+        if (m) add(m[1]);
+      }
+    } catch (e) {}
+    return out;
+  };
+
+  const userIdCandidates = collectUserIds();
+  if (userIdCandidates.length < 4) {
+    try {
+      const r = await fetch('/feed', { credentials: 'include' });
+      const text = await r.text();
+      const feedPatterns = [
+        /"viewer_id"\s*:\s*(\d{4,15})/g,
+        /id:\s*(\d{4,15})\s*,\s*__debug/g,
+        /vk\.id\s*=\s*(\d{4,15})/g,
+        /"id"\s*:\s*(\d{4,15})\s*,\s*"first_name"/g,
+        /"user_id"\s*:\s*(\d{4,15})/g,
+      ];
+      for (const re of feedPatterns) {
+        let m = re.exec(text);
+        while (m) {
+          const n = Number(m[1] || 0) || 0;
+          if (n >= 1000 && userIdCandidates.includes(n) === false && userIdCandidates.length < 16) {
+            userIdCandidates.push(n);
+          }
+          m = re.exec(text);
+        }
+      }
+    } catch (e) {}
+  }
+
   return {
     ok: true,
     title,
     total_count: totalCount || rows.length,
-    user_id: userId,
+    user_id: userIdCandidates[0] || 0,
+    user_id_candidates: userIdCandidates,
     tracks: rows.map(({full_id, ...rest}) => rest),
   };
 }
@@ -1082,9 +1142,28 @@ def fetch_vk_playlist(
                     http_status = 401 if err == "vk_session_expired" else 502
                     return {"ok": False, "error": err, "http_status": http_status}
 
-                user_id = int(raw_result.get("user_id") or 0)
+                raw_tracks = raw_result.get("tracks") or []
+                candidates: list[int] = []
+                for raw_uid in [raw_result.get("user_id") or 0, *(raw_result.get("user_id_candidates") or []), 0]:
+                    try:
+                        uid_val = int(raw_uid or 0)
+                    except (TypeError, ValueError):
+                        continue
+                    if uid_val >= 0 and uid_val not in candidates:
+                        candidates.append(uid_val)
+                user_id = candidates[0] if candidates else 0
+                sample_encoded = next(
+                    (str(t.get("url") or "") for t in raw_tracks if isinstance(t, dict) and "audio_api_unavailable" in str(t.get("url") or "")),
+                    "",
+                )
+                if sample_encoded:
+                    for cand in candidates:
+                        probe = decode_vk_audio_url(sample_encoded, cand)
+                        if probe.startswith(("http://", "https://")) and "audio_api_unavailable" not in probe:
+                            user_id = cand
+                            break
                 tracks: list[dict[str, Any]] = []
-                for item in raw_result.get("tracks") or []:
+                for item in raw_tracks:
                     if not isinstance(item, dict):
                         continue
                     url = decode_vk_audio_url(str(item.get("url") or ""), user_id)
@@ -1101,6 +1180,25 @@ def fetch_vk_playlist(
                             "url": url,
                             "is_hls": ".m3u8" in path_lower,
                         }
+                    )
+                if raw_tracks and not tracks:
+                    sample_url = str((raw_tracks[0] or {}).get("url") or "")
+                    ops_cmds = ""
+                    if "?extra=" in sample_url and "#" in sample_url:
+                        try:
+                            ops_raw = _vk_o(sample_url.split("?extra=", 1)[1].split("#")[1])
+                            ops_cmds = ",".join(
+                                op.split(chr(11), 1)[0] for op in reversed(ops_raw.split(chr(9))) if op
+                            )
+                        except Exception:
+                            ops_cmds = "parse_err"
+                    logger.warning(
+                        "Decoded 0/%s tracks for VK playlist %s_%s (candidates=%s, ops=%s)",
+                        len(raw_tracks),
+                        owner,
+                        pl_id,
+                        len([c for c in candidates if c > 0]),
+                        ops_cmds or "none",
                     )
                 logger.info(
                     "Resolved VK playlist %s_%s title=%r total=%s playable=%s",
