@@ -32,6 +32,9 @@ services:
       CAMOUCAT_GEOIP: ${CAMOUCAT_GEOIP:-${CAMOUFOX_GEOIP:-}}
       CAMOUCAT_DISABLE_COOP: ${CAMOUCAT_DISABLE_COOP:-${CAMOUFOX_DISABLE_COOP:-}}
       CAMOUCAT_AUTH_TOKEN: ${CAMOUCAT_AUTH_TOKEN:-}
+      CAMOUCAT_DATA_DIR: /data
+    volumes:
+      - camoucat_data:/data
     logging:
       driver: json-file
       options:
@@ -178,6 +181,7 @@ services:
     environment:
       TGDRIVE_MUSIC_PATH: ${TGDRIVE_MUSIC_PATH:-/mnt/teldrive-music}
       VK_SYNC_DATA_DIR: /data
+      CAMOUCAT_BASE_URL: http://127.0.0.1:8191
     volumes:
       - vk_sync_data:/data
       - ${TGDRIVE_MUSIC_PATH:-/mnt/teldrive-music}:${TGDRIVE_MUSIC_PATH:-/mnt/teldrive-music}:rslave
@@ -189,6 +193,7 @@ services:
 
 volumes:
   setcast_data:
+  camoucat_data:
   vk_sync_data:
   loki_data:
   promtail_positions:
