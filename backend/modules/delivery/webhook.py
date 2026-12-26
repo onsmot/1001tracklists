@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 import re
 import threading
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 from collections.abc import Callable
 
 from backend.core import inc_telegram_forward_saved
@@ -18,10 +18,25 @@ from .bot_api import notify_telegram_chat
 from .formatting import escape_html
 
 if TYPE_CHECKING:
-    from backend.modules.pipeline import JobRunner
     from backend.storage import LocalStore
 
 logger = logging.getLogger("telegram.webhook")
+
+
+class _WebhookRunner(Protocol):
+    store: Any
+
+    def dispatch_collector_poll(
+        self, *, effective_mode: str, fallback_max_per_run: int = 8
+    ) -> dict[str, Any]: ...
+
+    def enqueue_publish_job(
+        self,
+        *,
+        tracklist_url: str,
+        send_to_telegram: bool,
+        initial_status: str,
+    ) -> Any: ...
 
 _URL_IN_TEXT_RE = re.compile(
     r"https?://(?:www\.)?(?:1001tracklists\.com|1001\.tl)/\S+", re.I
@@ -32,7 +47,7 @@ def handle_telegram_update(
     update: dict[str, Any],
     *,
     store: LocalStore,
-    runner: JobRunner,
+    runner: _WebhookRunner,
     wake_event: threading.Event,
     max_per_run: int,
     is_authorized_chat: Callable[[Any, Any], bool],
@@ -152,7 +167,7 @@ def _save_automatic_forward(
 def _dispatch_poll_command(
     token: str,
     chat_id_str: str,
-    runner: JobRunner,
+    runner: _WebhookRunner,
     wake_event: threading.Event,
     max_per_run: int,
     effective_enrich_mode: str = "local",
@@ -197,7 +212,7 @@ def _dispatch_publish_command(
     token: str,
     chat_id_str: str,
     text: str,
-    runner: JobRunner,
+    runner: _WebhookRunner,
     wake_event: threading.Event,
 ) -> None:
     m_url = _URL_IN_TEXT_RE.search(text)

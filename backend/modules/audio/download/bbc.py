@@ -279,7 +279,3 @@ def download_bbc_stream_fallback(
     run_cmd(args, timeout_s=timeout_s)
     if not dest_path.exists() or dest_path.stat().st_size < 64 * 1024:
         raise RuntimeError("Скачанный BBC-поток слишком мал или повреждён")
-
-
-# Backwards-compatible private alias
-_bbc_fetch_json = bbc_fetch_json

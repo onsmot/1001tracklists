@@ -250,7 +250,3 @@ def select_bitrate_kbps(duration_seconds: int, allow_large_mtproto: bool) -> int
         else [192, 160, 128, 112, 96, 80, 64, 56, 48, 40, 32, 24]
     )
     return next((b for b in ladder if b <= max_safe_kbps), 24)
-
-
-# Backwards-compatible private alias
-_run_cmd = run_cmd

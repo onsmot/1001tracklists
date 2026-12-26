@@ -282,9 +282,3 @@ def download_direct_audio_stream(
 
     if not dest_path.exists() or dest_path.stat().st_size < 64 * 1024:
         raise RuntimeError("Скачанный аудиофайл слишком мал или повреждён")
-
-
-# Backwards-compatible private aliases
-_extract_hearthis_attrs = extract_hearthis_attrs
-_fetch_hearthis_embed = fetch_hearthis_embed
-_fetch_hearthis_api = fetch_hearthis_api

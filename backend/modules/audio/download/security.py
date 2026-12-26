@@ -149,8 +149,3 @@ def is_safe_http_url(raw: str) -> str | None:
         return urllib.parse.urlunsplit(parsed)
     except Exception:
         return None
-
-
-# Backwards-compatible private aliases
-_is_private_ip_or_loopback = is_private_ip_or_loopback
-_is_safe_http_url = is_safe_http_url

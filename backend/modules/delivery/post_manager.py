@@ -265,8 +265,3 @@ def update_published_telegram_post(
         ),
         "deletedCommentCount": deleted_cnt,
     }
-
-
-# Backwards-compatible private aliases
-_safe_edit_caption = safe_edit_caption
-_safe_edit_text = safe_edit_text

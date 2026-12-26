@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import html
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import Any, Protocol
 
 from backend.core import env_str, inc_alerts_delivery_failed
 from backend.modules.delivery import notify_telegram_chat
 
-if TYPE_CHECKING:
-    from backend.api import SetCastServerState
-
 logger = logging.getLogger("alerts")
+
+
+class _AlertsState(Protocol):
+    store: Any
+    admin_chat_id: str
 
 
 def format_grafana_alert_telegram_html(payload: dict[str, Any]) -> str:
@@ -55,7 +57,7 @@ def format_grafana_alert_telegram_html(payload: dict[str, Any]) -> str:
 
 
 def handle_grafana_alert(
-    state: SetCastServerState, payload: dict[str, Any]
+    state: _AlertsState, payload: dict[str, Any]
 ) -> tuple[int, dict[str, Any]]:
     """Forward a Grafana alert webhook to configured ``TELEGRAM_ADMIN_CHAT_ID`` recipients."""
     token, _ = state.store.get_telegram_credentials()

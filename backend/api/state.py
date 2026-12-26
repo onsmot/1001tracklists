@@ -263,7 +263,3 @@ class SetCastServerState:
             "queueStats": self.store.queue_stats(),
             "trackedCount": len(self.store.get_tracked_releases()),
         }
-
-
-# Backwards-compatible private alias
-_parse_tracks_from_payload = parse_tracks_from_payload

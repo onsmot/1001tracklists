@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from .bbc import (
     BBC_MEDIASETS,
-    _bbc_fetch_json,
     bbc_fetch_json,
     download_bbc_stream_fallback,
     normalize_bbc_url,
@@ -12,7 +11,6 @@ from .bbc import (
 )
 from .downloader import PreparedAudioResult, download_and_prepare_audio
 from .ffmpeg_tools import (
-    _run_cmd,
     load_artwork_bytes,
     prepare_artwork_files,
     probe_duration_seconds,
@@ -20,9 +18,6 @@ from .ffmpeg_tools import (
     select_bitrate_kbps,
 )
 from .hearthis import (
-    _extract_hearthis_attrs,
-    _fetch_hearthis_api,
-    _fetch_hearthis_embed,
     download_direct_audio_stream,
     extract_hearthis_attrs,
     fetch_hearthis_api,
@@ -32,8 +27,6 @@ from .hearthis import (
 from .security import (
     ALLOWED_MEDIA_HOSTS,
     BROWSER_USER_AGENT,
-    _is_private_ip_or_loopback,
-    _is_safe_http_url,
     is_private_ip_or_loopback,
     is_safe_http_url,
     resolve_safe_download_path,
@@ -53,13 +46,6 @@ __all__ = [
     "BROWSER_USER_AGENT",
     "YOUTUBE_AUTH_COOKIE_NAMES",
     "PreparedAudioResult",
-    "_bbc_fetch_json",
-    "_extract_hearthis_attrs",
-    "_fetch_hearthis_api",
-    "_fetch_hearthis_embed",
-    "_is_private_ip_or_loopback",
-    "_is_safe_http_url",
-    "_run_cmd",
     "bbc_fetch_json",
     "build_download_strategies",
     "download_and_prepare_audio",
