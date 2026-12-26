@@ -413,7 +413,11 @@ class TrackedReleasesMixin:
         )
         next_record = record
 
-        if use_plexamp:
+        has_tg = bool(token and channel_id)
+        plexamp_only = use_plexamp and (
+            not has_tg or (record.publish_mode == "plexamp" and not record.telegram_message_id)
+        )
+        if plexamp_only:
             if not next_has_audio:
                 candidate_sources = [
                     s for s in effective_details.media_sources if s.downloadable
@@ -549,6 +553,18 @@ class TrackedReleasesMixin:
                 rel, next_record, has_audio=next_has_audio, has_tc=next_has_tc
             )
             return "resolved" if (next_has_audio and next_has_tc) else "updated"
+
+        if use_plexamp and next_has_audio and not next_has_tc and has_tracklist_timecodes(effective_tracks):
+            try:
+                write_set_lrc_to_plexamp(
+                    details=effective_details, tracks=effective_tracks
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Tracked Plexamp .lrc sync failed for %s: %s",
+                    rel.tracklist_id,
+                    exc,
+                )
 
         if not next_has_audio:
             next_record, next_has_audio, next_has_tc = self._try_attach_tracked_audio(

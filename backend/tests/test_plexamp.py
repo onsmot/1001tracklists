@@ -219,6 +219,86 @@ class PlexampPublisherTests(unittest.TestCase):
             finally:
                 store.close()
 
+    def test_runner_dual_publishes_to_plexamp_and_telegram(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            music_dir = Path(tmp) / "music"
+            data_dir = Path(tmp) / "data"
+            temp_audio = Path(tmp) / "set.m4a"
+            temp_audio.write_bytes(b"audio-bytes")
+            temp_cover = Path(tmp) / "art.jpg"
+            temp_cover.write_bytes(b"cover-bytes")
+
+            store = LocalStore(data_dir=data_dir)
+            scraper = MagicMock()
+            scraper.proxy_url = ""
+            scraper.rate_limit_remaining_seconds.return_value = 0
+            scraper.route_label.return_value = "direct"
+            runner = JobRunner(store=store, scraper=scraper)
+
+            env_patch = {
+                "TGDRIVE_MODE": "rclone_mount",
+                "TGDRIVE_MUSIC_PATH": str(music_dir),
+                "PLEX_URL": "http://127.0.0.1:32400",
+                "PLEX_TOKEN": "tok",
+                "PLEX_SETS_SECTION_ID": "2",
+                "TELEGRAM_BOT_TOKEN": "123:bot-token",
+                "TELEGRAM_CHANNEL_ID": "-1001234567890",
+            }
+            details = _sample_details(with_cues=True)
+            fake_prep = SimpleNamespace(
+                audio_paths=[str(temp_audio)],
+                total_size_bytes=len(b"audio-bytes"),
+                bitrate_kbps=320,
+                duration_seconds=3600,
+                source_platform="soundcloud",
+                cover_hq_path=str(temp_cover),
+                thumb_path=None,
+            )
+            fake_tg_res = {
+                "channelId": "-1001234567890",
+                "messageId": 77,
+                "messageUrl": "https://t.me/c/1234567890/77",
+                "photoMessageId": 76,
+                "audioMessageId": 77,
+                "tracklistTarget": None,
+            }
+
+            try:
+                with patch.dict(os.environ, env_patch, clear=False):
+                    job = runner.enqueue_publish_job(
+                        tracklist_url=details.url,
+                        title=details.title,
+                        send_to_telegram=True,
+                    )
+                    store.save_tracklist_details(details)
+                    with (
+                        patch.object(runner, "_download_with_expanded_search", return_value=fake_prep),
+                        patch("backend.modules.delivery.plexamp.refresh_plex_library", return_value=True),
+                        patch("backend.modules.pipeline.runner.publish_to_telegram", return_value=fake_tg_res) as mock_tg,
+                    ):
+                        self.assertTrue(runner.run_next_job())
+
+                    mock_tg.assert_called_once()
+                    done = runner.get_job(job.id)
+                    assert done is not None
+                    self.assertEqual(done.status, "completed")
+                    self.assertEqual(done.progress_text, "Опубликовано в Telegram и Plexamp")
+                    self.assertEqual(done.telegram_message_id, 77)
+                    self.assertTrue(
+                        (
+                            music_dir
+                            / "sets"
+                            / "DJ Alpha"
+                            / "2026-12-25 - Live at Club X"
+                            / "Live at Club X.m4a"
+                        ).exists()
+                    )
+                    rec = store.get_history_record("tl99")
+                    assert rec is not None
+                    self.assertEqual(rec.telegram_message_id, 77)
+            finally:
+                store.close()
+
 
 if __name__ == "__main__":
     unittest.main()

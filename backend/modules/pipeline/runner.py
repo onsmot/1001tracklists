@@ -229,7 +229,9 @@ class JobRunner(JobIntakeMixin, TrackedReleasesMixin):
                 thumb_path=prep.thumb_path,
             )
         except Exception as audio_exc:
-            if not job.send_to_telegram or is_plexamp_configured():
+            token, channel_id = self.store.get_telegram_credentials()
+            has_tg = bool(token and channel_id)
+            if not job.send_to_telegram or (is_plexamp_configured() and not has_tg):
                 raise
             warning = str(audio_exc)
             result["audio_warning"] = warning
@@ -271,9 +273,11 @@ class JobRunner(JobIntakeMixin, TrackedReleasesMixin):
     ) -> tuple[int | None, str | None]:
         audio_paths: list[str] = media["audio_paths"]
         total_size_bytes: int = media["total_size_bytes"]
+        token, channel_id = self.store.get_telegram_credentials()
+        has_tg = bool(token and channel_id)
         use_plexamp = is_plexamp_configured()
 
-        if use_plexamp:
+        if use_plexamp and not has_tg:
             self._update_job(
                 job.id,
                 status="uploading",
@@ -340,9 +344,30 @@ class JobRunner(JobIntakeMixin, TrackedReleasesMixin):
                     if temp_f:
                         Path(temp_f).unlink(missing_ok=True)
 
-        token, channel_id = self.store.get_telegram_credentials()
-        if not token or not channel_id:
+        if not has_tg:
             raise RuntimeError("Telegram Bot Token или Channel ID не настроены.")
+
+        if use_plexamp and audio_paths:
+            self._update_job(
+                job.id,
+                status="uploading",
+                progress_text=f"Публикация в Plexamp / TG Drive ({total_size_bytes / 1024 / 1024:.1f} МБ)...",
+            )
+            try:
+                publish_to_plexamp(
+                    details=details,
+                    audio_paths=audio_paths,
+                    cover_hq_path=media["cover_hq_path"],
+                    on_progress=lambda txt: self._update_job(
+                        job.id, status="uploading", progress_text=txt
+                    ),
+                )
+            except Exception as plex_exc:
+                logger.warning(
+                    "Plexamp publish failed for %s (continuing to Telegram): %s",
+                    details.id,
+                    plex_exc,
+                )
 
         self._update_job(
             job.id,
@@ -575,10 +600,12 @@ class JobRunner(JobIntakeMixin, TrackedReleasesMixin):
 
             settings = self.store.get_settings()
             mt_creds = self.store.get_mtproto_credentials()
+            token, channel_id = self.store.get_telegram_credentials()
+            has_tg = bool(token and channel_id)
             use_plexamp = is_plexamp_configured()
             use_mtproto = (
                 True
-                if (use_plexamp or not job.send_to_telegram)
+                if ((use_plexamp and not has_tg) or not job.send_to_telegram)
                 else (mt_creds is not None)
             )
             media = self._prepare_job_media(
@@ -604,15 +631,19 @@ class JobRunner(JobIntakeMixin, TrackedReleasesMixin):
                 )
 
             done_text = (
-                "Опубликовано в Plexamp / TG Drive"
-                if (job.send_to_telegram and use_plexamp)
+                "Опубликовано в Telegram и Plexamp"
+                if (job.send_to_telegram and use_plexamp and has_tg)
                 else (
-                    "Опубликовано без аудио (поставлено в доотслеживание)"
-                    if (job.send_to_telegram and media["audio_warning"])
+                    "Опубликовано в Plexamp / TG Drive"
+                    if (job.send_to_telegram and use_plexamp)
                     else (
-                        "Опубликовано в Telegram-канал"
-                        if job.send_to_telegram
-                        else "Аудиофайл готов к скачиванию"
+                        "Опубликовано без аудио (поставлено в доотслеживание)"
+                        if (job.send_to_telegram and media["audio_warning"])
+                        else (
+                            "Опубликовано в Telegram-канал"
+                            if job.send_to_telegram
+                            else "Аудиофайл готов к скачиванию"
+                        )
                     )
                 )
             )
