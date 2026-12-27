@@ -72,6 +72,16 @@ _STOP_HASHTAGS = frozenset(
         "fresh",
         "exclusive",
         "musicvideo",
+        "mix",
+        "live",
+        "compilation",
+        "video",
+        "podcast",
+        "free",
+        "selections",
+        "videohhm",
+        "besthhm",
+        "thebassland",
         "музыка",
         "трек",
         "релиз",
@@ -82,21 +92,58 @@ _STOP_HASHTAGS = frozenset(
         "сингл",
     }
 )
+_CRASH_RUBRIC_TAGS = frozenset(
+    {"release", "mix", "live", "compilation", "video", "podcast"}
+)
+_CRASH_MIX_TAG_RE = re.compile(r"#c(?:h)?rash_(?:mix|live)\b", re.IGNORECASE)
 
 # Structured VK release post parsers (e.g. Style / Genre, Label, Release Date, [club...|Artist — Title])
 _STYLE_LINE_RE = re.compile(r"(?:^|\n)\s*(?:style|genre|жанр|стиль)\s*:\s*([^\n]+)", re.IGNORECASE)
 _LABEL_LINE_RE = re.compile(r"(?:^|\n)\s*(?:label|лейбл)\s*:\s*([^\n]+)", re.IGNORECASE)
 _DATE_LINE_RE = re.compile(
-    r"(?:^|\n)\s*(?:release\s*date|released|date|дата\s*выхода)\s*:\s*([^\n]+)",
+    r"(?:^|\n)\s*(?:release\s*date|release|released|date|дата\s*выхода)\s*:\s*([^\n]+)",
     re.IGNORECASE,
 )
 _ISO_DATE_RE = re.compile(r"(\d{4}-\d{2}-\d{2})")
+_DMY_DATE_RE = re.compile(r"\b(\d{1,2})\.(\d{1,2})\.((?:19|20)\d{2})\b")
+_DM_PREFIX_RE = re.compile(r"\b(\d{1,2})\.(\d{1,2})\b")
+_MONTH_NAMES = {
+    "january": 1, "jan": 1,
+    "february": 2, "feb": 2,
+    "march": 3, "mar": 3,
+    "april": 4, "apr": 4,
+    "may": 5,
+    "june": 6, "jun": 6,
+    "july": 7, "jul": 7,
+    "august": 8, "aug": 8,
+    "september": 9, "sep": 9, "sept": 9,
+    "october": 10, "oct": 10,
+    "november": 11, "nov": 11,
+    "december": 12, "dec": 12,
+}
+_TEXT_DATE_RE = re.compile(r"\b(\d{1,2})\s+([A-Za-z]{3,9})\s+((?:19|20)\d{2})\b")
+_BRACKET_YEAR_RE = re.compile(r"\[((?:19|20)\d{2})\]")
 _YEAR_RE = re.compile(r"\b((?:19|20)\d{2})\b")
 _VK_MENTION_RE = re.compile(
     r"\[(?:(?:club|public|id)\d+|https?://[^|\]]+)\|([^\]]+)\]", re.IGNORECASE
 )
+_VK_WALL_MENTION_URL_RE = re.compile(
+    r"\[(https?://(?:www\.|m\.)?vk\.(?:com|ru)/wall-?\d+_\d+)\|[^\]]+\]", re.IGNORECASE
+)
 _VK_TAG_SUFFIX_RE = re.compile(r"@[A-Za-z0-9_]+")
 _WORLD_EXCL_RE = re.compile(r"^\s*(?:world\s+exclusive|exclusive|premiere)\s*:\s*", re.IGNORECASE)
+_INCL_MIX_RE = re.compile(r"\s*[\[(]\s*incl\.?\s+[^\]\)]{1,40}[\])]", re.IGNORECASE)
+_COUNT_BRACKET_RE = re.compile(r"\s*\[\d{1,3}/\d{1,3}\]\s*$")
+_AKA_NKA_RE = re.compile(r"\s*\((?:aka|nka)\s+[^)]{1,60}\)", re.IGNORECASE)
+_CYRILLIC_RE = re.compile(r"[А-Яа-яЁё]")
+_META_LINE_RE = re.compile(
+    r"^\s*(?:style|genre|label|release(?:\s*date)?|released|date|free\s+download|private\s+download|support|tracklist|весь\s+альбом|вся\s+компиляция|full\s+album|жанр|стиль|лейбл|дата\s*выхода|self-?release(?:d)?)\b",
+    re.IGNORECASE,
+)
+_PLAIN_HEADER_HINT_RE = re.compile(
+    r"\b(?:EP|LP|Album|Vol\.?|Volume|Mixtape|Pt\.?|Part|Remixes|Soundtrack|Compilation|Exclusives|Stories|Archives)\b",
+    re.IGNORECASE,
+)
 _ALBUM_HINT_RE = re.compile(
     r"(?:^|\n)\s*(?:album|ep|lp|альбом|мини-альбом)\s*[:\-—]\s*([^\n]{2,80})",
     re.IGNORECASE,
@@ -267,23 +314,35 @@ def is_safe_media_url(url: str) -> bool:
 
 def _clean_genre_token(raw: str) -> str:
     token = _VK_TAG_SUFFIX_RE.sub("", raw or "")
-    token = token.lstrip("#").replace("_", " ").strip()
+    token = token.lstrip("#").strip()
+    low_prefix = token.lower()
+    if low_prefix.startswith(("crash_", "chrash_")):
+        token = token.split("_", 1)[1]
+    token = token.replace("_", " ").strip()
     if not token:
         return ""
     if " " not in token:
         token = _CAMEL_SPLIT_RE.sub(r"\1 \2", token)
         token = re.sub(r"\bDrumand\s*Bass\b", "Drum & Bass", token, flags=re.IGNORECASE)
     token = _MULTI_SPACE.sub(" ", token).strip()
+    if token.lower() == "uk":
+        return "UK"
     return token.title() if token.islower() else token
 
 
 def _is_ignored_hashtag(tag_raw: str) -> bool:
-    base = tag_raw.split("@", 1)[0].strip().lower().replace("_", "")
-    if not base or _NUMERIC_TAG_RE.match(base):
+    base = tag_raw.split("@", 1)[0].strip().lower()
+    if not base:
         return True
-    if base.startswith("speeeedy"):
+    if base.startswith(("crash_", "chrash_")):
+        sub = base.split("_", 1)[1].replace("_", "")
+        return (not sub) or (sub in _CRASH_RUBRIC_TAGS) or bool(_NUMERIC_TAG_RE.match(sub))
+    norm = base.replace("_", "")
+    if not norm or _NUMERIC_TAG_RE.match(norm):
         return True
-    return base in _STOP_HASHTAGS
+    if norm.startswith(("speeeedy", "fem")):
+        return True
+    return norm in _STOP_HASHTAGS
 
 
 def extract_genres_from_post(text: str) -> list[str]:
@@ -311,7 +370,7 @@ def extract_genres_from_post(text: str) -> list[str]:
                 if not _is_ignored_hashtag(tag):
                     _push(tag)
         else:
-            for part in re.split(r"[/,|;]+", style_raw):
+            for part in re.split(r"[/,|;>]+", style_raw):
                 _push(part)
         if genres:
             return genres
@@ -320,6 +379,11 @@ def extract_genres_from_post(text: str) -> list[str]:
         if _is_ignored_hashtag(raw_tag):
             continue
         _push(raw_tag)
+    if "UK" in genres and "Garage" in genres:
+        idx_uk = genres.index("UK")
+        idx_g = genres.index("Garage")
+        if idx_g == idx_uk + 1:
+            genres[idx_uk : idx_g + 1] = ["UK Garage"]
     return genres
 
 
@@ -327,7 +391,8 @@ def _extract_label(text: str) -> str:
     m = _LABEL_LINE_RE.search(text or "")
     if not m:
         return ""
-    raw = _VK_TAG_SUFFIX_RE.sub("", m.group(1))
+    raw = _VK_MENTION_RE.sub(r"\1", m.group(1))
+    raw = _VK_TAG_SUFFIX_RE.sub("", raw)
     raw = raw.replace("#", "").strip()
     return _MULTI_SPACE.sub(" ", raw)[:120]
 
@@ -340,26 +405,87 @@ def _extract_release_date(text: str, fallback_year: int) -> tuple[str, int]:
         if m_iso:
             iso = m_iso.group(1)
             return iso, int(iso[:4])
+        m_dmy = _DMY_DATE_RE.search(raw)
+        if m_dmy:
+            day, month, yr = int(m_dmy.group(1)), int(m_dmy.group(2)), int(m_dmy.group(3))
+            if 1 <= month <= 12 and 1 <= day <= 31:
+                return f"{yr:04d}-{month:02d}-{day:02d}", yr
+            return str(yr), yr
+        m_txt = _TEXT_DATE_RE.search(raw)
+        if m_txt:
+            day = int(m_txt.group(1))
+            month = _MONTH_NAMES.get(m_txt.group(2).lower(), 0)
+            yr = int(m_txt.group(3))
+            if month and 1 <= day <= 31:
+                return f"{yr:04d}-{month:02d}-{day:02d}", yr
         m_yr = _YEAR_RE.search(raw)
         if m_yr:
-            yr = m_yr.group(1)
-            return yr, int(yr)
+            yr = int(m_yr.group(1))
+            m_dm = _DM_PREFIX_RE.findall(raw)
+            if m_dm:
+                day, month = int(m_dm[-1][0]), int(m_dm[-1][1])
+                if 1 <= month <= 12 and 1 <= day <= 31:
+                    return f"{yr:04d}-{month:02d}-{day:02d}", yr
+            return str(yr), yr
+    first_lines = "\n".join((text or "").splitlines()[:4])
+    m_br = _BRACKET_YEAR_RE.search(first_lines)
+    if m_br:
+        yr = int(m_br.group(1))
+        return str(yr), yr
     return str(fallback_year), fallback_year
 
 
+def _clean_header_line(raw: str) -> str:
+    cleaned = _VK_MENTION_RE.sub(r"\1", raw or "")
+    cleaned = _VK_TAG_SUFFIX_RE.sub("", cleaned)
+    cleaned = cleaned.replace("#", "")
+    cleaned = _WORLD_EXCL_RE.sub("", cleaned)
+    cleaned = _INCL_MIX_RE.sub("", cleaned)
+    cleaned = _COUNT_BRACKET_RE.sub("", cleaned)
+    cleaned = _AKA_NKA_RE.sub("", cleaned)
+    cleaned = _BRACKET_YEAR_RE.sub("", cleaned)
+    if "(" in cleaned and ")" not in cleaned:
+        cleaned = cleaned + ")"
+    return _MULTI_SPACE.sub(" ", cleaned).strip(" -—–")
+
+
 def _extract_release_header(text: str) -> tuple[str, str]:
-    """Extract ``(artist, release_title)`` from ``[club...|Artist — Title]``."""
-    m = _VK_MENTION_RE.search(text or "")
-    if not m:
-        return "", ""
-    inner = _WORLD_EXCL_RE.sub("", m.group(1)).strip()
-    # Fix common post typo like "[club...|Track (BUNT. Remix])"
-    if "(" in inner and ")" not in inner:
-        inner = inner + ")"
-    parts = _TITLE_SEP_RE.split(inner, maxsplit=1)
-    if len(parts) == 2:
-        return _MULTI_SPACE.sub(" ", parts[0]).strip(), _MULTI_SPACE.sub(" ", parts[1]).strip()
-    return "", _MULTI_SPACE.sub(" ", inner).strip()
+    """Extract ``(artist, release_title)`` from ``[club...|Artist — Title]`` or plain release line."""
+    src = text or ""
+    for m in _VK_MENTION_RE.finditer(src):
+        line_start = src.rfind("\n", 0, m.start()) + 1
+        line_end = src.find("\n", m.end())
+        full_line = src[line_start : line_end if line_end >= 0 else len(src)]
+        if _META_LINE_RE.match(full_line):
+            continue
+        inner = _clean_header_line(m.group(1))
+        parts = _TITLE_SEP_RE.split(inner, maxsplit=1)
+        if len(parts) == 2:
+            return parts[0].strip(), parts[1].strip()
+        full_clean = _clean_header_line(full_line)
+        full_parts = _TITLE_SEP_RE.split(full_clean, maxsplit=1)
+        if len(full_parts) == 2:
+            return full_parts[0].strip(), full_parts[1].strip()
+        return "", inner
+
+    for raw_line in src.splitlines()[:6]:
+        line = raw_line.strip()
+        if not line or _META_LINE_RE.match(line):
+            continue
+        without_tags = _HASHTAG_RE.sub("", line).strip()
+        if not without_tags or without_tags in ("-", "—", "–"):
+            continue
+        if _CYRILLIC_RE.search(line):
+            continue
+        cleaned = _clean_header_line(line)
+        if not cleaned or len(cleaned) > 120:
+            continue
+        parts = _TITLE_SEP_RE.split(cleaned, maxsplit=1)
+        if len(parts) == 2:
+            return parts[0].strip(), parts[1].strip()
+        if _PLAIN_HEADER_HINT_RE.search(cleaned):
+            return "", cleaned
+    return "", ""
 
 
 def parse_post_metadata(text: str, post_ts: int) -> ParsedPostMeta:
@@ -375,7 +501,10 @@ def parse_post_metadata(text: str, post_ts: int) -> ParsedPostMeta:
         release_date=release_date,
         year=year,
         is_tracklist_post=bool(_TRACKLIST_TEXT_RE.search(text or "")),
-        has_full_album_link=bool(_FULL_ALBUM_LINK_RE.search(text or "")),
+        has_full_album_link=bool(
+            _FULL_ALBUM_LINK_RE.search(text or "")
+            or _VK_WALL_MENTION_URL_RE.search(text or "")
+        ),
     )
 
 
@@ -712,9 +841,12 @@ def _resolve_playlist_ref(
     if direct is not None:
         return direct
     m = _FULL_ALBUM_LINK_RE.search(post_text or "")
-    if not m:
+    hint_url = m.group(1).strip().rstrip(".,;)") if m else ""
+    if not hint_url:
+        m_inline = _VK_WALL_MENTION_URL_RE.search(post_text or "")
+        hint_url = m_inline.group(1).strip() if m_inline else ""
+    if not hint_url:
         return None
-    hint_url = m.group(1).strip().rstrip(".,;)")
     parsed = parse_vk_playlist_url(hint_url)
     if parsed is not None:
         return parsed
@@ -884,6 +1016,8 @@ def _sync_post(
 
     audios = [att["audio"] for att in attachments if att.get("type") == "audio" and att.get("audio")]
     post_text = str(post.get("text") or "")
+    if _CRASH_MIX_TAG_RE.search(post_text):
+        return 0, set()
     post_ts = int(post.get("date") or time.time())
     meta = parse_post_metadata(post_text, post_ts)
 
