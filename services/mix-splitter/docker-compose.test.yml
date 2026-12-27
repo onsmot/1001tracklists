@@ -1,0 +1,20 @@
+services:
+  mix-splitter:
+    build:
+      context: .
+    container_name: mix-splitter-test
+    ports:
+      - "127.0.0.1:8210:8210"
+    environment:
+      MIX_SPLITTER_DATA_DIR: /data
+      MIX_SPLITTER_MEDIA_DIR: /media
+      MIX_SPLITTER_MAX_UPLOAD_MB: "500"
+      # MIX_SPLITTER_TOKEN: "change-me-if-exposed"
+    volumes:
+      - mix_splitter_data:/data
+      # Read-only mount for local test sets (for example /mnt/teldrive-music/sets):
+      - ${MIX_MEDIA_DIR:-./media}:/media:ro
+    restart: unless-stopped
+
+volumes:
+  mix_splitter_data:
