@@ -948,6 +948,10 @@ const fitTableToFiveRows = () => {
   for (let i = 0; i < 5; i++) {
     h += rows[i].offsetHeight;
   }
+  if (h < 120) {
+    wrap.style.maxHeight = '';
+    return;
+  }
   wrap.style.maxHeight = (h + 2) + 'px';
 };
 
@@ -1110,10 +1114,10 @@ document.getElementById('form').addEventListener('submit', async (ev) => {
     player.src = `/api/jobs/${data.job_id}/audio`;
     document.getElementById('now_label').textContent = 'Плеер готов — нажми ▶ Трек или кликни по таймлайну';
 
+    resEl.classList.remove('hidden');
     renderTimeline();
     renderTable();
     renderLinksAndExports();
-    resEl.classList.remove('hidden');
   } catch (e) {
     errEl.textContent = e.message || String(e);
   } finally {
