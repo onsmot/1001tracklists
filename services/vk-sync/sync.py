@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 import httpx
 from mutagen.id3 import (
@@ -165,11 +165,41 @@ _CAMEL_SPLIT_RE = re.compile(r"([a-z])([A-Z])")
 
 # Exclusion patterns
 _EXTENDED_RE = re.compile(r"\bextended\b", re.IGNORECASE)
+_DROP_MIX_RE = re.compile(r"\bhit\s*hot\s*drop\s*mix\b", re.IGNORECASE)
 _SET_TITLE_RE = re.compile(
     r"\b(?:live\s*(?:@|at\b)|dj\s*set|essential\s*mix|radio\s*show|podcast|mixset|boiler\s*room|asot\s*\d+|abgt\s*\d+)\b",
     re.IGNORECASE,
 )
 _TRACKLIST_TEXT_RE = re.compile(r"(?:^|\n)\s*tracklist\s*:", re.IGNORECASE)
+
+# Zero-trust external verification (iTunes Search API)
+_REMIX_VARIANT_RE = re.compile(
+    r"\b(?:remix|bootleg|flip|vip|rework|recut|reboot|mashup)\b", re.IGNORECASE
+)
+_FEAT_TAIL_RE = re.compile(r"\s*(?:feat\.?|ft\.?|with)\s+.*$", re.IGNORECASE)
+_FEAT_PARENS_RE = re.compile(
+    r"\s*[\[(]\s*(?:feat|ft)\.?\s+[^\]\)]*[\])]", re.IGNORECASE
+)
+_MIX_SUFFIX_PARENS_RE = re.compile(
+    r"\s*[\[(]\s*(?:original|extended|radio)\s*(?:mix|edit|version)?\s*[\])]",
+    re.IGNORECASE,
+)
+_MATCH_STOP_WORDS = frozenset(
+    {
+        "feat", "ft", "the", "and", "original", "mix", "radio", "edit",
+        "extended", "version", "vip", "x",
+    }
+)
+_ITUNES_ARTWORK_SIZE_RE = re.compile(r"/\d+x\d+bb\.(jpg|png|webp)$", re.IGNORECASE)
+_VERIFY_MODES = frozenset({"off", "enrich", "inbox", "strict"})
+_GENRE_ALIASES: dict[str, tuple[str, ...]] = {
+    "dnb": ("drum", "jungle", "dnb"),
+    "drumandbass": ("drum", "jungle", "dnb"),
+    "drum & bass": ("drum", "jungle", "dnb"),
+    "rnb": ("r&b", "rnb", "soul"),
+    "r&b": ("r&b", "rnb", "soul"),
+    "breaks": ("breakbeat", "breaks", "broken beat"),
+}
 
 
 @dataclass(frozen=True)
@@ -197,6 +227,11 @@ class SyncConfig:
     camoucat_base_url: str = ""
     camoucat_auth_token: str = ""
     ffmpeg_bin: str = "ffmpeg"
+    verify_mode: str = "off"
+    verify_countries: tuple[str, ...] = ("US", "GB")
+    verify_max_dur_diff_sec: int = 5
+    verify_allowed_genres: tuple[str, ...] = ()
+    inbox_subdir: str = "_inbox"
 
 
 @dataclass(frozen=True)
@@ -218,6 +253,26 @@ class ParsedPostMeta:
     year: int
     is_tracklist_post: bool
     has_full_album_link: bool
+
+
+@dataclass(frozen=True)
+class VerifiedTrackMeta:
+    """Zero-trust track metadata resolved from an external catalog (e.g. iTunes)."""
+
+    artist: str
+    title: str
+    album_artist: str
+    album: str
+    release_date: str
+    genre: str
+    cover_url: str
+    duration_sec: int
+    country: str
+    score: float
+    dur_diff_sec: int
+    track_no: int | None = None
+    track_total: int | None = None
+    source: str = "itunes"
 
 
 def _env_str(name: str, default: str = "") -> str:
@@ -246,6 +301,16 @@ def _env_int(name: str, default: int, *, lo: int, hi: int) -> int:
 def load_config() -> SyncConfig:
     raw_targets = _env_str("VK_PUBLIC_IDS")
     targets = [t.strip() for t in raw_targets.split(",") if t.strip()]
+    raw_verify_mode = _env_str("VK_VERIFY_MODE", "off").lower()
+    verify_mode = raw_verify_mode if raw_verify_mode in _VERIFY_MODES else "off"
+    raw_countries = _env_str("VK_VERIFY_COUNTRIES", "US,GB")
+    countries = tuple(
+        c.strip().upper()
+        for c in raw_countries.split(",")
+        if c.strip() and len(c.strip()) == 2 and c.strip().isalpha()
+    ) or ("US", "GB")
+    raw_allowed = _env_str("VK_ALLOWED_GENRES")
+    allowed_genres = tuple(g.strip() for g in raw_allowed.split(",") if g.strip())
     return SyncConfig(
         vk_service_token=_env_str("VK_SERVICE_TOKEN"),
         vk_api_version=_env_str("VK_API_VERSION", "5.199"),
@@ -270,6 +335,11 @@ def load_config() -> SyncConfig:
         camoucat_base_url=_env_str("CAMOUCAT_BASE_URL").rstrip("/"),
         camoucat_auth_token=_env_str("CAMOUCAT_AUTH_TOKEN"),
         ffmpeg_bin=_env_str("FFMPEG_BIN", "ffmpeg"),
+        verify_mode=verify_mode,
+        verify_countries=countries,
+        verify_max_dur_diff_sec=_env_int("VK_VERIFY_MAX_DUR_DIFF_SEC", 5, lo=1, hi=15),
+        verify_allowed_genres=allowed_genres,
+        inbox_subdir=_env_str("VK_INBOX_SUBDIR", "_inbox").strip("/") or "_inbox",
     )
 
 
@@ -569,16 +639,176 @@ def is_excluded_audio(
     is_tracklist_post: bool,
 ) -> str | None:
     """Return a short exclusion reason when an audio item should be skipped, else ``None``."""
+    combined = f"{artist} - {title}"
+    if _DROP_MIX_RE.search(combined):
+        return "promo_mix"
     if cfg.skip_extended and _EXTENDED_RE.search(title or ""):
         return "extended"
     if duration < cfg.min_duration_sec:
         return "too_short"
     if duration > cfg.max_duration_sec:
         return "too_long_or_set"
-    combined = f"{artist} - {title}"
     if duration >= 1200 and (is_tracklist_post or _SET_TITLE_RE.search(combined)):
         return "dj_set"
     return None
+
+
+def _match_tokens(value: str) -> set[str]:
+    text = (value or "").lower()
+    text = _FEAT_PARENS_RE.sub(" ", text)
+    text = _NORM_KEY_RE.sub(" ", text)
+    return {t for t in text.split() if len(t) > 1 and t not in _MATCH_STOP_WORDS}
+
+
+def _build_itunes_query(artist: str, title: str) -> str:
+    clean_artist = _FEAT_TAIL_RE.sub("", artist or "")
+    clean_artist = re.split(r"[,&x/]", clean_artist)[0].strip() if clean_artist else ""
+    clean_title = _FEAT_PARENS_RE.sub("", title or "")
+    clean_title = _MIX_SUFFIX_PARENS_RE.sub("", clean_title).strip()
+    return _MULTI_SPACE.sub(" ", f"{clean_artist} {clean_title}").strip()
+
+
+def _upgrade_itunes_artwork_url(url: str) -> str:
+    raw = (url or "").strip()
+    if not raw or not is_safe_media_url(raw):
+        return ""
+    upgraded = _ITUNES_ARTWORK_SIZE_RE.sub(r"/600x600bb.\1", raw)
+    return upgraded if is_safe_media_url(upgraded) else raw
+
+
+def _score_itunes_candidate(
+    vk_artist: str,
+    vk_title: str,
+    vk_duration: int,
+    item: dict[str, Any],
+    *,
+    max_dur_diff_sec: int = 5,
+) -> tuple[float, int]:
+    cand_artist = str(item.get("artistName") or "")
+    cand_title = str(item.get("trackName") or "")
+    cand_ms = int(item.get("trackTimeMillis") or 0)
+    if cand_ms <= 0:
+        return -1.0, 999
+    cand_dur = round(cand_ms / 1000)
+    dur_diff = abs(cand_dur - vk_duration)
+    if vk_duration > 0 and dur_diff > max_dur_diff_sec:
+        return -1.0, dur_diff
+
+    va_tok = _match_tokens(vk_artist)
+    vt_tok = _match_tokens(vk_title)
+    ca_tok = _match_tokens(cand_artist)
+    ct_tok = _match_tokens(cand_title)
+    a_ov = len(va_tok & ca_tok) / max(1, len(va_tok)) if va_tok else 0.5
+    t_ov = len(vt_tok & ct_tok) / max(1, len(vt_tok)) if vt_tok else 0.0
+    if t_ov == 0.0:
+        return -1.0, dur_diff
+
+    vk_is_remix = bool(_REMIX_VARIANT_RE.search(vk_title or ""))
+    cand_is_remix = bool(_REMIX_VARIANT_RE.search(cand_title or ""))
+    remix_penalty = 0.30 if vk_is_remix != cand_is_remix else 0.0
+    dur_bonus = max(0.0, (max_dur_diff_sec + 1 - dur_diff) * 0.03) if vk_duration > 0 else 0.0
+    score = a_ov * 0.4 + t_ov * 0.6 + dur_bonus - remix_penalty
+    return score, dur_diff
+
+
+def matches_allowed_genres(genre: str, allowed_genres: tuple[str, ...]) -> bool:
+    """Return ``True`` when ``allowed_genres`` is empty or matches the verified genre."""
+    if not allowed_genres:
+        return True
+    low = (genre or "").strip().lower()
+    if not low:
+        return False
+    for raw in allowed_genres:
+        needle = raw.strip().lower()
+        if not needle:
+            continue
+        aliases = _GENRE_ALIASES.get(needle, (needle,))
+        if any(alias in low for alias in aliases):
+            return True
+    return False
+
+
+def verify_track_itunes(
+    client: httpx.Client,
+    *,
+    artist: str,
+    title: str,
+    duration: int,
+    countries: tuple[str, ...] = ("US", "GB"),
+    max_dur_diff_sec: int = 5,
+    cache: dict[tuple[str, str, int], VerifiedTrackMeta | None] | None = None,
+) -> VerifiedTrackMeta | None:
+    """Resolve authoritative track metadata from iTunes Search API with duration guard."""
+    query = _build_itunes_query(artist, title)
+    if not query:
+        return None
+    cache_key = (query.lower(), normalize_dedup_key(artist, title), duration)
+    if cache is not None and cache_key in cache:
+        return cache[cache_key]
+
+    best: VerifiedTrackMeta | None = None
+    for country in countries:
+        url = (
+            "https://itunes.apple.com/search"
+            f"?country={quote(country)}&media=music&entity=song&limit=8&term={quote(query)}"
+        )
+        try:
+            resp = client.get(url, timeout=10.0)
+            if resp.status_code != 200:
+                continue
+            results = (resp.json() or {}).get("results") or []
+        except Exception as exc:
+            logger.debug("iTunes verify lookup failed (%s): %s", country, exc)
+            continue
+
+        for item in results:
+            if not isinstance(item, dict):
+                continue
+            score, dur_diff = _score_itunes_candidate(
+                artist, title, duration, item, max_dur_diff_sec=max_dur_diff_sec
+            )
+            if score < 0.55:
+                continue
+            cand_artist = str(item.get("artistName") or "").strip() or artist
+            cand_title = str(item.get("trackName") or "").strip() or title
+            raw_album_artist = str(item.get("collectionArtistName") or "").strip()
+            album_artist = raw_album_artist or extract_primary_artist(cand_artist)
+            cand_album = sanitize_fs_component(
+                str(item.get("collectionName") or "").strip(),
+                fallback=f"{cand_title} - Single",
+                max_len=90,
+            )
+            rel_date = str(item.get("releaseDate") or "")[:10]
+            genre = str(item.get("primaryGenreName") or "").strip()
+            cover_url = _upgrade_itunes_artwork_url(str(item.get("artworkUrl100") or ""))
+            cand_dur = round(int(item.get("trackTimeMillis") or 0) / 1000)
+            raw_tr = item.get("trackNumber")
+            raw_tt = item.get("trackCount")
+            tr_no = int(raw_tr) if isinstance(raw_tr, int) and raw_tr > 0 else None
+            tr_total = int(raw_tt) if isinstance(raw_tt, int) and raw_tt > 0 else None
+            candidate = VerifiedTrackMeta(
+                artist=cand_artist,
+                title=cand_title,
+                album_artist=album_artist,
+                album=cand_album,
+                release_date=rel_date,
+                genre=genre,
+                cover_url=cover_url,
+                duration_sec=cand_dur,
+                country=country,
+                score=round(score, 3),
+                dur_diff_sec=dur_diff,
+                track_no=tr_no,
+                track_total=tr_total,
+            )
+            if best is None or candidate.score > best.score:
+                best = candidate
+        if best is not None and best.score >= 0.72 and best.dur_diff_sec <= 2:
+            break
+
+    if cache is not None:
+        cache[cache_key] = best
+    return best
 
 
 def pick_best_photo_url(attachments: list[dict[str, Any]]) -> str:
@@ -1015,6 +1245,7 @@ def _sync_post(
     vk_root: Path,
     post: dict[str, Any],
     remaining_budget: int,
+    verify_cache: dict[tuple[str, str, int], VerifiedTrackMeta | None] | None = None,
 ) -> tuple[int, set[Path]]:
     attachments = post.get("attachments") or []
     has_video = any(att.get("type") == "video" for att in attachments)
@@ -1032,7 +1263,8 @@ def _sync_post(
     if not audios and playlist_ref is None:
         return 0, set()
 
-    if is_release_too_old(meta.release_date, cfg.max_release_age_days):
+    # In zero-trust verify modes, release age is validated per track against catalog data.
+    if cfg.verify_mode == "off" and is_release_too_old(meta.release_date, cfg.max_release_age_days):
         logger.debug(
             "Skipped old release (date=%s, max_age_days=%s): %s",
             meta.release_date,
@@ -1065,7 +1297,7 @@ def _sync_post(
     if not audios:
         return 0, set()
 
-    # Filter out Extended versions, videos/sets, and unplayable tracks before album grouping.
+    # Filter out Extended versions, promo mixes, videos/sets, and unplayable tracks.
     eligible: list[dict[str, Any]] = []
     for a in audios:
         url = str(a.get("url") or "")
@@ -1096,11 +1328,10 @@ def _sync_post(
     is_various_artists = len(distinct_primary) > 1
     group_size = len(eligible)
     effective_release_title = meta.release_title or playlist_title
+    inbox_root = cfg.music_path / cfg.inbox_subdir
 
-    photo_url = pick_best_photo_url(attachments)
-    cover_bytes: bytes | None = None
-    cover_mime = "image/jpeg"
-    cover_loaded = False
+    post_photo_url = pick_best_photo_url(attachments)
+    cover_cache: dict[str, tuple[bytes | None, str]] = {}
     cover_written_dirs: set[Path] = set()
 
     synced_count = 0
@@ -1113,60 +1344,144 @@ def _sync_post(
         audio_id = a.get("id")
         url = str(a.get("url") or "")
         is_hls = bool(a.get("is_hls")) or ".m3u8" in urlparse(url).path.lower()
-        artist = (str(a.get("artist") or "")).strip() or "Unknown Artist"
-        title = (str(a.get("title") or "")).strip() or "Untitled"
+        raw_artist = (str(a.get("artist") or "")).strip() or "Unknown Artist"
+        raw_title = (str(a.get("title") or "")).strip() or "Untitled"
+        duration = int(a.get("duration") or 0)
 
         vk_track_id = f"{owner_id}_{audio_id}"
-        dedup_key = normalize_dedup_key(artist, title)
+        dedup_key = normalize_dedup_key(raw_artist, raw_title)
         if store.is_synced(vk_track_id, dedup_key):
             continue
 
-        album_artist = (
-            "Various Artists" if is_various_artists else extract_primary_artist(artist)
-        )
-        album = extract_album_name(
-            post_text,
-            artist_group_size=group_size,
-            track_title=title,
-            year=meta.year,
-            release_title=effective_release_title,
-        )
-        track_no = seq if group_size > 1 else None
+        verified: VerifiedTrackMeta | None = None
+        if cfg.verify_mode != "off":
+            verified = verify_track_itunes(
+                client,
+                artist=raw_artist,
+                title=raw_title,
+                duration=duration,
+                countries=cfg.verify_countries,
+                max_dur_diff_sec=cfg.verify_max_dur_diff_sec,
+                cache=verify_cache,
+            )
+
+        if verified is not None:
+            ver_dedup = normalize_dedup_key(verified.artist, verified.title)
+            if store.is_synced(vk_track_id, ver_dedup):
+                continue
+            if is_release_too_old(verified.release_date, cfg.max_release_age_days):
+                logger.info(
+                    "Skipped old verified track (%s): %s - %s",
+                    verified.release_date,
+                    verified.artist,
+                    verified.title,
+                )
+                continue
+            if not matches_allowed_genres(verified.genre, cfg.verify_allowed_genres):
+                logger.info(
+                    "Skipped disallowed genre (%s): %s - %s",
+                    verified.genre or "none",
+                    verified.artist,
+                    verified.title,
+                )
+                continue
+            dedup_key = ver_dedup
+            target_root = vk_root
+            use_artist = verified.artist
+            use_title = verified.title
+            use_album_artist = verified.album_artist
+            use_album = verified.album
+            use_release_date = verified.release_date
+            use_genres = [verified.genre] if verified.genre else []
+            use_label = ""
+            use_cover_url = verified.cover_url
+            is_multi_album = bool(verified.track_total and verified.track_total > 1)
+            use_track_no = verified.track_no if is_multi_album else None
+            use_track_total = verified.track_total if is_multi_album else None
+            write_folder_cover = is_multi_album
+            notify_plex = True
+            meta_src = f"itunes:{verified.country}:d{verified.dur_diff_sec}s"
+        elif cfg.verify_mode == "strict":
+            logger.info("Skipped unverified track (strict): %s - %s (%ss)", raw_artist, raw_title, duration)
+            continue
+        elif cfg.verify_mode == "inbox":
+            target_root = inbox_root
+            target_root.mkdir(parents=True, exist_ok=True)
+            use_artist = raw_artist
+            use_title = raw_title
+            use_album_artist = extract_primary_artist(raw_artist)
+            use_album = f"{sanitize_fs_component(raw_title, fallback='Track', max_len=80)} - Single"
+            use_release_date = ""
+            use_genres = []
+            use_label = ""
+            use_cover_url = ""
+            use_track_no = None
+            use_track_total = None
+            write_folder_cover = False
+            notify_plex = False
+            meta_src = "inbox:unverified"
+        else:
+            target_root = vk_root
+            use_artist = raw_artist
+            use_title = raw_title
+            use_album_artist = (
+                "Various Artists" if is_various_artists else extract_primary_artist(raw_artist)
+            )
+            use_album = extract_album_name(
+                post_text,
+                artist_group_size=group_size,
+                track_title=raw_title,
+                year=meta.year,
+                release_title=effective_release_title,
+            )
+            use_release_date = meta.release_date
+            use_genres = meta.genres
+            use_label = meta.label
+            use_cover_url = post_photo_url
+            use_track_no = seq if group_size > 1 else None
+            use_track_total = group_size if group_size > 1 else None
+            write_folder_cover = group_size > 1
+            notify_plex = True
+            meta_src = "vk_post"
+
         dest = build_track_dest_path(
-            vk_root=vk_root,
-            primary_artist=album_artist,
-            album=album,
-            artist=artist,
-            title=title,
-            track_no=track_no,
+            vk_root=target_root,
+            primary_artist=use_album_artist,
+            album=use_album,
+            artist=use_artist,
+            title=use_title,
+            track_no=use_track_no,
         )
         dest.parent.mkdir(parents=True, exist_ok=True)
         tmp_path = dest.with_name(f".{dest.name}.tmp.{os.getpid()}")
 
         try:
-            if not cover_loaded and photo_url:
-                cover_bytes, cover_mime = _download_cover(client, photo_url)
-                cover_loaded = True
+            cover_bytes: bytes | None = None
+            cover_mime = "image/jpeg"
+            if use_cover_url:
+                if use_cover_url not in cover_cache:
+                    cover_cache[use_cover_url] = _download_cover(client, use_cover_url)
+                cover_bytes, cover_mime = cover_cache[use_cover_url]
             if is_hls:
                 size_bytes = _download_hls_to_temp(url, tmp_path, cfg.ffmpeg_bin)
             else:
                 size_bytes = _download_mp3_to_temp(client, url, tmp_path)
             write_id3_tags(
                 tmp_path,
-                title=title,
-                artist=artist,
-                album_artist=album_artist,
-                album=album,
-                release_date=meta.release_date,
-                genres=meta.genres,
-                label=meta.label,
-                track_no=track_no,
-                track_total=group_size if group_size > 1 else None,
+                title=use_title,
+                artist=use_artist,
+                album_artist=use_album_artist,
+                album=use_album,
+                release_date=use_release_date,
+                genres=use_genres,
+                label=use_label,
+                track_no=use_track_no,
+                track_total=use_track_total,
                 cover_bytes=cover_bytes,
                 cover_mime=cover_mime,
             )
             os.replace(tmp_path, dest)
-            if group_size > 1 and cover_bytes and dest.parent not in cover_written_dirs:
+            if write_folder_cover and cover_bytes and dest.parent not in cover_written_dirs:
                 ext = ".png" if cover_mime == "image/png" else ".jpg"
                 cover_file = dest.parent / f"cover{ext}"
                 if not cover_file.exists():
@@ -1174,20 +1489,22 @@ def _sync_post(
                 cover_written_dirs.add(dest.parent)
             store.mark_synced(vk_track_id, dedup_key, str(dest))
             synced_count += 1
-            touched_dirs.add(dest.parent)
+            if notify_plex:
+                touched_dirs.add(dest.parent)
             logger.info(
-                "Synced %s - %s | album=%s | date=%s | label=%s | genres=%s | bytes=%s",
-                artist,
-                title,
-                album,
-                meta.release_date,
-                meta.label or "-",
-                ";".join(meta.genres) or "-",
+                "Synced %s - %s | src=%s | album=%s | date=%s | label=%s | genres=%s | bytes=%s",
+                use_artist,
+                use_title,
+                meta_src,
+                use_album,
+                use_release_date or "-",
+                use_label or "-",
+                ";".join(use_genres) or "-",
                 size_bytes,
             )
         except Exception as exc:
             tmp_path.unlink(missing_ok=True)
-            logger.warning("Failed syncing %s - %s: %s", artist, title, exc)
+            logger.warning("Failed syncing %s - %s: %s", use_artist, use_title, exc)
 
     return synced_count, touched_dirs
 
@@ -1206,6 +1523,7 @@ def run_once(cfg: SyncConfig, store: SyncStore) -> int:
 
     total_synced = 0
     touched_dirs: set[Path] = set()
+    verify_cache: dict[tuple[str, str, int], VerifiedTrackMeta | None] = {}
     with httpx.Client(**client_kwargs) as client:
         for idx, target in enumerate(cfg.public_targets, start=1):
             if total_synced >= cfg.max_tracks_per_run:
@@ -1225,6 +1543,7 @@ def run_once(cfg: SyncConfig, store: SyncStore) -> int:
                     vk_root=vk_root,
                     post=post,
                     remaining_budget=cfg.max_tracks_per_run - total_synced,
+                    verify_cache=verify_cache,
                 )
                 total_synced += added
                 touched_dirs.update(dirs)

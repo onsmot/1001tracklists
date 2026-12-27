@@ -590,5 +590,321 @@ class VkSyncTests(unittest.TestCase):
                 store.close()
 
 
+    def test_itunes_zero_trust_strict_and_inbox_modes(self) -> None:
+        from unittest.mock import patch
+
+        class _FakeResp:
+            def __init__(self, status_code: int, payload: dict):
+                self.status_code = status_code
+                self._payload = payload
+
+            def json(self):
+                return self._payload
+
+        class _FakeClient:
+            def __init__(self, responses: dict[str, _FakeResp]):
+                self._responses = responses
+                self.urls = []
+
+            def get(self, url, timeout=10.0):
+                self.urls.append(url)
+                for needle, resp in self._responses.items():
+                    if needle in url:
+                        return resp
+                return _FakeResp(200, {"results": []})
+
+        # 1. HIT HOT DROP MIX promo cut is always excluded
+        cfg_base = sync_mod.SyncConfig(
+            vk_service_token="tok",
+            vk_api_version="5.199",
+            public_targets=["-26937382"],
+            vk_proxy_url="",
+            music_path=Path("/tmp/m"),
+            vk_subdir="vk",
+            plex_url="",
+            plex_token="",
+            plex_vk_section_id="",
+            plex_vk_mount_path="/music/vk",
+            rclone_rc_url="",
+            data_dir=Path("/tmp/d"),
+            interval_seconds=1800,
+            max_tracks_per_run=20,
+            min_duration_sec=60,
+            max_duration_sec=1500,
+            posts_per_public=20,
+        )
+        self.assertEqual(
+            sync_mod.is_excluded_audio(
+                artist="HIT HOT DROP MIX",
+                title="Tech House Vol.31/26",
+                duration=164,
+                cfg=cfg_base,
+                is_tracklist_post=False,
+            ),
+            "promo_mix",
+        )
+
+        # 2. Genre allowlist alias matching
+        self.assertTrue(sync_mod.matches_allowed_genres("Jungle/Drum'n'bass", ("dnb",)))
+        self.assertTrue(sync_mod.matches_allowed_genres("R&B/Soul", ("rnb",)))
+        self.assertTrue(sync_mod.matches_allowed_genres("Pop", ("pop", "dnb")))
+        self.assertFalse(sync_mod.matches_allowed_genres("Dubstep", ("dnb", "rnb", "pop")))
+        self.assertTrue(sync_mod.matches_allowed_genres("Anything", ()))
+
+        # 3. Duration and remix guards prevent false matches
+        radio_item = {
+            "artistName": "Matisse & Sadko & Aspyer",
+            "trackName": "Closer",
+            "trackTimeMillis": 142000,
+        }
+        sc_dur, _ = sync_mod._score_itunes_candidate(
+            "Matisse & Sadko, Aspyer", "Closer (Extended Mix)", 213, radio_item, max_dur_diff_sec=5
+        )
+        self.assertLess(sc_dur, 0.0)
+
+        # 4. US miss -> GB hit with artwork upgrade to 600x600bb + cache hit
+        gb_payload = {
+            "results": [
+                {
+                    "artistName": "Tastexperience",
+                    "trackName": "Como El Sol",
+                    "collectionName": "Como El Sol - Single",
+                    "releaseDate": "2026-12-20T08:00:00Z",
+                    "primaryGenreName": "Dance",
+                    "trackTimeMillis": 182000,
+                    "artworkUrl100": "https://is1-ssl.mzstatic.com/image/thumb/a/100x100bb.jpg",
+                    "trackNumber": 1,
+                    "trackCount": 1,
+                }
+            ]
+        }
+        client = _FakeClient({"country=GB": _FakeResp(200, gb_payload)})
+        cache = {}
+        hit = sync_mod.verify_track_itunes(
+            client, artist="Tastexperience", title="Como el Sol", duration=182, cache=cache
+        )
+        self.assertIsNotNone(hit)
+        self.assertEqual(hit.country, "GB")
+        self.assertEqual(hit.release_date, "2026-12-20")
+        self.assertEqual(hit.genre, "Dance")
+        self.assertTrue(hit.cover_url.endswith("/600x600bb.jpg"))
+        self.assertEqual(len(client.urls), 2)
+        hit2 = sync_mod.verify_track_itunes(
+            client, artist="Tastexperience", title="Como el Sol", duration=182, cache=cache
+        )
+        self.assertEqual(hit2, hit)
+        self.assertEqual(len(client.urls), 2)  # served from cache
+
+        # 5. _sync_post strict mode drops promo mix, unverified, old, and disallowed genres;
+        # writes ONLY verified iTunes metadata (ignoring wrong VK genre/label/cover).
+        multi_payload = {
+            "results": [
+                {
+                    "artistName": "Byron Bennett & Hybrid Minds",
+                    "trackName": "Find Me (Hybrid Minds Remix)",
+                    "collectionName": "Find Me - Single",
+                    "releaseDate": "2026-12-18T08:00:00Z",
+                    "primaryGenreName": "Jungle/Drum'n'bass",
+                    "trackTimeMillis": 232000,
+                    "artworkUrl100": "https://is1-ssl.mzstatic.com/image/thumb/f/100x100bb.jpg",
+                    "trackNumber": 1,
+                    "trackCount": 1,
+                }
+            ]
+        }
+        old_payload = {
+            "results": [
+                {
+                    "artistName": "Prospa",
+                    "trackName": "Dreams",
+                    "collectionName": "Dreams - Single",
+                    "releaseDate": "2024-01-01T08:00:00Z",
+                    "primaryGenreName": "Dance",
+                    "trackTimeMillis": 236000,
+                    "artworkUrl100": "https://is1-ssl.mzstatic.com/image/thumb/p/100x100bb.jpg",
+                }
+            ]
+        }
+        dub_payload = {
+            "results": [
+                {
+                    "artistName": "SLANDER",
+                    "trackName": "Give You Love",
+                    "collectionName": "Give You Love - Single",
+                    "releaseDate": "2026-12-18T08:00:00Z",
+                    "primaryGenreName": "Dubstep",
+                    "trackTimeMillis": 175000,
+                }
+            ]
+        }
+        sync_client = _FakeClient(
+            {
+                "Find%20Me": _FakeResp(200, multi_payload),
+                "Dreams": _FakeResp(200, old_payload),
+                "Give%20You%20Love": _FakeResp(200, dub_payload),
+            }
+        )
+        post = {
+            "date": 1798200000,
+            "text": (
+                "Genre: Future Bass\n"
+                "Label: Fake VK Label\n"
+                "Release Date: 2026-12-27"
+            ),
+            "attachments": [
+                {
+                    "type": "photo",
+                    "photo": {"sizes": [{"width": 1000, "height": 1000, "url": "https://cdn.example/vk_banner.jpg"}]},
+                },
+                {
+                    "type": "audio",
+                    "audio": {"owner_id": -1, "id": 1, "artist": "HIT HOT DROP MIX", "title": "Tech House Vol.31/26", "duration": 164, "url": "https://cdn.example/1.mp3"},
+                },
+                {
+                    "type": "audio",
+                    "audio": {"owner_id": -1, "id": 2, "artist": "Apashe", "title": "Track 1", "duration": 135, "url": "https://cdn.example/2.mp3"},
+                },
+                {
+                    "type": "audio",
+                    "audio": {"owner_id": -1, "id": 3, "artist": "Prospa", "title": "Dreams", "duration": 236, "url": "https://cdn.example/3.mp3"},
+                },
+                {
+                    "type": "audio",
+                    "audio": {"owner_id": -1, "id": 4, "artist": "SLANDER", "title": "Give You Love", "duration": 175, "url": "https://cdn.example/4.mp3"},
+                },
+                {
+                    "type": "audio",
+                    "audio": {"owner_id": -1, "id": 5, "artist": "Byron Bennett & Hybrid Minds", "title": "Find Me (Hybrid Minds Remix)", "duration": 232, "url": "https://cdn.example/5.mp3"},
+                },
+            ],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "vk"
+            root.mkdir()
+            store = sync_mod.SyncStore(Path(tmp) / "vk_sync.db")
+            cfg_strict = sync_mod.SyncConfig(
+                vk_service_token="tok",
+                vk_api_version="5.199",
+                public_targets=["-26937382"],
+                vk_proxy_url="",
+                music_path=Path(tmp),
+                vk_subdir="vk",
+                plex_url="",
+                plex_token="",
+                plex_vk_section_id="",
+                plex_vk_mount_path="/music/vk",
+                rclone_rc_url="",
+                data_dir=Path(tmp),
+                interval_seconds=1800,
+                max_tracks_per_run=20,
+                min_duration_sec=60,
+                max_duration_sec=1500,
+                posts_per_public=20,
+                max_release_age_days=180,
+                verify_mode="strict",
+                verify_allowed_genres=("dnb", "rnb", "pop"),
+            )
+            captured_tags = []
+            downloaded_covers = []
+            try:
+                with patch.object(
+                    sync_mod,
+                    "_download_mp3_to_temp",
+                    side_effect=lambda _c, _u, p: (p.write_bytes(b"2" * 12000), 12000)[1],
+                ), patch.object(
+                    sync_mod,
+                    "_download_cover",
+                    side_effect=lambda _c, u: (downloaded_covers.append(u), (b"img", "image/jpeg"))[1],
+                ), patch.object(
+                    sync_mod,
+                    "write_id3_tags",
+                    side_effect=lambda _p, **kw: captured_tags.append(kw),
+                ):
+                    added, dirs = sync_mod._sync_post(
+                        client=sync_client,
+                        cfg=cfg_strict,
+                        store=store,
+                        vk_root=root,
+                        post=post,
+                        remaining_budget=20,
+                    )
+                self.assertEqual(added, 1)
+                self.assertEqual(len(dirs), 1)
+                self.assertEqual(captured_tags[0]["genres"], ["Jungle/Drum'n'bass"])
+                self.assertEqual(captured_tags[0]["label"], "")
+                self.assertEqual(captured_tags[0]["release_date"], "2026-12-18")
+                self.assertEqual(
+                    downloaded_covers,
+                    ["https://is1-ssl.mzstatic.com/image/thumb/f/600x600bb.jpg"],
+                )
+            finally:
+                store.close()
+
+            # 6. inbox mode quarantines unverified tracks without VK tags or cover
+            store_in = sync_mod.SyncStore(Path(tmp) / "vk_sync_inbox.db")
+            cfg_inbox = sync_mod.SyncConfig(
+                vk_service_token="tok",
+                vk_api_version="5.199",
+                public_targets=["-26937382"],
+                vk_proxy_url="",
+                music_path=Path(tmp),
+                vk_subdir="vk",
+                plex_url="",
+                plex_token="",
+                plex_vk_section_id="",
+                plex_vk_mount_path="/music/vk",
+                rclone_rc_url="",
+                data_dir=Path(tmp),
+                interval_seconds=1800,
+                max_tracks_per_run=20,
+                min_duration_sec=60,
+                max_duration_sec=1500,
+                posts_per_public=20,
+                verify_mode="inbox",
+            )
+            inbox_post = {
+                "date": 1798200000,
+                "text": "Genre: FakeGenre\nLabel: FakeLabel\nRelease Date: 2026-12-27",
+                "attachments": [
+                    {
+                        "type": "photo",
+                        "photo": {"sizes": [{"width": 1000, "height": 1000, "url": "https://cdn.example/vk_banner.jpg"}]},
+                    },
+                    {
+                        "type": "audio",
+                        "audio": {"owner_id": -1, "id": 99, "artist": "Mystery", "title": "Bootleg ID", "duration": 180, "url": "https://cdn.example/99.mp3"},
+                    },
+                ],
+            }
+            inbox_tags = []
+            try:
+                with patch.object(
+                    sync_mod,
+                    "_download_mp3_to_temp",
+                    side_effect=lambda _c, _u, p: (p.write_bytes(b"3" * 12000), 12000)[1],
+                ), patch.object(
+                    sync_mod,
+                    "write_id3_tags",
+                    side_effect=lambda _p, **kw: inbox_tags.append(kw),
+                ):
+                    in_added, in_dirs = sync_mod._sync_post(
+                        client=_FakeClient({}),
+                        cfg=cfg_inbox,
+                        store=store_in,
+                        vk_root=root,
+                        post=inbox_post,
+                        remaining_budget=10,
+                    )
+                self.assertEqual(in_added, 1)
+                self.assertEqual(in_dirs, set())  # NOT pushed to Plex
+                self.assertEqual(inbox_tags[0]["genres"], [])
+                self.assertEqual(inbox_tags[0]["label"], "")
+                self.assertEqual(inbox_tags[0]["release_date"], "")
+                self.assertIsNone(inbox_tags[0]["cover_bytes"])
+                self.assertTrue((Path(tmp) / "_inbox" / "Mystery" / "Bootleg ID - Single" / "Mystery - Bootleg ID.mp3").exists())
+            finally:
+                store_in.close()
+
+
 if __name__ == "__main__":
     unittest.main()
