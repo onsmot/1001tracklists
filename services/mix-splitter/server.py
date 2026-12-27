@@ -388,12 +388,15 @@ _TEST_UI_HTML = """<!doctype html>
     .playhead { position: absolute; top: 0; bottom: 0; width: 2px; background: #ffffff; box-shadow: 0 0 6px #ffffff; pointer-events: none; z-index: 3; }
     table { width: 100%; border-collapse: collapse; font-size: 13px; }
     th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid #21262d; vertical-align: middle; }
-    th { color: #8b949e; font-weight: 500; }
+    th { color: #8b949e; font-weight: 500; position: sticky; top: 0; background: #161b22; z-index: 4; box-shadow: 0 1px 0 #30363d; }
+    .num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .step-row { display: inline-flex; align-items: center; gap: 4px; margin-top: 4px; font-size: 11px; color: #8b949e; font-weight: 400; }
+    .step-row select { width: auto; padding: 1px 4px; font-size: 11px; border-radius: 4px; background: #0d1117; color: #e6edf3; border: 1px solid #30363d; }
     tr.active-row { background: rgba(31, 111, 235, 0.18); }
-    .nudge { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 4px; }
+    .nudge { display: flex; flex-wrap: nowrap; gap: 3px; margin-top: 4px; }
     .diag { color: #8b949e; font-size: 11px; margin-top: 3px; }
     pre { background: #0d1117; border: 1px solid #30363d; border-radius: 6px; padding: 12px; overflow-x: auto; font-size: 12px; max-height: 260px; }
-    .table-wrap { overflow-x: auto; }
+    .table-wrap { overflow-x: auto; overflow-y: auto; max-height: 360px; border: 1px solid #21262d; border-radius: 6px; }
     .hidden { display: none; }
     .badge { display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 11px; background: #21262d; border: 1px solid #30363d; color: #58a6ff; margin-left: 4px; }
   </style>
@@ -485,14 +488,26 @@ _TEST_UI_HTML = """<!doctype html>
       <div id="timeline" class="timeline" title="Кликни для перемотки"></div>
     </div>
 
-    <div class="table-wrap">
+    <div id="table_wrap" class="table-wrap">
       <table>
         <thead>
           <tr>
             <th>#</th>
             <th>Плеер</th>
-            <th>Начало (подгон)</th>
-            <th>Конец</th>
+            <th>
+              <div>Начало (подгон)</div>
+              <div class="step-row">
+                <span>шаг</span>
+                <select id="nudge_step" title="Крупный шаг подгона (±0.1с всегда доступен)">
+                  <option value="0.5">0.5с</option>
+                  <option value="1">1с</option>
+                  <option value="2" selected>2с</option>
+                  <option value="5">5с</option>
+                  <option value="10">10с</option>
+                </select>
+              </div>
+            </th>
+            <th>Прод-сть</th>
             <th>Трек</th>
             <th>Точность</th>
           </tr>
@@ -515,6 +530,7 @@ let segmentStopAt = null;
 let activeRowIdx = -1;
 let blobUrls = [];
 let hasUnsavedEdits = false;
+let coarseStep = 2;
 
 const fmt = (sec) => {
   const s = Math.max(0, Math.round(sec));
@@ -745,6 +761,19 @@ const updateActiveHighlight = (t) => {
       const tr = currentResult.tracks[found];
       document.getElementById('now_label').textContent =
         `Играет #${String(tr.index).padStart(2, '0')}: ${tr.artist} - ${tr.title} (${fmt(tr.start_sec)} — ${fmt(tr.end_sec)})`;
+      const wrap = document.getElementById('table_wrap');
+      const activeRow = document.querySelectorAll('#tbody tr')[found];
+      if (wrap && activeRow) {
+        const thead = wrap.querySelector('thead');
+        const headH = thead ? thead.offsetHeight : 0;
+        const rowTop = activeRow.offsetTop;
+        const rowBot = rowTop + activeRow.offsetHeight;
+        if (rowTop < wrap.scrollTop + headH) {
+          wrap.scrollTop = Math.max(0, rowTop - headH);
+        } else if (rowBot > wrap.scrollTop + wrap.clientHeight) {
+          wrap.scrollTop = rowBot - wrap.clientHeight;
+        }
+      }
     }
   }
   const ph = document.getElementById('playhead');
@@ -906,17 +935,43 @@ document.getElementById('btn_save').addEventListener('click', async () => {
   }
 });
 
+const fitTableToFiveRows = () => {
+  const wrap = document.getElementById('table_wrap');
+  if (!wrap) return;
+  const rows = wrap.querySelectorAll('#tbody tr');
+  if (rows.length <= 5) {
+    wrap.style.maxHeight = 'none';
+    return;
+  }
+  const thead = wrap.querySelector('thead');
+  let h = thead ? thead.offsetHeight : 0;
+  for (let i = 0; i < 5; i++) {
+    h += rows[i].offsetHeight;
+  }
+  wrap.style.maxHeight = (h + 2) + 'px';
+};
+
+document.getElementById('nudge_step').addEventListener('change', (ev) => {
+  const val = parseFloat(ev.target.value);
+  if (Number.isFinite(val) && val > 0) {
+    coarseStep = val;
+    renderTable();
+  }
+});
+
 const renderTable = () => {
   const tbody = document.getElementById('tbody');
   tbody.replaceChildren();
   if (!currentResult) return;
 
   const transitions = currentResult.transitions || [];
+  const stepDeltas = [-coarseStep, -0.1, 0.1, coarseStep];
   currentResult.tracks.forEach((tr, idx) => {
     const row = document.createElement('tr');
     if (idx === activeRowIdx) row.classList.add('active-row');
 
     const tdNum = document.createElement('td');
+    tdNum.className = 'num';
     tdNum.textContent = String(tr.index).padStart(2, '0');
     row.appendChild(tdNum);
 
@@ -949,12 +1004,13 @@ const renderTable = () => {
 
     const tdStart = document.createElement('td');
     const startVal = document.createElement('div');
+    startVal.className = 'num';
     startVal.textContent = fmtExact(tr.start_sec);
     tdStart.appendChild(startVal);
     if (idx > 0) {
       const nWrap = document.createElement('div');
       nWrap.className = 'nudge';
-      for (const d of [-2, -0.5, 0.5, 2]) {
+      for (const d of stepDeltas) {
         const b = document.createElement('button');
         b.type = 'button';
         b.className = 'mini';
@@ -966,9 +1022,10 @@ const renderTable = () => {
     }
     row.appendChild(tdStart);
 
-    const tdEnd = document.createElement('td');
-    tdEnd.textContent = fmtExact(tr.end_sec);
-    row.appendChild(tdEnd);
+    const tdDur = document.createElement('td');
+    tdDur.className = 'num';
+    tdDur.textContent = fmtExact(Math.max(0, tr.end_sec - tr.start_sec));
+    row.appendChild(tdDur);
 
     const tdName = document.createElement('td');
     const titleLine = document.createElement('div');
@@ -985,11 +1042,13 @@ const renderTable = () => {
     row.appendChild(tdName);
 
     const tdConf = document.createElement('td');
+    tdConf.className = 'num';
     tdConf.textContent = `${Math.round((tr.confidence || 0) * 100)}%`;
     row.appendChild(tdConf);
 
     tbody.appendChild(row);
   });
+  fitTableToFiveRows();
 };
 
 loadMediaList();
