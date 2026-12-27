@@ -632,7 +632,8 @@ const loadMediaList = async () => {
 
       const optS = document.createElement('option');
       optS.value = item.file;
-      optS.textContent = item.has_tracklist ? `[TL] ${item.file}` : item.file;
+      const prefix = (item.is_edited ? '[✓] ' : '') + (item.has_tracklist ? '[TL] ' : '');
+      optS.textContent = prefix + item.file;
       sel.appendChild(optS);
     }
   } catch (_e) {}
@@ -679,6 +680,20 @@ const loadFolderTracklist = async (mediaFile, sourceName = '') => {
       sidecarSel.classList.add('hidden');
       statusEl.textContent = 'В папке с сетом нет .txt / .cue / .lrc — вставь треклист вручную.';
       statusEl.className = 'hint';
+    }
+    if (!sourceName && data.manual_job_id) {
+      try {
+        const jResp = await fetch(`/api/jobs/${encodeURIComponent(data.manual_job_id)}`);
+        if (jResp.ok) {
+          const saved = await jResp.json();
+          if (saved && Array.isArray(saved.tracks) && saved.tracks.length > 0) {
+            if (saved.tracklist_txt) tlArea.value = saved.tracklist_txt;
+            showAnalysisResult(saved, { savedLabel: saved.edited_at || data.manual_updated_at || '' });
+            statusEl.textContent = `Загружена сохранённая ручная разметка (${saved.tracks.length} треков${data.manual_updated_at ? ' · ' + data.manual_updated_at : ''})`;
+            statusEl.className = 'hint ok';
+          }
+        }
+      } catch (_je) {}
     }
   } catch (e) {
     statusEl.textContent = 'Не удалось прочитать папку: ' + (e.message || String(e));
@@ -928,6 +943,7 @@ document.getElementById('btn_save').addEventListener('click', async () => {
         : 'Сохранено в result.json / tracklist.txt / mix.cue',
       'ok'
     );
+    loadMediaList();
   } catch (e) {
     updateSaveUi('Ошибка сохранения: ' + (e.message || String(e)), 'err');
   } finally {
@@ -1057,6 +1073,43 @@ const renderTable = () => {
 
 loadMediaList();
 
+const showAnalysisResult = (data, opts = {}) => {
+  const resEl = document.getElementById('result');
+  currentResult = data;
+  activeRowIdx = -1;
+  hasUnsavedEdits = false;
+  if (opts.savedLabel) {
+    updateSaveUi(`Загружена сохранённая разметка (${opts.savedLabel})`, 'ok');
+  } else {
+    updateSaveUi('', '');
+  }
+
+  const metaParts = [
+    `Файл: ${data.input_name}`,
+    `Длительность: ${fmt(data.duration_sec)}`,
+    `Режим: ${data.mode}`,
+    `Профиль: ${data.profile}`,
+  ];
+  if (data.avg_bpm > 0) metaParts.push(`BPM: ~${data.avg_bpm}`);
+  if (data.anchors_found > 0) metaParts.push(`Якорей: ${data.anchors_found}`);
+  if (data.shazam_queries > 0) metaParts.push(`Shazam-запросов: ${data.shazam_queries}`);
+  if (data.tracklist_source) metaParts.push(`Треклист из папки: ${data.tracklist_source}`);
+  document.getElementById('meta').textContent = metaParts.join(' | ');
+
+  if (data.profile) {
+    const profSel = document.getElementById('profile');
+    if (profSel) profSel.value = data.profile;
+  }
+
+  player.src = `/api/jobs/${data.job_id}/audio`;
+  document.getElementById('now_label').textContent = 'Плеер готов — нажми ▶ Трек или кликни по таймлайну';
+
+  resEl.classList.remove('hidden');
+  renderTimeline();
+  renderTable();
+  renderLinksAndExports();
+};
+
 document.getElementById('form').addEventListener('submit', async (ev) => {
   ev.preventDefault();
   const btn = document.getElementById('submit');
@@ -1094,30 +1147,7 @@ document.getElementById('form').addEventListener('submit', async (ev) => {
     const data = await resp.json();
     if (!resp.ok) throw new Error(formatErrDetail(data.detail, resp.status));
 
-    currentResult = data;
-    activeRowIdx = -1;
-    hasUnsavedEdits = false;
-    updateSaveUi('', '');
-
-    const metaParts = [
-      `Файл: ${data.input_name}`,
-      `Длительность: ${fmt(data.duration_sec)}`,
-      `Режим: ${data.mode}`,
-      `Профиль: ${data.profile}`,
-    ];
-    if (data.avg_bpm > 0) metaParts.push(`BPM: ~${data.avg_bpm}`);
-    if (data.anchors_found > 0) metaParts.push(`Якорей: ${data.anchors_found}`);
-    if (data.shazam_queries > 0) metaParts.push(`Shazam-запросов: ${data.shazam_queries}`);
-    if (data.tracklist_source) metaParts.push(`Треклист из папки: ${data.tracklist_source}`);
-    document.getElementById('meta').textContent = metaParts.join(' | ');
-
-    player.src = `/api/jobs/${data.job_id}/audio`;
-    document.getElementById('now_label').textContent = 'Плеер готов — нажми ▶ Трек или кликни по таймлайну';
-
-    resEl.classList.remove('hidden');
-    renderTimeline();
-    renderTable();
-    renderLinksAndExports();
+    showAnalysisResult(data);
   } catch (e) {
     errEl.textContent = e.message || String(e);
   } finally {
@@ -1140,6 +1170,7 @@ def list_media(x_splitter_token: str | None = Header(default=None)) -> dict[str,
     _check_auth(x_splitter_token)
     if not MEDIA_DIR.is_dir():
         return {"files": [], "items": []}
+    corrections = _load_manual_corrections()
     files: list[str] = []
     items: list[dict[str, Any]] = []
     for root, dirs, names in os.walk(MEDIA_DIR):
@@ -1159,12 +1190,15 @@ def list_media(x_splitter_token: str | None = Header(default=None)) -> dict[str,
                 continue
             rel = p.relative_to(MEDIA_DIR).as_posix()
             sidecars = [sc.name for sc in _safe_sidecar_candidates(p)]
+            mc = corrections.get(rel)
             files.append(rel)
             items.append(
                 {
                     "file": rel,
                     "has_tracklist": bool(sidecars),
                     "tracklists": sidecars,
+                    "is_edited": isinstance(mc, dict),
+                    "manual_job_id": str(mc.get("job_id") or "") if isinstance(mc, dict) else "",
                 }
             )
             if len(files) >= 500:
@@ -1185,13 +1219,22 @@ def get_media_tracklist(
         {"name": p.name, "kind": p.suffix.lower().lstrip("."), "size": p.stat().st_size}
         for p in sidecars
     ]
+    media_rel = audio_path.relative_to(MEDIA_DIR).as_posix()
+    mc = _load_manual_corrections().get(media_rel)
+    manual_fields = {
+        "has_manual_edits": isinstance(mc, dict),
+        "manual_job_id": str(mc.get("job_id") or "") if isinstance(mc, dict) else "",
+        "manual_updated_at": str(mc.get("updated_at") or "") if isinstance(mc, dict) else "",
+        "manual_cues_count": len(mc.get("cues") or []) if isinstance(mc, dict) else 0,
+    }
     if not sidecars:
         return JSONResponse(
             {
-                "media_file": audio_path.relative_to(MEDIA_DIR).as_posix(),
+                "media_file": media_rel,
                 "selected": "",
                 "content": "",
                 "candidates": [],
+                **manual_fields,
             }
         )
 
@@ -1212,10 +1255,11 @@ def get_media_tracklist(
 
     return JSONResponse(
         {
-            "media_file": audio_path.relative_to(MEDIA_DIR).as_posix(),
+            "media_file": media_rel,
             "selected": chosen.name,
             "content": content,
             "candidates": candidates,
+            **manual_fields,
         }
     )
 
@@ -1370,6 +1414,24 @@ def api_analyze(
         print(f"[mix-splitter:{job_id}] ERROR {type(exc).__name__}: {exc}", flush=True)
         shutil.rmtree(job_dir, ignore_errors=True)
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/jobs/{job_id}")
+def get_job_result(
+    job_id: str,
+    x_splitter_token: str | None = Header(default=None),
+) -> JSONResponse:
+    """Return saved result.json for a job so manual edits can be reopened in the UI."""
+    _check_auth(x_splitter_token)
+    if not JOB_ID_RE.match(job_id):
+        raise HTTPException(status_code=400, detail="Invalid job_id")
+    job_dir = (JOBS_DIR / job_id).resolve()
+    if not job_dir.is_relative_to(JOBS_DIR) or not job_dir.is_dir():
+        raise HTTPException(status_code=404, detail="Job not found")
+    res_path = (job_dir / "result.json").resolve()
+    if not res_path.is_relative_to(job_dir) or not res_path.is_file():
+        raise HTTPException(status_code=404, detail="Job result not found")
+    return JSONResponse(json.loads(res_path.read_text(encoding="utf-8")))
 
 
 @app.get("/api/jobs/{job_id}/audio")
