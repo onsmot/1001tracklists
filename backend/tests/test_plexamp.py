@@ -14,6 +14,7 @@ from backend.modules.delivery import (
     PlexampConfig,
     build_lrc_content,
     build_set_album_dir,
+    build_tracklist_txt_content,
     extract_primary_artist,
     publish_to_plexamp,
     sanitize_fs_component,
@@ -83,6 +84,22 @@ class PlexampPublisherTests(unittest.TestCase):
             ],
         )
         self.assertEqual(build_lrc_content(_sample_details(with_cues=False).tracks), "")
+        self.assertEqual(
+            build_tracklist_txt_content(_sample_details(with_cues=False).tracks).strip().splitlines(),
+            [
+                "01. Intro Track",
+                "02. Second Track",
+                "03. Late Track",
+            ],
+        )
+        self.assertEqual(
+            build_tracklist_txt_content(_sample_details(with_cues=True).tracks).strip().splitlines(),
+            [
+                "00:00 01. Intro Track",
+                "02:05 02. Second Track",
+                "01:05:05 03. Late Track",
+            ],
+        )
 
     def test_publish_to_plexamp_writes_audio_cover_lrc_and_refreshes_plex(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -120,7 +137,9 @@ class PlexampPublisherTests(unittest.TestCase):
             self.assertEqual(album_dir, (root / "sets" / "DJ Alpha" / "2026-12-25 - Live at Club X").resolve())
             self.assertTrue((album_dir / "Live at Club X.m4a").exists())
             self.assertTrue((album_dir / "Live at Club X.lrc").exists())
+            self.assertTrue((album_dir / "tracklist.txt").exists())
             self.assertTrue((album_dir / "cover.jpg").exists())
+            self.assertEqual(res["tracklistPath"], str(album_dir / "tracklist.txt"))
 
             mock_open.assert_called_once()
             req = mock_open.call_args.args[0]
@@ -188,6 +207,16 @@ class PlexampPublisherTests(unittest.TestCase):
                     assert rec is not None
                     self.assertEqual(rec.publish_mode, "plexamp")
                     self.assertIsNone(rec.telegram_message_id)
+                    txt_file = (
+                        music_dir
+                        / "sets"
+                        / "DJ Alpha"
+                        / "2026-12-25 - Live at Club X"
+                        / "tracklist.txt"
+                    )
+                    self.assertTrue(txt_file.exists())
+                    self.assertIn("01. Intro Track", txt_file.read_text(encoding="utf-8"))
+                    self.assertNotIn("02:05", txt_file.read_text(encoding="utf-8"))
 
                     # Late timecodes arrive -> tracked release generates .lrc and resolves
                     tracked = store.get_tracked_releases()
@@ -209,6 +238,7 @@ class PlexampPublisherTests(unittest.TestCase):
                     )
                     self.assertTrue(lrc_file.exists())
                     self.assertIn("[65:05.00] 03. Late Track", lrc_file.read_text(encoding="utf-8"))
+                    self.assertIn("01:05:05 03. Late Track", txt_file.read_text(encoding="utf-8"))
 
                     # Direct helper update check
                     self.assertIsNotNone(

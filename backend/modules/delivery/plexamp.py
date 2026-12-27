@@ -121,6 +121,33 @@ def build_lrc_content(tracks: list[TrackItem]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def build_tracklist_txt_content(tracks: list[TrackItem]) -> str:
+    """Build plain ``tracklist.txt`` content (with timestamps when available)."""
+    rows: list[tuple[int, int, str]] = []
+    for idx, tr in enumerate(tracks or [], start=1):
+        title = (tr.title or "").strip()
+        if not title:
+            continue
+        pos_raw = (tr.position or f"{idx:02d}").strip()
+        sort_key = int(pos_raw) if pos_raw.isdigit() else (10_000 + idx)
+        if tr.cue_seconds is not None and tr.cue_seconds >= 0:
+            sec = int(tr.cue_seconds)
+            if sec >= 3600:
+                ts = f"{sec // 3600:02d}:{(sec % 3600) // 60:02d}:{sec % 60:02d}"
+            else:
+                ts = f"{sec // 60:02d}:{sec % 60:02d}"
+            line = f"{ts} {pos_raw}. {title}"
+        elif (tr.cue_formatted or "").strip():
+            line = f"{tr.cue_formatted.strip()} {pos_raw}. {title}"
+        else:
+            line = f"{pos_raw}. {title}"
+        rows.append((sort_key, idx, line))
+    if not rows:
+        return ""
+    rows.sort(key=lambda item: (item[0], item[1]))
+    return "\n".join(line for _, _, line in rows) + "\n"
+
+
 def _atomic_copy(src: Path, dst: Path) -> None:
     tmp = dst.with_name(f".{dst.name}.tmp.{os.getpid()}")
     try:
@@ -230,6 +257,9 @@ def write_set_lrc_to_plexamp(
     )
     lrc_path = album_dir / f"{base_name}.lrc"
     _atomic_write_text(lrc_path, lrc_text)
+    txt_text = build_tracklist_txt_content(tracks)
+    if txt_text:
+        _atomic_write_text(album_dir / "tracklist.txt", txt_text)
     refresh_rclone_vfs(cfg, cfg.sets_subdir)
     refresh_plex_library(cfg, album_dir)
     logger.info("Updated .lrc tracklist at %s", lrc_path)
@@ -290,17 +320,25 @@ def publish_to_plexamp(
         _atomic_write_text(dst_lrc, lrc_text)
         lrc_dst = str(dst_lrc)
 
+    txt_dst: str | None = None
+    txt_text = build_tracklist_txt_content(details.tracks or [])
+    if txt_text:
+        dst_txt = album_dir / "tracklist.txt"
+        _atomic_write_text(dst_txt, txt_text)
+        txt_dst = str(dst_txt)
+
     if on_progress:
         on_progress("Обновление библиотеки Plexamp...")
     refresh_rclone_vfs(cfg, cfg.sets_subdir)
     plex_refreshed = refresh_plex_library(cfg, album_dir)
 
     logger.info(
-        "Published set %s to Plexamp dir=%s files=%s lrc=%s cover=%s plex_refreshed=%s",
+        "Published set %s to Plexamp dir=%s files=%s lrc=%s txt=%s cover=%s plex_refreshed=%s",
         details.id,
         album_dir,
         len(copied_audio),
         bool(lrc_dst),
+        bool(txt_dst),
         bool(cover_dst),
         plex_refreshed,
     )
@@ -308,6 +346,7 @@ def publish_to_plexamp(
         "targetDir": str(album_dir),
         "audioFiles": copied_audio,
         "lrcPath": lrc_dst,
+        "tracklistPath": txt_dst,
         "coverPath": cover_dst,
         "plexRefreshed": plex_refreshed,
     }
