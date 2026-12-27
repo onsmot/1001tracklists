@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import json
 import math
@@ -9,6 +10,7 @@ import os
 import re
 import shutil
 import tempfile
+import threading
 import time
 import uuid
 import zipfile
@@ -17,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, File, Form, Header, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from splitter import (
@@ -37,10 +39,12 @@ from splitter import (
 
 DATA_DIR = Path(os.environ.get("MIX_SPLITTER_DATA_DIR", "/data")).resolve()
 JOBS_DIR = (DATA_DIR / "jobs").resolve()
+AUDIO_CACHE_DIR = (DATA_DIR / "audio_cache").resolve()
 MANUAL_CORRECTIONS_PATH = (DATA_DIR / "manual_corrections.json").resolve()
 MEDIA_DIR = Path(os.environ.get("MIX_SPLITTER_MEDIA_DIR", "/media")).resolve()
 AUTH_TOKEN = (os.environ.get("MIX_SPLITTER_TOKEN") or "").strip()
 MAX_UPLOAD_BYTES = max(10, int(os.environ.get("MIX_SPLITTER_MAX_UPLOAD_MB", "500"))) * 1024 * 1024
+AUDIO_CACHE_MAX_BYTES = max(0, int(os.environ.get("MIX_SPLITTER_CACHE_MAX_MB", "1024"))) * 1024 * 1024
 ALLOWED_EXTS = frozenset({".mp3", ".m4a", ".flac", ".wav", ".ogg", ".aac"})
 AUDIO_MIME_MAP: dict[str, str] = {
     ".mp3": "audio/mpeg",
@@ -52,9 +56,12 @@ AUDIO_MIME_MAP: dict[str, str] = {
 }
 JOB_ID_RE = re.compile(r"^[0-9a-f]{12,32}$")
 RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
-STREAM_CHUNK_BYTES = 64 * 1024
+STREAM_CHUNK_BYTES = 256 * 1024
 
 JOBS_DIR.mkdir(parents=True, exist_ok=True)
+AUDIO_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+_CACHE_LOCK = threading.Lock()
+_CACHE_INFLIGHT: set[str] = set()
 app = FastAPI(title="Mix Splitter (Experimental)", docs_url="/docs", redoc_url=None)
 
 
@@ -118,15 +125,139 @@ def _iter_file_range(path: Path, start: int, end: int) -> Iterator[bytes]:
             yield chunk
 
 
-def _stream_audio_range(path: Path, range_header: str | None) -> StreamingResponse:
-    file_size = path.stat().st_size
+def _audio_cache_key_path(source: Path) -> tuple[str, Path, int] | None:
+    if AUDIO_CACHE_MAX_BYTES <= 0:
+        return None
+    try:
+        st = source.stat()
+    except OSError:
+        return None
+    if st.st_size <= 0 or st.st_size > AUDIO_CACHE_MAX_BYTES:
+        return None
+    key = hashlib.sha1(
+        f"{source.as_posix()}|{st.st_size}|{st.st_mtime_ns}".encode("utf-8")
+    ).hexdigest()[:24]
+    ext = source.suffix.lower() if source.suffix.lower() in ALLOWED_EXTS else ".mp3"
+    target = (AUDIO_CACHE_DIR / f"{key}{ext}").resolve()
+    if not target.is_relative_to(AUDIO_CACHE_DIR):
+        return None
+    return key, target, st.st_size
+
+
+def _evict_audio_cache(reserve_bytes: int = 0) -> None:
+    if AUDIO_CACHE_MAX_BYTES <= 0 or not AUDIO_CACHE_DIR.is_dir():
+        return
+    entries: list[tuple[float, int, Path]] = []
+    total = 0
+    for p in AUDIO_CACHE_DIR.iterdir():
+        if not p.is_file() or p.name.startswith("."):
+            continue
+        try:
+            st = p.stat()
+        except OSError:
+            continue
+        total += st.st_size
+        entries.append((st.st_mtime, st.st_size, p))
+    limit = max(0, AUDIO_CACHE_MAX_BYTES - reserve_bytes)
+    if total <= limit:
+        return
+    entries.sort(key=lambda item: item[0])
+    for _, size, p in entries:
+        if total <= limit:
+            break
+        try:
+            p.unlink(missing_ok=True)
+            total -= size
+        except OSError:
+            continue
+
+
+def _cache_audio_file(source: Path, *, log_fn: Any = None) -> Path:
+    """Sequentially copy a slow/FUSE media file into local SSD LRU cache for instant seeks."""
+    if source.is_relative_to(AUDIO_CACHE_DIR) or source.is_relative_to(JOBS_DIR):
+        return source
+    info = _audio_cache_key_path(source)
+    if info is None:
+        return source
+    key, target, expected_size = info
+    if target.is_file():
+        try:
+            if target.stat().st_size == expected_size:
+                os.utime(target, None)
+                return target
+        except OSError:
+            pass
+    with _CACHE_LOCK:
+        if key in _CACHE_INFLIGHT:
+            return source
+        _CACHE_INFLIGHT.add(key)
+    tmp_path: Path | None = None
+    try:
+        AUDIO_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        _evict_audio_cache(reserve_bytes=expected_size)
+        if log_fn:
+            log_fn(f"Caching audio locally ({expected_size / (1024 * 1024):.1f} MB) for fast seeking")
+        fd, tmp_name = tempfile.mkstemp(prefix=".cache.", suffix=target.suffix, dir=str(AUDIO_CACHE_DIR))
+        tmp_path = Path(tmp_name)
+        with os.fdopen(fd, "wb") as dst, source.open("rb") as src:
+            shutil.copyfileobj(src, dst, length=1024 * 1024)
+        os.replace(tmp_path, target)
+        tmp_path = None
+        os.utime(target, None)
+        return target
+    except Exception:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        return source
+    finally:
+        with _CACHE_LOCK:
+            _CACHE_INFLIGHT.discard(key)
+
+
+def _get_or_warm_cached_audio(source: Path) -> Path:
+    """Return local cached copy immediately if ready; else warm in background and stream source."""
+    if source.is_relative_to(AUDIO_CACHE_DIR) or source.is_relative_to(JOBS_DIR):
+        return source
+    info = _audio_cache_key_path(source)
+    if info is None:
+        return source
+    key, target, expected_size = info
+    if target.is_file():
+        try:
+            if target.stat().st_size == expected_size:
+                os.utime(target, None)
+                return target
+        except OSError:
+            pass
+    with _CACHE_LOCK:
+        already_running = key in _CACHE_INFLIGHT
+    if not already_running:
+        threading.Thread(target=_cache_audio_file, args=(source,), daemon=True).start()
+    return source
+
+
+def _stream_audio_range(
+    path: Path,
+    range_header: str | None,
+    if_none_match: str | None = None,
+) -> Response:
+    st = path.stat()
+    file_size = st.st_size
+    etag = f'"{file_size:x}-{st.st_mtime_ns:x}"'
+    cache_ctrl = "private, max-age=3600"
+    if not range_header and if_none_match and if_none_match.strip() == etag:
+        return Response(
+            status_code=304,
+            headers={"ETag": etag, "Cache-Control": cache_ctrl, "Accept-Ranges": "bytes"},
+        )
     mime = _guess_audio_mime(path)
     byte_range = _parse_range_header(range_header, file_size)
     if byte_range is None:
         headers = {
             "Accept-Ranges": "bytes",
             "Content-Length": str(file_size),
-            "Cache-Control": "no-store",
+            "Cache-Control": cache_ctrl,
+            "ETag": etag,
         }
         return StreamingResponse(
             _iter_file_range(path, 0, max(0, file_size - 1)),
@@ -139,7 +270,8 @@ def _stream_audio_range(path: Path, range_header: str | None) -> StreamingRespon
         "Accept-Ranges": "bytes",
         "Content-Range": f"bytes {start}-{end}/{file_size}",
         "Content-Length": str(end - start + 1),
-        "Cache-Control": "no-store",
+        "Cache-Control": cache_ctrl,
+        "ETag": etag,
     }
     return StreamingResponse(
         _iter_file_range(path, start, end),
@@ -349,7 +481,7 @@ _TEST_UI_HTML = """<!doctype html>
           <button id="btn_stop" type="button" class="sec">■ Стоп</button>
         </div>
       </div>
-      <audio id="player" controls preload="metadata"></audio>
+      <audio id="player" controls preload="auto"></audio>
       <div id="timeline" class="timeline" title="Кликни для перемотки"></div>
     </div>
 
@@ -1029,11 +1161,12 @@ def get_media_tracklist(
 def stream_media(
     file: str = Query(..., min_length=1),
     range_header: str | None = Header(default=None, alias="Range"),
+    if_none_match: str | None = Header(default=None, alias="If-None-Match"),
     x_splitter_token: str | None = Header(default=None),
-) -> StreamingResponse:
+) -> Response:
     _check_auth(x_splitter_token)
-    audio_path = _safe_media_path(file.strip())
-    return _stream_audio_range(audio_path, range_header)
+    audio_path = _get_or_warm_cached_audio(_safe_media_path(file.strip()))
+    return _stream_audio_range(audio_path, range_header, if_none_match=if_none_match)
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -1131,8 +1264,9 @@ def api_analyze(
             f"shazam={bool(use_shazam)} cut_mp3={bool(cut_mp3)}"
             + (f" sidecar={tracklist_source}" if tracklist_source else "")
         )
+        work_audio_path = _cache_audio_file(audio_path, log_fn=_log) if media_rel else audio_path
         result = analyze_mix(
-            audio_path,
+            work_audio_path,
             tl_text,
             profile=normalize_profile(profile),
             use_shazam=bool(use_shazam),
@@ -1179,8 +1313,9 @@ def api_analyze(
 def stream_job_audio(
     job_id: str,
     range_header: str | None = Header(default=None, alias="Range"),
+    if_none_match: str | None = Header(default=None, alias="If-None-Match"),
     x_splitter_token: str | None = Header(default=None),
-) -> StreamingResponse:
+) -> Response:
     _check_auth(x_splitter_token)
     if not JOB_ID_RE.match(job_id):
         raise HTTPException(status_code=400, detail="Invalid job_id")
@@ -1195,7 +1330,7 @@ def stream_job_audio(
     source_file = str(data.get("source_file") or "").strip()
 
     if media_rel:
-        audio_path = _safe_media_path(media_rel)
+        audio_path = _get_or_warm_cached_audio(_safe_media_path(media_rel))
     elif source_file and Path(source_file).name == source_file:
         audio_path = (job_dir / source_file).resolve()
         if (
@@ -1206,7 +1341,7 @@ def stream_job_audio(
             raise HTTPException(status_code=404, detail="Uploaded audio not found")
     else:
         raise HTTPException(status_code=404, detail="Audio source unavailable")
-    return _stream_audio_range(audio_path, range_header)
+    return _stream_audio_range(audio_path, range_header, if_none_match=if_none_match)
 
 
 @app.get("/api/jobs/{job_id}/download/{kind}")
@@ -1351,8 +1486,6 @@ def save_job_edits(
     _atomic_write_text(res_path, json.dumps(data, ensure_ascii=False, indent=2))
 
     # Persist manifest-compatible verified cues for future train_pipeline.py runs.
-    import hashlib
-
     corrections = _load_manual_corrections()
     media_rel = str(data.get("media_rel") or "").strip()
     key = media_rel if media_rel else f"job:{job_id}"
