@@ -59,6 +59,7 @@ _TS_LINE_RE = re.compile(
 _NUM_PREFIX_RE = re.compile(r"^\s*\d{1,3}\s*[.)]\s*")
 _BRACKET_TAIL_RE = re.compile(r"\s*\[[^\]]{1,60}\]\s*$")
 _HEADER_SKIP_RE = re.compile(r"^\s*(?:tracklist|треклист)\s*:?\s*$", re.IGNORECASE)
+_OVERLAY_LINE_RE = re.compile(r"^w/(?:\.\s*|\s+)", re.IGNORECASE)
 _NORM_TOKEN_RE = re.compile(r"[^a-zа-яё0-9]+", re.IGNORECASE)
 _TITLE_SEP_RE = re.compile(r"\s+[—–-]\s+")
 
@@ -278,7 +279,7 @@ def parse_tracklist_text(text: str) -> list[TracklistEntry]:
             hint_sec = float(hrs * 3600 + mins * 60 + secs)
             body = m_ts.group(4).strip()
         body = _NUM_PREFIX_RE.sub("", body).strip()
-        if not body:
+        if not body or _OVERLAY_LINE_RE.match(body):
             continue
         artist, title = _split_artist_title(body)
         entries.append(
