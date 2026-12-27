@@ -468,5 +468,127 @@ class VkSyncTests(unittest.TestCase):
                 store.close()
 
 
+    def test_parses_fem_edm_people_bassland_and_crash_posts(self) -> None:
+        # 1. FEM: Release: DD Month YYYY, [club|...] label, plain EP title, #fem_* ignored
+        fem_text = (
+            "#fem_release #fem_exclusive\n\n"
+            "STMPD RCRDS pres. STMPD Community EP, vol. 1 (incl. Extended Mixes)\n\n"
+            "Style: Future Rave / Bass Tech / Bass House\n"
+            "Label: [club136612006|Future House Music]\n"
+            "Release: 25 December 2026 (Rescheduled)"
+        )
+        fem_meta = sync_mod.parse_post_metadata(fem_text, 1798200000)
+        self.assertEqual(fem_meta.release_title, "STMPD RCRDS pres. STMPD Community EP, vol. 1")
+        self.assertEqual(fem_meta.genres, ["Future Rave", "Bass Tech", "Bass House"])
+        self.assertEqual(fem_meta.label, "Future House Music")
+        self.assertEqual(fem_meta.release_date, "2026-12-25")
+
+        fem_no_style = "#fem_release #fem_free\n\nMR.BLACK 2026 Remixes"
+        fem_ns_meta = sync_mod.parse_post_metadata(fem_no_style, 1798200000)
+        self.assertEqual(fem_ns_meta.genres, [])
+        self.assertEqual(fem_ns_meta.release_title, "MR.BLACK 2026 Remixes")
+
+        # 2. EDM People: DD.MM.YYYY date + plain EP header
+        edm_text = (
+            "Parallel Voices - Everglow EP\n\n"
+            "Release Date: 11.12.2026\n"
+            "Style: Progressive House\n"
+            "Label: Anjunadeep\n\n"
+            "#Release@edm_people"
+        )
+        edm_meta = sync_mod.parse_post_metadata(edm_text, 1798200000)
+        self.assertEqual(edm_meta.release_artist, "Parallel Voices")
+        self.assertEqual(edm_meta.release_title, "Everglow EP")
+        self.assertEqual(edm_meta.release_date, "2026-12-11")
+        self.assertEqual(edm_meta.label, "Anjunadeep")
+        self.assertEqual(edm_meta.genres, ["Progressive House"])
+
+        # 3. BASSLAND: inline wall link, throwback [2016], dual date "30.10 / 20.11.2026"
+        bl_inline = (
+            "#ILLENIUM@thebassland - [https://vk.ru/wall-28842848_20636|ODYSSEY (Remixes)] [9/46]\n"
+            "Release Date: 18.12.2026\n"
+            "Genre: #Dubstep@thebassland #MelodicDubstep@thebassland"
+        )
+        bl_meta = sync_mod.parse_post_metadata(bl_inline, 1798200000)
+        self.assertEqual(bl_meta.release_artist, "ILLENIUM")
+        self.assertEqual(bl_meta.release_title, "ODYSSEY (Remixes)")
+        self.assertTrue(bl_meta.has_full_album_link)
+        self.assertEqual(bl_meta.genres, ["Dubstep", "Melodic Dubstep"])
+
+        bl_old = "#TheFrim@thebassland - Party Like A Yoy Star [2016]\nGenre: #Dubstep@thebassland"
+        bl_old_meta = sync_mod.parse_post_metadata(bl_old, 1798200000)
+        self.assertEqual(bl_old_meta.release_date, "2016")
+
+        bl_dual = "#yyousaf@thebassland (aka 1/2 #Krewella@thebassland) - BODIES IN THE CLUB / LAST NAME\nRelease Date: 30.10 / 20.11.2026\nGenre: #DrumandBass@thebassland"
+        bl_dual_meta = sync_mod.parse_post_metadata(bl_dual, 1798200000)
+        self.assertEqual(bl_dual_meta.release_date, "2026-11-20")
+        self.assertEqual(bl_dual_meta.release_artist, "yyousaf")
+
+        # 4. CRASH: Russian prose not treated as album, #crash_* stripped/cleaned, UK + Garage merged
+        crash_text = (
+            "Ирландский продюсер Faster Horses дебютировал со своим EP на лейбле ec2a\n\n"
+            "#crash_release #crash_uk #crash_garage #crash_house"
+        )
+        crash_meta = sync_mod.parse_post_metadata(crash_text, 1798200000)
+        self.assertEqual(crash_meta.release_title, "")
+        self.assertEqual(crash_meta.genres, ["UK Garage", "House"])
+
+        # 5. CRASH mix post skipped immediately
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "vk"
+            root.mkdir()
+            store = sync_mod.SyncStore(Path(tmp) / "vk_sync.db")
+            cfg = sync_mod.SyncConfig(
+                vk_service_token="tok",
+                vk_api_version="5.199",
+                public_targets=["-29013286"],
+                vk_proxy_url="",
+                music_path=Path(tmp),
+                vk_subdir="vk",
+                plex_url="",
+                plex_token="",
+                plex_vk_section_id="",
+                plex_vk_mount_path="/music/vk",
+                rclone_rc_url="",
+                data_dir=Path(tmp),
+                interval_seconds=1800,
+                max_tracks_per_run=20,
+                min_duration_sec=60,
+                max_duration_sec=1500,
+                posts_per_public=20,
+                skip_extended=True,
+                skip_posts_with_video=True,
+            )
+            try:
+                mix_post = {
+                    "date": 1798200000,
+                    "text": "Сет\n#crash_mix #chrash_live",
+                    "attachments": [
+                        {
+                            "type": "audio",
+                            "audio": {
+                                "owner_id": -1,
+                                "id": 9,
+                                "artist": "DJ",
+                                "title": "Short Clip",
+                                "duration": 200,
+                                "url": "https://cdn.example/9.mp3",
+                            },
+                        }
+                    ],
+                }
+                added, dirs = sync_mod._sync_post(
+                    client=object(),
+                    cfg=cfg,
+                    store=store,
+                    vk_root=root,
+                    post=mix_post,
+                    remaining_budget=10,
+                )
+                self.assertEqual((added, dirs), (0, set()))
+            finally:
+                store.close()
+
+
 if __name__ == "__main__":
     unittest.main()

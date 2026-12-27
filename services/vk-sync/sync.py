@@ -121,7 +121,9 @@ _MONTH_NAMES = {
     "november": 11, "nov": 11,
     "december": 12, "dec": 12,
 }
-_TEXT_DATE_RE = re.compile(r"\b(\d{1,2})\s+([A-Za-z]{3,9})\s+((?:19|20)\d{2})\b")
+_TEXT_DATE_RE = re.compile(
+    r"\b(\d{1,2})\s+([A-Za-z]{3,9})\s+((?:19|20)\d{2})\b"
+)
 _BRACKET_YEAR_RE = re.compile(r"\[((?:19|20)\d{2})\]")
 _YEAR_RE = re.compile(r"\b((?:19|20)\d{2})\b")
 _VK_MENTION_RE = re.compile(
@@ -132,7 +134,9 @@ _VK_WALL_MENTION_URL_RE = re.compile(
 )
 _VK_TAG_SUFFIX_RE = re.compile(r"@[A-Za-z0-9_]+")
 _WORLD_EXCL_RE = re.compile(r"^\s*(?:world\s+exclusive|exclusive|premiere)\s*:\s*", re.IGNORECASE)
-_INCL_MIX_RE = re.compile(r"\s*[\[(]\s*incl\.?\s+[^\]\)]{1,40}[\])]", re.IGNORECASE)
+_INCL_MIX_RE = re.compile(
+    r"\s*[\[(]\s*incl\.?\s+[^\]\)]{1,40}[\])]", re.IGNORECASE
+)
 _COUNT_BRACKET_RE = re.compile(r"\s*\[\d{1,3}/\d{1,3}\]\s*$")
 _AKA_NKA_RE = re.compile(r"\s*\((?:aka|nka)\s+[^)]{1,60}\)", re.IGNORECASE)
 _CYRILLIC_RE = re.compile(r"[А-Яа-яЁё]")
@@ -379,6 +383,7 @@ def extract_genres_from_post(text: str) -> list[str]:
         if _is_ignored_hashtag(raw_tag):
             continue
         _push(raw_tag)
+    # Collapse adjacent "UK" + "Garage" tags (e.g. #crash_uk #crash_garage).
     if "UK" in genres and "Garage" in genres:
         idx_uk = genres.index("UK")
         idx_g = genres.index("Garage")
@@ -427,6 +432,7 @@ def _extract_release_date(text: str, fallback_year: int) -> tuple[str, int]:
                 if 1 <= month <= 12 and 1 <= day <= 31:
                     return f"{yr:04d}-{month:02d}-{day:02d}", yr
             return str(yr), yr
+    # Catch throwback brackets like "Artist - Track [2016]" when Release Date is omitted.
     first_lines = "\n".join((text or "").splitlines()[:4])
     m_br = _BRACKET_YEAR_RE.search(first_lines)
     if m_br:
@@ -455,7 +461,7 @@ def _extract_release_header(text: str) -> tuple[str, str]:
     for m in _VK_MENTION_RE.finditer(src):
         line_start = src.rfind("\n", 0, m.start()) + 1
         line_end = src.find("\n", m.end())
-        full_line = src[line_start : line_end if line_end >= 0 else len(src)]
+        full_line = src[line_start : line_end if line_end != -1 else len(src)]
         if _META_LINE_RE.match(full_line):
             continue
         inner = _clean_header_line(m.group(1))
@@ -472,6 +478,7 @@ def _extract_release_header(text: str) -> tuple[str, str]:
         line = raw_line.strip()
         if not line or _META_LINE_RE.match(line):
             continue
+        # Skip hashtag-only rubric lines like "#fem_release #fem_exclusive".
         without_tags = _HASHTAG_RE.sub("", line).strip()
         if not without_tags or without_tags in ("-", "—", "–"):
             continue
