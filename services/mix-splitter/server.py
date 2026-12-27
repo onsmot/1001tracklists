@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import hmac
 import json
+import math
 import os
 import re
 import shutil
+import tempfile
 import time
 import uuid
 import zipfile
@@ -16,13 +18,17 @@ from typing import Any
 
 from fastapi import FastAPI, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from pydantic import BaseModel, Field
 
 from splitter import (
     PROFILES,
     TRACKLIST_EXTS,
+    SplitSegment,
     analyze_mix,
     find_exact_transition,
     find_folder_tracklists,
+    format_cue_sheet,
+    format_tracklist_txt,
     normalize_profile,
     probe_duration_sec,
     read_sidecar_tracklist,
@@ -31,6 +37,7 @@ from splitter import (
 
 DATA_DIR = Path(os.environ.get("MIX_SPLITTER_DATA_DIR", "/data")).resolve()
 JOBS_DIR = (DATA_DIR / "jobs").resolve()
+MANUAL_CORRECTIONS_PATH = (DATA_DIR / "manual_corrections.json").resolve()
 MEDIA_DIR = Path(os.environ.get("MIX_SPLITTER_MEDIA_DIR", "/media")).resolve()
 AUTH_TOKEN = (os.environ.get("MIX_SPLITTER_TOKEN") or "").strip()
 MAX_UPLOAD_BYTES = max(10, int(os.environ.get("MIX_SPLITTER_MAX_UPLOAD_MB", "500"))) * 1024 * 1024
@@ -229,8 +236,16 @@ _TEST_UI_HTML = """<!doctype html>
     .hint { color: #8b949e; font-size: 12px; margin-top: 6px; }
     .hint.ok { color: #3fb950; }
     .meta { color: #c9d1d9; font-size: 13px; margin-bottom: 10px; line-height: 1.5; }
-    .links { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+    .links { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 14px; }
     .links a { background: #21262d; color: #58a6ff; text-decoration: none; border: 1px solid #30363d; padding: 6px 12px; border-radius: 6px; font-size: 13px; }
+    .save-btn { background: #238636; color: #fff; border: 0; padding: 6px 12px; border-radius: 6px; font-size: 13px; font-weight: 600; cursor: pointer; }
+    .save-btn:hover:not(:disabled) { background: #2ea043; }
+    .save-btn.dirty { background: #d29922; color: #0d1117; }
+    .save-btn.dirty:hover:not(:disabled) { background: #e3b341; }
+    .save-status { font-size: 12px; color: #8b949e; }
+    .save-status.dirty { color: #e3b341; }
+    .save-status.ok { color: #3fb950; }
+    .save-status.err { color: #f85149; }
     audio { width: 100%; height: 38px; margin-top: 8px; }
     .player-box { background: #0d1117; border: 1px solid #30363d; border-radius: 8px; padding: 12px; margin-bottom: 14px; }
     .now-playing { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; font-size: 13px; color: #c9d1d9; margin-bottom: 6px; }
@@ -319,6 +334,10 @@ _TEST_UI_HTML = """<!doctype html>
   <section id="result" class="card hidden">
     <div id="meta" class="meta"></div>
     <div id="links" class="links"></div>
+    <div class="inline-bar" style="margin: -6px 0 14px;">
+      <button id="btn_save" type="button" class="save-btn" disabled>Сохранить правки</button>
+      <span id="save_status" class="save-status"></span>
+    </div>
 
     <div id="player_box" class="player-box">
       <div class="now-playing">
@@ -363,6 +382,7 @@ let currentResult = null;
 let segmentStopAt = null;
 let activeRowIdx = -1;
 let blobUrls = [];
+let hasUnsavedEdits = false;
 
 const fmt = (sec) => {
   const s = Math.max(0, Math.round(sec));
@@ -689,6 +709,17 @@ const renderTimeline = () => {
   tl.appendChild(ph);
 };
 
+const updateSaveUi = (msg = '', cls = '') => {
+  const btn = document.getElementById('btn_save');
+  const st = document.getElementById('save_status');
+  if (!btn || !st) return;
+  btn.disabled = !currentResult;
+  btn.classList.toggle('dirty', hasUnsavedEdits);
+  btn.textContent = hasUnsavedEdits ? 'Сохранить правки *' : 'Сохранить правки';
+  st.textContent = msg;
+  st.className = 'save-status' + (cls ? ' ' + cls : '');
+};
+
 const nudgeStart = (idx, delta) => {
   if (!currentResult || idx <= 0 || idx >= currentResult.tracks.length) return;
   const prevTr = currentResult.tracks[idx - 1];
@@ -698,10 +729,50 @@ const nudgeStart = (idx, delta) => {
   const nextVal = Math.max(minStart, Math.min(maxStart, Math.round((curTr.start_sec + delta) * 10) / 10));
   prevTr.end_sec = nextVal;
   curTr.start_sec = nextVal;
+  hasUnsavedEdits = true;
+  updateSaveUi('Есть несохранённые правки', 'dirty');
   renderTimeline();
   renderTable();
   renderLinksAndExports();
 };
+
+document.getElementById('btn_save').addEventListener('click', async () => {
+  if (!currentResult) return;
+  const btn = document.getElementById('btn_save');
+  btn.disabled = true;
+  updateSaveUi('Сохраняю...', '');
+  try {
+    const resp = await fetch(`/api/jobs/${currentResult.job_id}/save`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        tracks: currentResult.tracks.map((tr) => ({
+          index: tr.index,
+          start_sec: tr.start_sec,
+          end_sec: tr.end_sec,
+        })),
+      }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(formatErrDetail(data.detail, resp.status));
+    if (Array.isArray(data.tracks)) currentResult.tracks = data.tracks;
+    hasUnsavedEdits = false;
+    renderTimeline();
+    renderTable();
+    renderLinksAndExports();
+    const total = Number(data.manual_corrections_count || 0);
+    updateSaveUi(
+      total > 0
+        ? `Сохранено в result.json / tracklist.txt / mix.cue · ручных миксов: ${total}`
+        : 'Сохранено в result.json / tracklist.txt / mix.cue',
+      'ok'
+    );
+  } catch (e) {
+    updateSaveUi('Ошибка сохранения: ' + (e.message || String(e)), 'err');
+  } finally {
+    btn.disabled = !currentResult;
+  }
+});
 
 const renderTable = () => {
   const tbody = document.getElementById('tbody');
@@ -830,6 +901,8 @@ document.getElementById('form').addEventListener('submit', async (ev) => {
 
     currentResult = data;
     activeRowIdx = -1;
+    hasUnsavedEdits = false;
+    updateSaveUi('', '');
 
     const metaParts = [
       `Файл: ${data.input_name}`,
@@ -1162,3 +1235,169 @@ def download_job_artifact(
     if not target.is_relative_to(job_dir) or not target.is_file():
         raise HTTPException(status_code=404, detail="Artifact not found")
     return FileResponse(target, media_type=media_type, filename=filename)
+
+
+class TrackBoundaryPatch(BaseModel):
+    index: int | None = None
+    start_sec: float = Field(..., ge=0.0)
+    end_sec: float = Field(..., ge=0.0)
+
+
+class SaveJobEditsRequest(BaseModel):
+    tracks: list[TrackBoundaryPatch] = Field(..., min_length=1)
+
+
+def _atomic_write_text(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _load_manual_corrections() -> dict[str, dict[str, Any]]:
+    if not MANUAL_CORRECTIONS_PATH.is_file():
+        return {}
+    try:
+        raw = json.loads(MANUAL_CORRECTIONS_PATH.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            return {str(k): v for k, v in raw.items() if isinstance(v, dict)}
+    except Exception:
+        return {}
+    return {}
+
+
+@app.post("/api/jobs/{job_id}/save")
+def save_job_edits(
+    job_id: str,
+    body: SaveJobEditsRequest,
+    x_splitter_token: str | None = Header(default=None),
+) -> JSONResponse:
+    """Persist manual boundary edits to job artifacts and manual_corrections.json."""
+    _check_auth(x_splitter_token)
+    if not JOB_ID_RE.match(job_id):
+        raise HTTPException(status_code=400, detail="Invalid job_id")
+    job_dir = (JOBS_DIR / job_id).resolve()
+    if not job_dir.is_relative_to(JOBS_DIR) or not job_dir.is_dir():
+        raise HTTPException(status_code=404, detail="Job not found")
+    res_path = (job_dir / "result.json").resolve()
+    if not res_path.is_relative_to(job_dir) or not res_path.is_file():
+        raise HTTPException(status_code=404, detail="Job result not found")
+
+    data = json.loads(res_path.read_text(encoding="utf-8"))
+    orig_tracks = data.get("tracks") or []
+    if not orig_tracks or len(body.tracks) != len(orig_tracks):
+        raise HTTPException(status_code=400, detail="Track count does not match job result")
+
+    dur = float(data.get("duration_sec") or 0.0)
+    if dur <= 0.0:
+        raise HTTPException(status_code=400, detail="Invalid job duration")
+
+    # Validate monotonic boundaries strictly against server duration and track count.
+    starts: list[float] = [0.0]
+    for i in range(1, len(body.tracks)):
+        val = float(body.tracks[i].start_sec)
+        if not math.isfinite(val):
+            raise HTTPException(status_code=400, detail="Non-finite timestamp")
+        val = round(val, 2)
+        if val <= starts[-1] + 0.5 or val >= dur - 0.5:
+            raise HTTPException(status_code=400, detail=f"Invalid boundary at track {i + 1}")
+        starts.append(val)
+
+    segments: list[SplitSegment] = []
+    updated_tracks: list[dict[str, Any]] = []
+    for i, orig in enumerate(orig_tracks):
+        s_sec = starts[i]
+        e_sec = starts[i + 1] if i + 1 < len(starts) else round(dur, 2)
+        updated = dict(orig)
+        updated["start_sec"] = s_sec
+        updated["end_sec"] = e_sec
+        updated["source"] = "manual"
+        updated_tracks.append(updated)
+        segments.append(
+            SplitSegment(
+                index=int(updated.get("index") or (i + 1)),
+                artist=str(updated.get("artist") or "Unknown Artist"),
+                title=str(updated.get("title") or "Untitled"),
+                start_sec=s_sec,
+                end_sec=e_sec,
+                confidence=float(updated.get("confidence") or 0.0),
+                source="manual",
+                output_file=str(updated.get("output_file") or ""),
+            )
+        )
+
+    audio_name = str(data.get("input_name") or "mix.mp3")
+    mix_title = Path(audio_name).stem or "DJ Mix"
+    tracklist_txt = format_tracklist_txt(segments)
+    cue_content = format_cue_sheet(segments, audio_filename=audio_name, mix_title=mix_title)
+    edited_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+    data["tracks"] = updated_tracks
+    data["tracklist_txt"] = tracklist_txt
+    data["cue_content"] = cue_content
+    data["manually_edited"] = True
+    data["edited_at"] = edited_at
+
+    _atomic_write_text(job_dir / "tracklist.txt", tracklist_txt)
+    _atomic_write_text(job_dir / "mix.cue", cue_content)
+    _atomic_write_text(res_path, json.dumps(data, ensure_ascii=False, indent=2))
+
+    # Persist manifest-compatible verified cues for future train_pipeline.py runs.
+    import hashlib
+
+    corrections = _load_manual_corrections()
+    media_rel = str(data.get("media_rel") or "").strip()
+    key = media_rel if media_rel else f"job:{job_id}"
+    key_hash = hashlib.sha1(key.encode("utf-8")).hexdigest()[:8]
+    tid_slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", Path(key).stem).strip("_")[:40] or job_id
+    cues = [round(t, 2) for t in starts[1:]]
+    corrections[key] = {
+        "tid": f"manual_{tid_slug}_{key_hash}",
+        "job_id": job_id,
+        "rel_path": media_rel,
+        "container_path": f"{MEDIA_DIR.as_posix().rstrip('/')}/{media_rel}" if media_rel else "",
+        "title": mix_title,
+        "genres": "",
+        "profile": normalize_profile(str(data.get("profile") or "auto")),
+        "duration_sec": round(dur, 2),
+        "manual": True,
+        "match_score": 1.0,
+        "r60": 0.0,
+        "coverage": 1.0,
+        "n_tracks": len(updated_tracks),
+        "cues": cues,
+        "updated_at": edited_at,
+    }
+    _atomic_write_text(MANUAL_CORRECTIONS_PATH, json.dumps(corrections, ensure_ascii=False, indent=2))
+
+    print(f"[mix-splitter:{job_id}] SAVED manual edits ({len(cues)} cues) key={key}", flush=True)
+    return JSONResponse(
+        {
+            "saved": True,
+            "job_id": job_id,
+            "edited_at": edited_at,
+            "tracks": updated_tracks,
+            "cues": cues,
+            "manual_corrections_count": len(corrections),
+        }
+    )
+
+
+@app.get("/api/manual-corrections")
+def list_manual_corrections(
+    x_splitter_token: str | None = Header(default=None),
+) -> JSONResponse:
+    """Export saved manual edits as a train_pipeline.py-compatible manifest list."""
+    _check_auth(x_splitter_token)
+    corrections = _load_manual_corrections()
+    items = list(corrections.values())
+    return JSONResponse({"count": len(items), "items": items})
+
