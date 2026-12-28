@@ -703,6 +703,10 @@ def _transcode_audio(
 
     try:
         duration_seconds = probe_duration_seconds(downloaded_raw)
+        if 0 < duration_seconds < 180:
+            raise RuntimeError(
+                f"Downloaded audio is too short ({duration_seconds}s) from {used_platform} — refusing stub/preview"
+            )
         cover_hq_path, thumb_path = prepare_artwork_files(artwork_url, safe_id, dl_dir)
         bitrate_kbps = select_bitrate_kbps(duration_seconds, allow_large_mtproto)
 

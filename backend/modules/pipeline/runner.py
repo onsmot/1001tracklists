@@ -113,11 +113,20 @@ class JobRunner(JobIntakeMixin, TrackedReleasesMixin):
             progress_text="Поиск аудио на HearThis, SoundCloud, Mixcloud, Apple Podcasts, YouTube...",
         )
         existing_urls = {s.url for s in media_sources}
+        effective_duration = details.duration
+        if not effective_duration:
+            cue_vals = [
+                int(t.cue_seconds)
+                for t in (details.tracks or [])
+                if t.cue_seconds is not None and t.cue_seconds > 0
+            ]
+            if cue_vals:
+                effective_duration = str(max(cue_vals) + 180)
         extra_sources = search_external_media_sources(
             title=details.set_title or details.title,
             performer=details.performer,
             date=details.date,
-            duration=details.duration,
+            duration=effective_duration,
             proxy_url=self.scraper.proxy_url,
             existing_urls=existing_urls,
         )
