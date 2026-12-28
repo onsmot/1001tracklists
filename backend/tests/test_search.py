@@ -184,6 +184,94 @@ class SearchPolymorphismTests(unittest.TestCase):
         self.assertNotIn("2026-12-18", variants[0])
         self.assertTrue(any("Best of 2026" not in v and "856" in v for v in variants))
 
+    def test_rejects_wrong_episode_wrong_performer_and_truncated_mix(self) -> None:
+        # 1. Same radio show, wrong episode number (225 vs 228)
+        q_ep = build_search_query("Alex Iovita", "Late Night Therapy 228", "2026-12-27")
+        wrong_ep = score_audio_candidate(
+            q_ep,
+            "Alex Iovita - Late Night Therapy 225 (2026)",
+            performer="Alex Iovita",
+            candidate_duration_s=3600,
+            target_duration_s=3630,
+            target_date="2026-12-27",
+        )
+        right_ep = score_audio_candidate(
+            q_ep,
+            "Alex Iovita - Late Night Therapy 228",
+            performer="Alex Iovita",
+            candidate_duration_s=3630,
+            target_duration_s=3630,
+            target_date="2026-12-27",
+        )
+        self.assertLess(wrong_ep, 55.0)
+        self.assertGreater(right_ep, 80.0)
+
+        # 2. Same festival/stage, different DJ (missing performer Dean Turnley)
+        q_dj = build_search_query(
+            "Dean Turnley", "@ neonGARDEN, EDC Thailand", "2026-12-20"
+        )
+        wrong_dj = score_audio_candidate(
+            q_dj,
+            "Other DJ @ neonGARDEN, EDC Thailand 2026",
+            performer="Dean Turnley",
+            uploader="Festival Channel",
+            candidate_duration_s=1900,
+            target_duration_s=1900,
+            target_date="2026-12-20",
+        )
+        self.assertLess(wrong_dj, 55.0)
+
+        # 3. Same artist/title, half-length mix (30 min vs 60 min target)
+        q_dur = build_search_query("Sub Focus", "Sub Culture 2026 (DJ Mix)", "2026-12-26")
+        half_mix = score_audio_candidate(
+            q_dur,
+            "Sub Focus - Sub Culture 2026 (DJ Mix)",
+            performer="Sub Focus",
+            candidate_duration_s=1800,
+            target_duration_s=3600,
+            target_date="2026-12-26",
+        )
+        full_mix = score_audio_candidate(
+            q_dur,
+            "Sub Focus - Sub Culture 2026 (DJ Mix)",
+            performer="Sub Focus",
+            candidate_duration_s=3580,
+            target_duration_s=3600,
+            target_date="2026-12-26",
+        )
+        self.assertLess(half_mix, 55.0)
+        self.assertGreater(full_mix, 90.0)
+
+        # 4. Various Artists festival set extracts DJ name before '@'
+        va_provider = _FakeProvider(
+            [
+                {
+                    "platform": "hearthis",
+                    "label": "HearThis.at",
+                    "url": "https://hearthis.at/random/circuitdreams-edc-china-2026/",
+                    "title": "Random DJ @ circuitDREAMS, EDC China 2026",
+                    "uploader": "Random Channel",
+                    "durationSeconds": 2695,
+                },
+                {
+                    "platform": "youtube",
+                    "label": "YouTube",
+                    "url": "https://www.youtube.com/watch?v=sk123456789",
+                    "title": "Sullivan King @ circuitDREAMS, EDC China 2026",
+                    "uploader": "EDC China",
+                    "durationSeconds": 2700,
+                },
+            ]
+        )
+        va_hits = search_external_media_sources(
+            title="Sullivan King @ circuitDREAMS, EDC China",
+            performer="Various Artists",
+            date="2026-12-27",
+            providers=[va_provider],
+        )
+        self.assertEqual(len(va_hits), 1)
+        self.assertIn("sk123456789", va_hits[0].url)
+
 
 if __name__ == "__main__":
     unittest.main()

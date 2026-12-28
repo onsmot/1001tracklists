@@ -124,10 +124,16 @@ def search_audio_candidates(
         if safe_url in seen_urls:
             continue
         seen_urls.add(safe_url)
+        effective_performer = (performer or "").strip()
+        if (
+            not effective_performer
+            or effective_performer.lower() in {"various artists", "various", "va"}
+        ) and "@" in (title or ""):
+            effective_performer = title.split("@", 1)[0].strip()
         sc = score_audio_candidate(
             query,
             str(cand.get("title") or ""),
-            performer=performer,
+            performer=effective_performer,
             uploader=str(cand.get("uploader") or ""),
             candidate_duration_s=cand.get("durationSeconds"),
             target_duration_s=target_dur,
@@ -165,7 +171,7 @@ def search_external_media_sources(
     duration: str = "",
     proxy_url: str = "",
     existing_urls: set[str] | None = None,
-    min_score: float = 40.0,
+    min_score: float = 55.0,
     max_results: int = 5,
     providers: Sequence[AudioSearchProvider] | None = None,
 ) -> list[MediaSource]:
