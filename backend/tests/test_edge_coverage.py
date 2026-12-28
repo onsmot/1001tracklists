@@ -164,6 +164,22 @@ class ParsingEdgeTests(unittest.TestCase):
             url_utils.split_performer_and_title("Solo Set 2026-01-01"),
             ("Various Artists", "Solo Set"),
         )
+        self.assertEqual(
+            url_utils.split_performer_and_title("Carista @ The Lot Radio 2026-12-20"),
+            ("Carista", "The Lot Radio"),
+        )
+        self.assertEqual(
+            url_utils.split_performer_and_title("Solomun Live @ Pacha Ibiza 2026-08-10"),
+            ("Solomun", "Pacha Ibiza"),
+        )
+        self.assertEqual(
+            url_utils.split_performer_and_title("Live @ Club Space 2026-01-01"),
+            ("Various Artists", "Live @ Club Space"),
+        )
+        self.assertEqual(
+            url_utils.split_performer_and_title("Artist - Live @ Club Space 2026-01-01"),
+            ("Artist", "Live @ Club Space"),
+        )
         self.assertFalse(
             url_utils.is_tailscale_cgnat_host("http://[fd7a:115c:a1e0::1]:8080")
         )

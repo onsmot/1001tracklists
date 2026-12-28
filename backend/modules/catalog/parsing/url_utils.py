@@ -92,6 +92,13 @@ def split_performer_and_title(full_title: str) -> tuple[str, str]:
     sep_idx = without_date.find(" - ")
     if sep_idx > 0:
         return without_date[:sep_idx].strip(), without_date[sep_idx + 3 :].strip()
+    at_idx = without_date.find(" @ ")
+    if at_idx > 0:
+        raw_left = without_date[:at_idx].strip()
+        right = without_date[at_idx + 3 :].strip()
+        perf = re.sub(r"\s+live$", "", raw_left, flags=re.I).strip()
+        if right and perf and perf.lower() not in {"live", "various artists", "various", "va"}:
+            return perf, right
     return "Various Artists", without_date
 
 
