@@ -172,7 +172,7 @@ _SET_TITLE_RE = re.compile(
 )
 _TRACKLIST_TEXT_RE = re.compile(r"(?:^|\n)\s*tracklist\s*:", re.IGNORECASE)
 
-# Zero-trust external verification (iTunes Search API)
+# Zero-trust external verification (iTunes Search API + Deezer API fallback)
 _REMIX_VARIANT_RE = re.compile(
     r"\b(?:remix|bootleg|flip|vip|rework|recut|reboot|mashup)\b", re.IGNORECASE
 )
@@ -180,8 +180,19 @@ _FEAT_TAIL_RE = re.compile(r"\s*(?:feat\.?|ft\.?|with)\s+.*$", re.IGNORECASE)
 _FEAT_PARENS_RE = re.compile(
     r"\s*[\[(]\s*(?:feat|ft)\.?\s+[^\]\)]*[\])]", re.IGNORECASE
 )
+_ARTIST_COUNTRY_TAG_RE = re.compile(r"\s*\([A-Z]{2,3}\)\s*$")
 _MIX_SUFFIX_PARENS_RE = re.compile(
     r"\s*[\[(]\s*(?:original|extended|radio)\s*(?:mix|edit|version)?\s*[\])]",
+    re.IGNORECASE,
+)
+_BROAD_VERSION_PARENS_RE = re.compile(
+    r"\s*[\[(][^\]\)]*(?:mix|edit|version|remix|rework|reprise|vip|dub|club|instrumental|acoustic|live|deluxe|bonus)[^\]\)]*[\])]",
+    re.IGNORECASE,
+)
+_RELEASE_SINGLE_RE = re.compile(r"(?:\s-\s+single|\(\s*single\s*\)|\bsingle\s*$)", re.IGNORECASE)
+_RELEASE_EP_RE = re.compile(r"\bEP\b")
+_RELEASE_LP_RE = re.compile(
+    r"(?:\bLP\b|\balbum\b|\bcompilation\b|\bmixtape\b|\bsoundtrack\b|\banthology\b)",
     re.IGNORECASE,
 )
 _MATCH_STOP_WORDS = frozenset(
@@ -192,6 +203,9 @@ _MATCH_STOP_WORDS = frozenset(
 )
 _ITUNES_ARTWORK_SIZE_RE = re.compile(r"/\d+x\d+bb\.(jpg|png|webp)$", re.IGNORECASE)
 _VERIFY_MODES = frozenset({"off", "enrich", "inbox", "strict"})
+_LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "camoucat"})
+_ITUNES_COOLDOWN_UNTIL = 0.0
+_DEEZER_COOLDOWN_UNTIL = 0.0
 _GENRE_ALIASES: dict[str, tuple[str, ...]] = {
     "dnb": ("drum", "jungle", "dnb"),
     "drumandbass": ("drum", "jungle", "dnb"),
@@ -231,7 +245,18 @@ class SyncConfig:
     verify_countries: tuple[str, ...] = ("US", "GB")
     verify_max_dur_diff_sec: int = 5
     verify_allowed_genres: tuple[str, ...] = ()
+    verify_enable_deezer: bool = True
+    catalog_delay_sec: float = 0.25
     inbox_subdir: str = "_inbox"
+    plex_auto_categorize: bool = True
+    plex_collection_single: str = "Синглы"
+    plex_collection_ep: str = "EP"
+    plex_collection_lp: str = "LP"
+    plex_playlist_single: str = ""
+    plex_playlist_ep: str = ""
+    plex_playlist_lp: str = ""
+    plex_playlist_all: str = ""
+    plex_tag_mood_from_genre: bool = False
 
 
 @dataclass(frozen=True)
@@ -273,6 +298,20 @@ class VerifiedTrackMeta:
     track_no: int | None = None
     track_total: int | None = None
     source: str = "itunes"
+    label: str = ""
+    record_type: str = ""
+
+
+@dataclass
+class ReleaseInfo:
+    """Release-level metadata collected during sync for post-publish Plex categorization."""
+
+    album_dir: Path
+    album: str
+    release_type: str  # "single" | "ep" | "lp"
+    genres: list[str]
+    label: str
+    track_filenames: set[str]
 
 
 def _env_str(name: str, default: str = "") -> str:
@@ -293,6 +332,15 @@ def _env_int(name: str, default: int, *, lo: int, hi: int) -> int:
     raw = _env_str(name)
     try:
         val = int(raw) if raw else default
+    except ValueError:
+        val = default
+    return max(lo, min(hi, val))
+
+
+def _env_float(name: str, default: float, *, lo: float, hi: float) -> float:
+    raw = _env_str(name)
+    try:
+        val = float(raw) if raw else default
     except ValueError:
         val = default
     return max(lo, min(hi, val))
@@ -339,7 +387,18 @@ def load_config() -> SyncConfig:
         verify_countries=countries,
         verify_max_dur_diff_sec=_env_int("VK_VERIFY_MAX_DUR_DIFF_SEC", 5, lo=1, hi=15),
         verify_allowed_genres=allowed_genres,
+        verify_enable_deezer=_env_bool("VK_VERIFY_DEEZER", True),
+        catalog_delay_sec=_env_float("VK_CATALOG_DELAY_SEC", 0.25, lo=0.0, hi=5.0),
         inbox_subdir=_env_str("VK_INBOX_SUBDIR", "_inbox").strip("/") or "_inbox",
+        plex_auto_categorize=_env_bool("PLEX_AUTO_CATEGORIZE", True),
+        plex_collection_single=_env_str("PLEX_COLLECTION_SINGLE", "Синглы"),
+        plex_collection_ep=_env_str("PLEX_COLLECTION_EP", "EP"),
+        plex_collection_lp=_env_str("PLEX_COLLECTION_LP", "LP"),
+        plex_playlist_single=_env_str("PLEX_PLAYLIST_SINGLE"),
+        plex_playlist_ep=_env_str("PLEX_PLAYLIST_EP"),
+        plex_playlist_lp=_env_str("PLEX_PLAYLIST_LP"),
+        plex_playlist_all=_env_str("PLEX_PLAYLIST_ALL"),
+        plex_tag_mood_from_genre=_env_bool("PLEX_TAG_MOOD_FROM_GENRE", False),
     )
 
 
@@ -660,12 +719,40 @@ def _match_tokens(value: str) -> set[str]:
     return {t for t in text.split() if len(t) > 1 and t not in _MATCH_STOP_WORDS}
 
 
+def _clean_artist_for_search(artist: str) -> str:
+    cleaned = _FEAT_TAIL_RE.sub("", artist or "")
+    cleaned = re.split(r"[,;&/]", cleaned)[0].strip() if cleaned else ""
+    cleaned = _ARTIST_COUNTRY_TAG_RE.sub("", cleaned).strip()
+    cleaned = re.split(r"\s+(?:x|vs\.?|b2b|with)\s+", cleaned, maxsplit=1, flags=re.IGNORECASE)[0].strip()
+    cleaned = _ARTIST_COUNTRY_TAG_RE.sub("", cleaned).strip()
+    return _MULTI_SPACE.sub(" ", cleaned).strip()
+
+
 def _build_itunes_query(artist: str, title: str) -> str:
-    clean_artist = _FEAT_TAIL_RE.sub("", artist or "")
-    clean_artist = re.split(r"[,&x/]", clean_artist)[0].strip() if clean_artist else ""
+    clean_artist = _clean_artist_for_search(artist)
     clean_title = _FEAT_PARENS_RE.sub("", title or "")
     clean_title = _MIX_SUFFIX_PARENS_RE.sub("", clean_title).strip()
     return _MULTI_SPACE.sub(" ", f"{clean_artist} {clean_title}").strip()
+
+
+def _build_catalog_queries(artist: str, title: str) -> list[str]:
+    """Build ordered, deduplicated search queries from exact to simplified."""
+    primary = _build_itunes_query(artist, title)
+    simple_artist = _clean_artist_for_search(artist)
+    simple_title = _FEAT_PARENS_RE.sub("", title or "")
+    simple_title = _BROAD_VERSION_PARENS_RE.sub("", simple_title).strip()
+    raw_candidates = [
+        primary,
+        _MULTI_SPACE.sub(" ", f"{simple_artist} {simple_title}").strip(),
+    ]
+    seen: set[str] = set()
+    out: list[str] = []
+    for q in raw_candidates:
+        key = q.lower()
+        if q and key not in seen:
+            seen.add(key)
+            out.append(q)
+    return out
 
 
 def _upgrade_itunes_artwork_url(url: str) -> str:
@@ -676,20 +763,18 @@ def _upgrade_itunes_artwork_url(url: str) -> str:
     return upgraded if is_safe_media_url(upgraded) else raw
 
 
-def _score_itunes_candidate(
+def _score_catalog_candidate(
     vk_artist: str,
     vk_title: str,
     vk_duration: int,
-    item: dict[str, Any],
+    cand_artist: str,
+    cand_title: str,
+    cand_dur: int,
     *,
     max_dur_diff_sec: int = 5,
 ) -> tuple[float, int]:
-    cand_artist = str(item.get("artistName") or "")
-    cand_title = str(item.get("trackName") or "")
-    cand_ms = int(item.get("trackTimeMillis") or 0)
-    if cand_ms <= 0:
+    if cand_dur <= 0:
         return -1.0, 999
-    cand_dur = round(cand_ms / 1000)
     dur_diff = abs(cand_dur - vk_duration)
     if vk_duration > 0 and dur_diff > max_dur_diff_sec:
         return -1.0, dur_diff
@@ -709,6 +794,39 @@ def _score_itunes_candidate(
     dur_bonus = max(0.0, (max_dur_diff_sec + 1 - dur_diff) * 0.03) if vk_duration > 0 else 0.0
     score = a_ov * 0.4 + t_ov * 0.6 + dur_bonus - remix_penalty
     return score, dur_diff
+
+
+def _score_itunes_candidate(
+    vk_artist: str,
+    vk_title: str,
+    vk_duration: int,
+    item: dict[str, Any],
+    *,
+    max_dur_diff_sec: int = 5,
+) -> tuple[float, int]:
+    cand_ms = int(item.get("trackTimeMillis") or 0)
+    if cand_ms <= 0:
+        return -1.0, 999
+    return _score_catalog_candidate(
+        vk_artist,
+        vk_title,
+        vk_duration,
+        str(item.get("artistName") or ""),
+        str(item.get("trackName") or ""),
+        round(cand_ms / 1000),
+        max_dur_diff_sec=max_dur_diff_sec,
+    )
+
+
+def _retry_after_sec(resp: Any, default: float = 5.0, cap: float = 30.0) -> float:
+    headers = getattr(resp, "headers", None) or {}
+    raw = str(headers.get("Retry-After") or headers.get("retry-after") or "").strip()
+    if raw:
+        try:
+            return max(1.0, min(cap, float(raw)))
+        except ValueError:
+            pass
+    return default
 
 
 def matches_allowed_genres(genre: str, allowed_genres: tuple[str, ...]) -> bool:
@@ -737,78 +855,324 @@ def verify_track_itunes(
     countries: tuple[str, ...] = ("US", "GB"),
     max_dur_diff_sec: int = 5,
     cache: dict[tuple[str, str, int], VerifiedTrackMeta | None] | None = None,
+    delay_sec: float = 0.0,
 ) -> VerifiedTrackMeta | None:
     """Resolve authoritative track metadata from iTunes Search API with duration guard."""
-    query = _build_itunes_query(artist, title)
-    if not query:
+    global _ITUNES_COOLDOWN_UNTIL
+    queries = _build_catalog_queries(artist, title)
+    if not queries:
         return None
-    cache_key = (query.lower(), normalize_dedup_key(artist, title), duration)
+    cache_key = (queries[0].lower(), normalize_dedup_key(artist, title), duration)
     if cache is not None and cache_key in cache:
         return cache[cache_key]
 
+    now = time.monotonic()
+    if now < _ITUNES_COOLDOWN_UNTIL:
+        logger.debug("iTunes cooldown active (%.1fs left), skipping %s - %s", _ITUNES_COOLDOWN_UNTIL - now, artist, title)
+        return None
+
     best: VerifiedTrackMeta | None = None
-    for country in countries:
-        url = (
-            "https://itunes.apple.com/search"
-            f"?country={quote(country)}&media=music&entity=song&limit=8&term={quote(query)}"
-        )
+    rate_limited = False
+    for query in queries:
+        for country in countries:
+            if delay_sec > 0:
+                time.sleep(delay_sec)
+            url = (
+                "https://itunes.apple.com/search"
+                f"?country={quote(country)}&media=music&entity=song&limit=8&term={quote(query)}"
+            )
+            try:
+                resp = client.get(url, timeout=10.0)
+                if resp.status_code in (403, 429):
+                    wait_s = _retry_after_sec(resp, default=15.0, cap=60.0)
+                    _ITUNES_COOLDOWN_UNTIL = time.monotonic() + wait_s
+                    logger.warning(
+                        "iTunes rate-limited/blocked HTTP %s (country=%s) — cooling down for %.0fs",
+                        resp.status_code,
+                        country,
+                        wait_s,
+                    )
+                    rate_limited = True
+                    break
+                if resp.status_code != 200:
+                    logger.warning("iTunes search HTTP %s (country=%s, q=%s)", resp.status_code, country, query[:60])
+                    continue
+                results = (resp.json() or {}).get("results") or []
+            except Exception as exc:
+                logger.warning("iTunes verify lookup failed (%s, q=%s): %s", country, query[:50], exc)
+                continue
+
+            for item in results:
+                if not isinstance(item, dict):
+                    continue
+                score, dur_diff = _score_itunes_candidate(
+                    artist, title, duration, item, max_dur_diff_sec=max_dur_diff_sec
+                )
+                if score < 0.55:
+                    continue
+                cand_artist = str(item.get("artistName") or "").strip() or artist
+                cand_title = str(item.get("trackName") or "").strip() or title
+                raw_album_artist = str(item.get("collectionArtistName") or "").strip()
+                album_artist = raw_album_artist or extract_primary_artist(cand_artist)
+                cand_album = sanitize_fs_component(
+                    str(item.get("collectionName") or "").strip(),
+                    fallback=f"{cand_title} - Single",
+                    max_len=90,
+                )
+                rel_date = str(item.get("releaseDate") or "")[:10]
+                genre = str(item.get("primaryGenreName") or "").strip()
+                cover_url = _upgrade_itunes_artwork_url(str(item.get("artworkUrl100") or ""))
+                cand_dur = round(int(item.get("trackTimeMillis") or 0) / 1000)
+                raw_tr = item.get("trackNumber")
+                raw_tt = item.get("trackCount")
+                tr_no = int(raw_tr) if isinstance(raw_tr, int) and raw_tr > 0 else None
+                tr_total = int(raw_tt) if isinstance(raw_tt, int) and raw_tt > 0 else None
+                candidate = VerifiedTrackMeta(
+                    artist=cand_artist,
+                    title=cand_title,
+                    album_artist=album_artist,
+                    album=cand_album,
+                    release_date=rel_date,
+                    genre=genre,
+                    cover_url=cover_url,
+                    duration_sec=cand_dur,
+                    country=country,
+                    score=round(score, 3),
+                    dur_diff_sec=dur_diff,
+                    track_no=tr_no,
+                    track_total=tr_total,
+                    source="itunes",
+                )
+                if best is None or candidate.score > best.score:
+                    best = candidate
+            if best is not None and best.score >= 0.72 and best.dur_diff_sec <= 2:
+                break
+        if rate_limited or (best is not None and best.score >= 0.72 and best.dur_diff_sec <= 2):
+            break
+
+    if cache is not None and not rate_limited:
+        cache[cache_key] = best
+    return best
+
+
+def verify_track_deezer(
+    client: httpx.Client,
+    *,
+    artist: str,
+    title: str,
+    duration: int,
+    max_dur_diff_sec: int = 5,
+    cache: dict[tuple[str, str, int], VerifiedTrackMeta | None] | None = None,
+    album_cache: dict[int, dict[str, Any]] | None = None,
+    delay_sec: float = 0.0,
+) -> VerifiedTrackMeta | None:
+    """Fallback metadata verification via public Deezer API (no key required)."""
+    global _DEEZER_COOLDOWN_UNTIL
+    queries = _build_catalog_queries(artist, title)
+    if not queries:
+        return None
+    cache_key = (f"dz:{queries[0].lower()}", normalize_dedup_key(artist, title), duration)
+    if cache is not None and cache_key in cache:
+        return cache[cache_key]
+
+    now = time.monotonic()
+    if now < _DEEZER_COOLDOWN_UNTIL:
+        return None
+
+    best_item: dict[str, Any] | None = None
+    best_score = -1.0
+    best_dur_diff = 999
+    rate_limited = False
+    for query in queries:
+        if delay_sec > 0:
+            time.sleep(delay_sec)
+        url = f"https://api.deezer.com/search?q={quote(query)}&limit=8"
         try:
             resp = client.get(url, timeout=10.0)
+            if resp.status_code in (403, 429):
+                wait_s = _retry_after_sec(resp, default=10.0, cap=60.0)
+                _DEEZER_COOLDOWN_UNTIL = time.monotonic() + wait_s
+                logger.warning("Deezer rate-limited/blocked HTTP %s — cooling down for %.0fs", resp.status_code, wait_s)
+                rate_limited = True
+                break
             if resp.status_code != 200:
+                logger.warning("Deezer search HTTP %s (q=%s)", resp.status_code, query[:60])
                 continue
-            results = (resp.json() or {}).get("results") or []
+            payload = resp.json() or {}
+            if isinstance(payload.get("error"), dict):
+                err = payload["error"]
+                code = err.get("code")
+                if code == 4:
+                    _DEEZER_COOLDOWN_UNTIL = time.monotonic() + 10.0
+                    logger.warning("Deezer quota limit hit (code=4) — cooling down for 10s")
+                    rate_limited = True
+                    break
+                continue
+            results = payload.get("data") or []
         except Exception as exc:
-            logger.debug("iTunes verify lookup failed (%s): %s", country, exc)
+            logger.warning("Deezer verify lookup failed (q=%s): %s", query[:50], exc)
             continue
 
         for item in results:
             if not isinstance(item, dict):
                 continue
-            score, dur_diff = _score_itunes_candidate(
-                artist, title, duration, item, max_dur_diff_sec=max_dur_diff_sec
+            cand_artist = str((item.get("artist") or {}).get("name") or "")
+            cand_title = str(item.get("title") or "")
+            cand_dur = int(item.get("duration") or 0)
+            score, dur_diff = _score_catalog_candidate(
+                artist,
+                title,
+                duration,
+                cand_artist,
+                cand_title,
+                cand_dur,
+                max_dur_diff_sec=max_dur_diff_sec,
             )
             if score < 0.55:
                 continue
-            cand_artist = str(item.get("artistName") or "").strip() or artist
-            cand_title = str(item.get("trackName") or "").strip() or title
-            raw_album_artist = str(item.get("collectionArtistName") or "").strip()
-            album_artist = raw_album_artist or extract_primary_artist(cand_artist)
-            cand_album = sanitize_fs_component(
-                str(item.get("collectionName") or "").strip(),
-                fallback=f"{cand_title} - Single",
-                max_len=90,
-            )
-            rel_date = str(item.get("releaseDate") or "")[:10]
-            genre = str(item.get("primaryGenreName") or "").strip()
-            cover_url = _upgrade_itunes_artwork_url(str(item.get("artworkUrl100") or ""))
-            cand_dur = round(int(item.get("trackTimeMillis") or 0) / 1000)
-            raw_tr = item.get("trackNumber")
-            raw_tt = item.get("trackCount")
-            tr_no = int(raw_tr) if isinstance(raw_tr, int) and raw_tr > 0 else None
-            tr_total = int(raw_tt) if isinstance(raw_tt, int) and raw_tt > 0 else None
-            candidate = VerifiedTrackMeta(
-                artist=cand_artist,
-                title=cand_title,
-                album_artist=album_artist,
-                album=cand_album,
-                release_date=rel_date,
-                genre=genre,
-                cover_url=cover_url,
-                duration_sec=cand_dur,
-                country=country,
-                score=round(score, 3),
-                dur_diff_sec=dur_diff,
-                track_no=tr_no,
-                track_total=tr_total,
-            )
-            if best is None or candidate.score > best.score:
-                best = candidate
-        if best is not None and best.score >= 0.72 and best.dur_diff_sec <= 2:
+            if score > best_score:
+                best_item = item
+                best_score = score
+                best_dur_diff = dur_diff
+        if best_item is not None and best_score >= 0.72 and best_dur_diff <= 2:
             break
 
-    if cache is not None:
-        cache[cache_key] = best
-    return best
+    result: VerifiedTrackMeta | None = None
+    if best_item is not None:
+        cand_artist = str((best_item.get("artist") or {}).get("name") or "").strip() or artist
+        cand_title = str(best_item.get("title") or "").strip() or title
+        alb = best_item.get("album") or {}
+        alb_id_raw = alb.get("id")
+        alb_id = int(alb_id_raw) if isinstance(alb_id_raw, int) and alb_id_raw > 0 else 0
+        alb_detail: dict[str, Any] = {}
+        if alb_id > 0:
+            if album_cache is not None and alb_id in album_cache:
+                alb_detail = album_cache[alb_id]
+            else:
+                try:
+                    if delay_sec > 0:
+                        time.sleep(delay_sec)
+                    aresp = client.get(f"https://api.deezer.com/album/{alb_id}", timeout=10.0)
+                    if aresp.status_code == 200:
+                        apayload = aresp.json() or {}
+                        if isinstance(apayload, dict) and not apayload.get("error"):
+                            alb_detail = apayload
+                except Exception as exc:
+                    logger.debug("Deezer album lookup failed (id=%s): %s", alb_id, exc)
+                if album_cache is not None:
+                    album_cache[alb_id] = alb_detail
+
+        raw_alb_title = str(alb_detail.get("title") or alb.get("title") or "").strip()
+        cand_album = sanitize_fs_component(
+            raw_alb_title, fallback=f"{cand_title} - Single", max_len=90
+        )
+        alb_artist = str((alb_detail.get("artist") or {}).get("name") or "").strip() or extract_primary_artist(cand_artist)
+        rel_date = str(alb_detail.get("release_date") or "")[:10]
+        label = str(alb_detail.get("label") or "").strip()
+        record_type = str(alb_detail.get("record_type") or "").strip().lower()
+        genres_list = ((alb_detail.get("genres") or {}).get("data") or [])
+        genre = str((genres_list[0] or {}).get("name") or "").strip() if genres_list else ""
+        raw_cover = str(
+            alb_detail.get("cover_xl")
+            or alb_detail.get("cover_big")
+            or alb.get("cover_xl")
+            or alb.get("cover_big")
+            or ""
+        ).strip()
+        cover_url = raw_cover if raw_cover and is_safe_media_url(raw_cover) else ""
+        raw_tt = alb_detail.get("nb_tracks")
+        tr_total = int(raw_tt) if isinstance(raw_tt, int) and raw_tt > 0 else None
+        raw_tr = best_item.get("track_position")
+        tr_no = int(raw_tr) if isinstance(raw_tr, int) and raw_tr > 0 else None
+        result = VerifiedTrackMeta(
+            artist=cand_artist,
+            title=cand_title,
+            album_artist=alb_artist,
+            album=cand_album,
+            release_date=rel_date,
+            genre=genre,
+            cover_url=cover_url,
+            duration_sec=int(best_item.get("duration") or 0),
+            country="DZ",
+            score=round(best_score, 3),
+            dur_diff_sec=best_dur_diff,
+            track_no=tr_no,
+            track_total=tr_total,
+            source="deezer",
+            label=label,
+            record_type=record_type,
+        )
+
+    if cache is not None and not rate_limited:
+        cache[cache_key] = result
+    return result
+
+
+def verify_track_catalog(
+    client: httpx.Client,
+    *,
+    artist: str,
+    title: str,
+    duration: int,
+    cfg: SyncConfig,
+    cache: dict[tuple[str, str, int], VerifiedTrackMeta | None] | None = None,
+    album_cache: dict[int, dict[str, Any]] | None = None,
+) -> VerifiedTrackMeta | None:
+    """Try iTunes first, then fall back to Deezer when enabled."""
+    hit = verify_track_itunes(
+        client,
+        artist=artist,
+        title=title,
+        duration=duration,
+        countries=cfg.verify_countries,
+        max_dur_diff_sec=cfg.verify_max_dur_diff_sec,
+        cache=cache,
+        delay_sec=cfg.catalog_delay_sec,
+    )
+    if hit is not None:
+        return hit
+    if not cfg.verify_enable_deezer:
+        return None
+    return verify_track_deezer(
+        client,
+        artist=artist,
+        title=title,
+        duration=duration,
+        max_dur_diff_sec=cfg.verify_max_dur_diff_sec,
+        cache=cache,
+        album_cache=album_cache,
+        delay_sec=cfg.catalog_delay_sec,
+    )
+
+
+def classify_release_type(
+    *,
+    album: str,
+    track_total: int | None,
+    group_size: int,
+    record_type: str = "",
+) -> str:
+    """Classify a release into ``single``, ``ep``, or ``lp``."""
+    rt = (record_type or "").strip().lower()
+    if rt == "single":
+        return "single"
+    if rt == "ep":
+        return "ep"
+    if rt in ("album", "compile", "compilation"):
+        return "lp"
+    title = (album or "").strip()
+    if _RELEASE_SINGLE_RE.search(title):
+        return "single"
+    if _RELEASE_EP_RE.search(title):
+        return "ep"
+    if _RELEASE_LP_RE.search(title):
+        return "lp"
+    count = max(int(track_total or 0), int(group_size or 0))
+    if count <= 2:
+        return "single"
+    if count <= 6:
+        return "ep"
+    return "lp"
 
 
 def pick_best_photo_url(attachments: list[dict[str, Any]]) -> str:
@@ -1115,13 +1479,24 @@ def _fetch_playlist_via_camoucat(
     }
     if cfg.vk_proxy_url:
         body["proxy_url"] = cfg.vk_proxy_url
+    host = (urlparse(cfg.camoucat_base_url).hostname or "").lower()
+    use_direct = bool(cfg.vk_proxy_url and host in _LOCAL_HOSTS)
     try:
-        resp = client.post(
-            f"{cfg.camoucat_base_url}/vk/playlist",
-            json=body,
-            headers=headers,
-            timeout=120.0,
-        )
+        if use_direct:
+            with httpx.Client(timeout=120.0) as local_client:
+                resp = local_client.post(
+                    f"{cfg.camoucat_base_url}/vk/playlist",
+                    json=body,
+                    headers=headers,
+                    timeout=120.0,
+                )
+        else:
+            resp = client.post(
+                f"{cfg.camoucat_base_url}/vk/playlist",
+                json=body,
+                headers=headers,
+                timeout=120.0,
+            )
     except Exception as exc:
         logger.warning("Camoucat playlist request failed: %s", exc)
         return "", []
@@ -1196,7 +1571,332 @@ def _download_mp3_to_temp(client: httpx.Client, url: str, tmp_path: Path) -> int
     return total
 
 
-def _refresh_rclone_and_plex(cfg: SyncConfig, refreshed_dirs: set[Path]) -> None:
+def _plex_collection_name(cfg: SyncConfig, release_type: str) -> str:
+    if release_type == "ep":
+        return cfg.plex_collection_ep
+    if release_type == "lp":
+        return cfg.plex_collection_lp
+    return cfg.plex_collection_single
+
+
+def _plex_target_playlists(cfg: SyncConfig, release_type: str) -> list[str]:
+    names: list[str] = []
+    specific = (
+        cfg.plex_playlist_ep
+        if release_type == "ep"
+        else cfg.plex_playlist_lp
+        if release_type == "lp"
+        else cfg.plex_playlist_single
+    )
+    for raw in (specific, cfg.plex_playlist_all):
+        clean = (raw or "").strip()
+        if clean and clean not in names:
+            names.append(clean)
+    return names
+
+
+def _merge_plex_tags(existing_items: list[dict[str, Any]], new_tags: list[str]) -> list[str]:
+    merged: list[str] = []
+    seen: set[str] = set()
+    for item in existing_items or []:
+        tag = str((item or {}).get("tag") or "").strip()
+        if tag and tag.lower() not in seen:
+            seen.add(tag.lower())
+            merged.append(tag)
+    for raw in new_tags:
+        tag = (raw or "").strip()
+        if tag and tag.lower() not in seen:
+            seen.add(tag.lower())
+            merged.append(tag)
+    return merged
+
+
+def _plex_update_album_tags(
+    client: httpx.Client,
+    cfg: SyncConfig,
+    album_key: str,
+    *,
+    collection: str = "",
+    styles: list[str] | None = None,
+    labels: list[str] | None = None,
+    moods: list[str] | None = None,
+) -> bool:
+    headers = {"Accept": "application/json", "X-Plex-Token": cfg.plex_token}
+    meta_resp = client.get(f"{cfg.plex_url}/library/metadata/{album_key}", headers=headers)
+    if meta_resp.status_code >= 400:
+        logger.warning("Plex album metadata HTTP %s for id=%s", meta_resp.status_code, album_key)
+        return False
+    meta_list = ((meta_resp.json() or {}).get("MediaContainer") or {}).get("Metadata") or []
+    existing = meta_list[0] if meta_list and isinstance(meta_list[0], dict) else {}
+
+    params: dict[str, str] = {
+        "type": "9",
+        "id": str(album_key),
+        "X-Plex-Token": cfg.plex_token,
+    }
+    changed = False
+
+    def _add_field(field_name: str, existing_key: str, incoming: list[str]) -> None:
+        nonlocal changed
+        clean_in = [t.strip() for t in incoming if t and t.strip()]
+        if not clean_in:
+            return
+        cur_list = existing.get(existing_key) or []
+        cur_lower = {str(x.get("tag") or "").strip().lower() for x in cur_list if isinstance(x, dict)}
+        if all(t.lower() in cur_lower for t in clean_in):
+            return
+        merged = _merge_plex_tags(cur_list, clean_in)
+        for i, val in enumerate(merged):
+            params[f"{field_name}[{i}].tag.tag"] = val
+        params[f"{field_name}.locked"] = "1"
+        changed = True
+
+    if collection:
+        _add_field("collection", "Collection", [collection])
+    if styles:
+        _add_field("style", "Style", styles)
+    if labels:
+        _add_field("label", "Label", labels)
+    if moods:
+        _add_field("mood", "Mood", moods)
+
+    if not changed:
+        return False
+    put_resp = client.put(
+        f"{cfg.plex_url}/library/sections/{cfg.plex_vk_section_id}/all",
+        params=params,
+        headers=headers,
+    )
+    if put_resp.status_code >= 400:
+        logger.warning("Plex tag update HTTP %s for album id=%s", put_resp.status_code, album_key)
+        return False
+    return True
+
+
+def _plex_add_tracks_to_playlist(
+    client: httpx.Client,
+    cfg: SyncConfig,
+    *,
+    machine_id: str,
+    playlist_title: str,
+    track_keys: list[str],
+    playlist_cache: dict[str, str],
+) -> None:
+    if not (machine_id and playlist_title and track_keys):
+        return
+    headers = {"Accept": "application/json", "X-Plex-Token": cfg.plex_token}
+    pl_key = playlist_cache.get(playlist_title.lower(), "")
+    if not pl_key:
+        resp = client.get(
+            f"{cfg.plex_url}/playlists",
+            params={"playlistType": "audio", "X-Plex-Token": cfg.plex_token},
+            headers=headers,
+        )
+        if resp.status_code == 200:
+            for item in ((resp.json() or {}).get("MediaContainer") or {}).get("Metadata") or []:
+                title = str(item.get("title") or "").strip()
+                rkey = str(item.get("ratingKey") or "").strip()
+                if title and rkey:
+                    playlist_cache[title.lower()] = rkey
+            pl_key = playlist_cache.get(playlist_title.lower(), "")
+
+    item_uri = (
+        f"server://{machine_id}/com.plexapp.plugins.library/library/metadata/"
+        + ",".join(track_keys)
+    )
+    if not pl_key:
+        cresp = client.post(
+            f"{cfg.plex_url}/playlists",
+            params={
+                "type": "audio",
+                "title": playlist_title,
+                "smart": "0",
+                "uri": item_uri,
+                "X-Plex-Token": cfg.plex_token,
+            },
+            headers=headers,
+        )
+        if cresp.status_code < 400:
+            meta = ((cresp.json() or {}).get("MediaContainer") or {}).get("Metadata") or []
+            if meta and meta[0].get("ratingKey"):
+                playlist_cache[playlist_title.lower()] = str(meta[0]["ratingKey"])
+            logger.info("Created Plex playlist '%s' with %s track(s)", playlist_title, len(track_keys))
+        else:
+            logger.warning("Plex create playlist '%s' HTTP %s", playlist_title, cresp.status_code)
+        return
+
+    existing_keys: set[str] = set()
+    iresp = client.get(
+        f"{cfg.plex_url}/playlists/{pl_key}/items",
+        params={"X-Plex-Token": cfg.plex_token},
+        headers=headers,
+    )
+    if iresp.status_code == 200:
+        for item in ((iresp.json() or {}).get("MediaContainer") or {}).get("Metadata") or []:
+            rk = str(item.get("ratingKey") or "").strip()
+            if rk:
+                existing_keys.add(rk)
+    new_keys = [k for k in track_keys if k not in existing_keys]
+    if not new_keys:
+        return
+    add_uri = (
+        f"server://{machine_id}/com.plexapp.plugins.library/library/metadata/"
+        + ",".join(new_keys)
+    )
+    aresp = client.put(
+        f"{cfg.plex_url}/playlists/{pl_key}/items",
+        params={"uri": add_uri, "X-Plex-Token": cfg.plex_token},
+        headers=headers,
+    )
+    if aresp.status_code < 400:
+        logger.info("Added %s track(s) to Plex playlist '%s'", len(new_keys), playlist_title)
+    else:
+        logger.warning("Plex playlist append '%s' HTTP %s", playlist_title, aresp.status_code)
+
+
+def _apply_plex_categorization(
+    cfg: SyncConfig,
+    release_meta: dict[Path, ReleaseInfo],
+    *,
+    poll_delays: tuple[float, ...] = (2.0, 4.0, 6.0),
+    client: httpx.Client | None = None,
+) -> int:
+    """Poll Plex after library refresh and attach Collection, Style, Label, Mood, and Playlists."""
+    if not (
+        cfg.plex_auto_categorize
+        and cfg.plex_url
+        and cfg.plex_token
+        and cfg.plex_vk_section_id
+        and release_meta
+    ):
+        return 0
+
+    vk_root = (cfg.music_path / cfg.vk_subdir).resolve()
+    pending: dict[str, ReleaseInfo] = {}
+    for album_dir, info in release_meta.items():
+        try:
+            rel = album_dir.resolve().relative_to(vk_root).as_posix()
+        except ValueError:
+            continue
+        pending[f"{cfg.plex_vk_mount_path}/{rel}".rstrip("/") + "/"] = info
+    if not pending:
+        return 0
+
+    headers = {"Accept": "application/json", "X-Plex-Token": cfg.plex_token}
+    owns_client = client is None
+    cli = client if client is not None else httpx.Client(timeout=20.0)
+    categorized = 0
+    try:
+        machine_id = ""
+        try:
+            id_resp = cli.get(f"{cfg.plex_url}/identity", headers=headers)
+            if id_resp.status_code == 200:
+                machine_id = str(
+                    ((id_resp.json() or {}).get("MediaContainer") or {}).get("machineIdentifier") or ""
+                )
+        except Exception as exc:
+            logger.debug("Plex /identity lookup failed: %s", exc)
+
+        playlist_cache: dict[str, str] = {}
+        matched_albums: dict[str, tuple[ReleaseInfo, list[str]]] = {}
+
+        for attempt, wait_s in enumerate(poll_delays):
+            if not pending:
+                break
+            if wait_s > 0:
+                time.sleep(wait_s)
+            try:
+                resp = cli.get(
+                    f"{cfg.plex_url}/library/sections/{cfg.plex_vk_section_id}/all",
+                    params={
+                        "type": "10",
+                        "sort": "addedAt:desc",
+                        "X-Plex-Container-Size": "250",
+                        "X-Plex-Token": cfg.plex_token,
+                    },
+                    headers=headers,
+                )
+                if resp.status_code >= 400:
+                    logger.warning("Plex track scan HTTP %s", resp.status_code)
+                    continue
+                tracks = ((resp.json() or {}).get("MediaContainer") or {}).get("Metadata") or []
+            except Exception as exc:
+                logger.warning("Plex track scan failed (attempt %s): %s", attempt + 1, exc)
+                continue
+
+            prefix_to_tracks: dict[str, list[tuple[str, str]]] = {}
+            for tr in tracks:
+                rkey = str(tr.get("ratingKey") or "").strip()
+                album_key = str(tr.get("parentRatingKey") or "").strip()
+                if not (rkey and album_key):
+                    continue
+                for media in tr.get("Media") or []:
+                    for part in media.get("Part") or []:
+                        fpath = str(part.get("file") or "")
+                        for prefix in pending:
+                            if fpath.startswith(prefix):
+                                prefix_to_tracks.setdefault(prefix, []).append((album_key, rkey))
+
+            for prefix in list(pending.keys()):
+                hits = prefix_to_tracks.get(prefix)
+                if not hits:
+                    continue
+                info = pending.pop(prefix)
+                album_key = hits[0][0]
+                track_keys = list(dict.fromkeys(rk for _, rk in hits))
+                matched_albums[album_key] = (info, track_keys)
+
+        for album_key, (info, track_keys) in matched_albums.items():
+            col = _plex_collection_name(cfg, info.release_type)
+            styles = list(info.genres[:4]) if info.genres else []
+            labels = [info.label] if info.label else []
+            moods = list(info.genres[:3]) if (cfg.plex_tag_mood_from_genre and info.genres) else []
+            try:
+                updated = _plex_update_album_tags(
+                    cli,
+                    cfg,
+                    album_key,
+                    collection=col,
+                    styles=styles,
+                    labels=labels,
+                    moods=moods,
+                )
+                if updated:
+                    categorized += 1
+                    logger.info(
+                        "Categorized Plex album id=%s '%s' -> collection='%s' type=%s label='%s' styles=%s",
+                        album_key,
+                        info.album,
+                        col or "-",
+                        info.release_type,
+                        info.label or "-",
+                        ";".join(styles) or "-",
+                    )
+                for pl_title in _plex_target_playlists(cfg, info.release_type):
+                    _plex_add_tracks_to_playlist(
+                        cli,
+                        cfg,
+                        machine_id=machine_id,
+                        playlist_title=pl_title,
+                        track_keys=track_keys,
+                        playlist_cache=playlist_cache,
+                    )
+            except Exception as exc:
+                logger.warning("Plex categorization failed for album id=%s: %s", album_key, exc)
+
+        if pending:
+            logger.info("Plex categorization deferred (%s dir(s) not indexed yet)", len(pending))
+    finally:
+        if owns_client:
+            cli.close()
+    return categorized
+
+
+def _refresh_rclone_and_plex(
+    cfg: SyncConfig,
+    refreshed_dirs: set[Path],
+    release_meta: dict[Path, ReleaseInfo] | None = None,
+) -> None:
     if not refreshed_dirs:
         return
     if cfg.rclone_rc_url:
@@ -1236,6 +1936,9 @@ def _refresh_rclone_and_plex(cfg: SyncConfig, refreshed_dirs: set[Path]) -> None
             except Exception as exc:
                 logger.warning("Plex refresh failed for %s: %s", album_dir, exc)
 
+    if release_meta:
+        _apply_plex_categorization(cfg, release_meta)
+
 
 def _sync_post(
     *,
@@ -1246,6 +1949,8 @@ def _sync_post(
     post: dict[str, Any],
     remaining_budget: int,
     verify_cache: dict[tuple[str, str, int], VerifiedTrackMeta | None] | None = None,
+    album_cache: dict[int, dict[str, Any]] | None = None,
+    release_meta_out: dict[Path, ReleaseInfo] | None = None,
 ) -> tuple[int, set[Path]]:
     attachments = post.get("attachments") or []
     has_video = any(att.get("type") == "video" for att in attachments)
@@ -1355,14 +2060,14 @@ def _sync_post(
 
         verified: VerifiedTrackMeta | None = None
         if cfg.verify_mode != "off":
-            verified = verify_track_itunes(
+            verified = verify_track_catalog(
                 client,
                 artist=raw_artist,
                 title=raw_title,
                 duration=duration,
-                countries=cfg.verify_countries,
-                max_dur_diff_sec=cfg.verify_max_dur_diff_sec,
+                cfg=cfg,
                 cache=verify_cache,
+                album_cache=album_cache,
             )
 
         if verified is not None:
@@ -1393,14 +2098,14 @@ def _sync_post(
             use_album = verified.album
             use_release_date = verified.release_date
             use_genres = [verified.genre] if verified.genre else []
-            use_label = ""
+            use_label = verified.label or ""
             use_cover_url = verified.cover_url
             is_multi_album = bool(verified.track_total and verified.track_total > 1)
             use_track_no = verified.track_no if is_multi_album else None
             use_track_total = verified.track_total if is_multi_album else None
             write_folder_cover = is_multi_album
             notify_plex = True
-            meta_src = f"itunes:{verified.country}:d{verified.dur_diff_sec}s"
+            meta_src = f"{verified.source}:{verified.country}:d{verified.dur_diff_sec}s"
         elif cfg.verify_mode == "strict":
             logger.info("Skipped unverified track (strict): %s - %s (%ss)", raw_artist, raw_title, duration)
             continue
@@ -1491,6 +2196,33 @@ def _sync_post(
             synced_count += 1
             if notify_plex:
                 touched_dirs.add(dest.parent)
+                if release_meta_out is not None:
+                    rel_type = classify_release_type(
+                        album=use_album,
+                        track_total=use_track_total,
+                        group_size=group_size,
+                        record_type=verified.record_type if verified is not None else "",
+                    )
+                    existing_info = release_meta_out.get(dest.parent)
+                    if existing_info is None:
+                        release_meta_out[dest.parent] = ReleaseInfo(
+                            album_dir=dest.parent,
+                            album=use_album,
+                            release_type=rel_type,
+                            genres=list(use_genres),
+                            label=use_label,
+                            track_filenames={dest.name},
+                        )
+                    else:
+                        existing_info.track_filenames.add(dest.name)
+                        for g in use_genres:
+                            if g and g not in existing_info.genres:
+                                existing_info.genres.append(g)
+                        if not existing_info.label and use_label:
+                            existing_info.label = use_label
+                        rank = {"single": 0, "ep": 1, "lp": 2}
+                        if rank.get(rel_type, 0) > rank.get(existing_info.release_type, 0):
+                            existing_info.release_type = rel_type
             logger.info(
                 "Synced %s - %s | src=%s | album=%s | date=%s | label=%s | genres=%s | bytes=%s",
                 use_artist,
@@ -1523,7 +2255,9 @@ def run_once(cfg: SyncConfig, store: SyncStore) -> int:
 
     total_synced = 0
     touched_dirs: set[Path] = set()
+    release_meta: dict[Path, ReleaseInfo] = {}
     verify_cache: dict[tuple[str, str, int], VerifiedTrackMeta | None] = {}
+    album_cache: dict[int, dict[str, Any]] = {}
     with httpx.Client(**client_kwargs) as client:
         for idx, target in enumerate(cfg.public_targets, start=1):
             if total_synced >= cfg.max_tracks_per_run:
@@ -1544,11 +2278,13 @@ def run_once(cfg: SyncConfig, store: SyncStore) -> int:
                     post=post,
                     remaining_budget=cfg.max_tracks_per_run - total_synced,
                     verify_cache=verify_cache,
+                    album_cache=album_cache,
+                    release_meta_out=release_meta,
                 )
                 total_synced += added
                 touched_dirs.update(dirs)
 
-    _refresh_rclone_and_plex(cfg, touched_dirs)
+    _refresh_rclone_and_plex(cfg, touched_dirs, release_meta=release_meta)
     return total_synced
 
 
