@@ -312,6 +312,23 @@ class MixSplitterTests(unittest.TestCase):
         self.assertNotIn("/", safe)
         self.assertNotIn(":", safe)
 
+    def test_parse_tracklist_skips_mashup_overlays(self) -> None:
+        tl = "\n".join(
+            [
+                "01. Curbi - Caliente",
+                "02. W/O You - Track",
+                "03. Artist w/ Guest - Collab",
+                "24. Vluarr - ID",
+                "w/. Rihanna ft. Calvin Harris - We Found Love (Acappella)",
+                "w/ Mike Williams & Firebeatz - Womp",
+                "12:34 w/. Lady GaGa - Just Dance",
+                "W/. Black Eyed Peas - Rock That Body (Acappella)",
+            ]
+        )
+        parsed = ms.parse_tracklist_text(tl)
+        self.assertEqual(len(parsed), 4)
+        self.assertEqual([e.artist for e in parsed], ["Curbi", "W/O You", "Artist w/ Guest", "Vluarr"])
+
 
 if __name__ == "__main__":
     unittest.main()
