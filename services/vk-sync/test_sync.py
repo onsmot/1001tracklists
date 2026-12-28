@@ -905,6 +905,247 @@ class VkSyncTests(unittest.TestCase):
             finally:
                 store_in.close()
 
+    def test_deezer_fallback_query_cleanup_and_rate_limit(self) -> None:
+        class _FakeResp:
+            def __init__(self, status_code: int, payload: dict, headers: dict | None = None):
+                self.status_code = status_code
+                self._payload = payload
+                self.headers = headers or {}
+
+            def json(self):
+                return self._payload
+
+        class _FakeClient:
+            def __init__(self, handler):
+                self._handler = handler
+                self.urls = []
+
+            def get(self, url, timeout=10.0):
+                self.urls.append(url)
+                return self._handler(url)
+
+        # 1. Country tags and broad version suffixes stripped in fallback query
+        qs = sync_mod._build_catalog_queries("Claudio Cornejo (AR)", "Novara (Dub Mix)")
+        self.assertEqual(qs[0], "Claudio Cornejo Novara (Dub Mix)")
+        self.assertEqual(qs[1], "Claudio Cornejo Novara")
+
+        # 2. iTunes 429 triggers cooldown, falls back seamlessly to Deezer + album metadata
+        sync_mod._ITUNES_COOLDOWN_UNTIL = 0.0
+        sync_mod._DEEZER_COOLDOWN_UNTIL = 0.0
+
+        def _handler(url: str):
+            if "itunes.apple.com" in url:
+                return _FakeResp(429, {}, headers={"Retry-After": "12"})
+            if "api.deezer.com/search" in url:
+                return _FakeResp(
+                    200,
+                    {
+                        "data": [
+                            {
+                                "artist": {"name": "Claudio Cornejo"},
+                                "title": "Novara",
+                                "duration": 452,
+                                "track_position": 2,
+                                "album": {"id": 777, "title": "Novara EP", "cover_big": "https://e-cdns-images.dzcdn.net/images/cover/abc/500x500.jpg"},
+                            }
+                        ]
+                    },
+                )
+            if "api.deezer.com/album/777" in url:
+                return _FakeResp(
+                    200,
+                    {
+                        "title": "Novara EP",
+                        "record_type": "ep",
+                        "release_date": "2026-12-10",
+                        "label": "The Soundgarden",
+                        "nb_tracks": 4,
+                        "artist": {"name": "Claudio Cornejo"},
+                        "genres": {"data": [{"name": "Progressive House"}]},
+                        "cover_xl": "https://e-cdns-images.dzcdn.net/images/cover/abc/1000x1000.jpg",
+                    },
+                )
+            return _FakeResp(200, {})
+
+        cfg = sync_mod.SyncConfig(
+            vk_service_token="tok",
+            vk_api_version="5.199",
+            public_targets=["-1"],
+            vk_proxy_url="",
+            music_path=Path("/tmp/m"),
+            vk_subdir="vk",
+            plex_url="",
+            plex_token="",
+            plex_vk_section_id="",
+            plex_vk_mount_path="/music/vk",
+            rclone_rc_url="",
+            data_dir=Path("/tmp/d"),
+            interval_seconds=1800,
+            max_tracks_per_run=20,
+            min_duration_sec=60,
+            max_duration_sec=1500,
+            posts_per_public=20,
+            verify_enable_deezer=True,
+            catalog_delay_sec=0.0,
+        )
+        cli = _FakeClient(_handler)
+        cache = {}
+        alb_cache = {}
+        hit = sync_mod.verify_track_catalog(
+            cli,
+            artist="Claudio Cornejo (AR)",
+            title="Novara",
+            duration=452,
+            cfg=cfg,
+            cache=cache,
+            album_cache=alb_cache,
+        )
+        self.assertIsNotNone(hit)
+        self.assertEqual(hit.source, "deezer")
+        self.assertEqual(hit.label, "The Soundgarden")
+        self.assertEqual(hit.record_type, "ep")
+        self.assertEqual(hit.genre, "Progressive House")
+        self.assertEqual(hit.track_total, 4)
+        self.assertGreater(sync_mod._ITUNES_COOLDOWN_UNTIL, 0.0)
+        self.assertIn(777, alb_cache)
+        # Reset module cooldowns so other tests stay isolated.
+        sync_mod._ITUNES_COOLDOWN_UNTIL = 0.0
+        sync_mod._DEEZER_COOLDOWN_UNTIL = 0.0
+
+    def test_release_classification_and_plex_categorization(self) -> None:
+        self.assertEqual(
+            sync_mod.classify_release_type(album="Stay Close - Single", track_total=2, group_size=2),
+            "single",
+        )
+        self.assertEqual(
+            sync_mod.classify_release_type(album="Everglow EP", track_total=4, group_size=4),
+            "ep",
+        )
+        self.assertEqual(
+            sync_mod.classify_release_type(album="Odyssey", track_total=12, group_size=12),
+            "lp",
+        )
+        self.assertEqual(
+            sync_mod.classify_release_type(album="Random Title", track_total=None, group_size=1, record_type="ep"),
+            "ep",
+        )
+        self.assertEqual(
+            sync_mod.classify_release_type(album="Random Title", track_total=None, group_size=3),
+            "ep",
+        )
+
+        class _FakeResp:
+            def __init__(self, status_code: int, payload: dict):
+                self.status_code = status_code
+                self._payload = payload
+
+            def json(self):
+                return self._payload
+
+        class _FakePlexClient:
+            def __init__(self):
+                self.puts = []
+                self.posts = []
+
+            def get(self, url, params=None, headers=None):
+                if url.endswith("/identity"):
+                    return _FakeResp(200, {"MediaContainer": {"machineIdentifier": "MID123"}})
+                if url.endswith("/library/sections/7/all"):
+                    return _FakeResp(
+                        200,
+                        {
+                            "MediaContainer": {
+                                "Metadata": [
+                                    {
+                                        "ratingKey": "101",
+                                        "parentRatingKey": "201",
+                                        "Media": [{"Part": [{"file": "/music/vk/Boris Brejcha/Stay Close - Single/01 - Boris Brejcha - Stay Close.mp3"}]}],
+                                    },
+                                    {
+                                        "ratingKey": "102",
+                                        "parentRatingKey": "201",
+                                        "Media": [{"Part": [{"file": "/music/vk/Boris Brejcha/Stay Close - Single/02 - Boris Brejcha - Satellite.mp3"}]}],
+                                    },
+                                ]
+                            }
+                        },
+                    )
+                if url.endswith("/library/metadata/201"):
+                    return _FakeResp(
+                        200,
+                        {
+                            "MediaContainer": {
+                                "Metadata": [{"Collection": [{"tag": "Favorites"}]}]
+                            }
+                        },
+                    )
+                if url.endswith("/playlists"):
+                    return _FakeResp(200, {"MediaContainer": {"Metadata": []}})
+                return _FakeResp(404, {})
+
+            def put(self, url, params=None, headers=None):
+                self.puts.append((url, params))
+                return _FakeResp(200, {})
+
+            def post(self, url, params=None, headers=None):
+                self.posts.append((url, params))
+                return _FakeResp(200, {"MediaContainer": {"Metadata": [{"ratingKey": "900"}]}})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            vk_root = Path(tmp) / "vk"
+            album_dir = vk_root / "Boris Brejcha" / "Stay Close - Single"
+            album_dir.mkdir(parents=True)
+            cfg = sync_mod.SyncConfig(
+                vk_service_token="tok",
+                vk_api_version="5.199",
+                public_targets=["-1"],
+                vk_proxy_url="",
+                music_path=Path(tmp),
+                vk_subdir="vk",
+                plex_url="http://127.0.0.1:32400",
+                plex_token="ptok",
+                plex_vk_section_id="7",
+                plex_vk_mount_path="/music/vk",
+                rclone_rc_url="",
+                data_dir=Path(tmp),
+                interval_seconds=1800,
+                max_tracks_per_run=20,
+                min_duration_sec=60,
+                max_duration_sec=1500,
+                posts_per_public=20,
+                plex_auto_categorize=True,
+                plex_collection_single="Синглы",
+                plex_playlist_single="Новые синглы",
+                plex_tag_mood_from_genre=True,
+            )
+            fake_plex = _FakePlexClient()
+            info = sync_mod.ReleaseInfo(
+                album_dir=album_dir,
+                album="Stay Close - Single",
+                release_type="single",
+                genres=["Techno"],
+                label="Fckng Serious",
+                track_filenames={"01 - Boris Brejcha - Stay Close.mp3", "02 - Boris Brejcha - Satellite.mp3"},
+            )
+            done = sync_mod._apply_plex_categorization(
+                cfg,
+                {album_dir: info},
+                poll_delays=(0.0,),
+                client=fake_plex,
+            )
+            self.assertEqual(done, 1)
+            self.assertEqual(len(fake_plex.puts), 1)
+            put_params = fake_plex.puts[0][1]
+            self.assertEqual(put_params["collection[0].tag.tag"], "Favorites")
+            self.assertEqual(put_params["collection[1].tag.tag"], "Синглы")
+            self.assertEqual(put_params["collection.locked"], "1")
+            self.assertEqual(put_params["style[0].tag.tag"], "Techno")
+            self.assertEqual(put_params["label[0].tag.tag"], "Fckng Serious")
+            self.assertEqual(put_params["mood[0].tag.tag"], "Techno")
+            self.assertEqual(len(fake_plex.posts), 1)
+            self.assertEqual(fake_plex.posts[0][1]["title"], "Новые синглы")
+            self.assertIn("101,102", fake_plex.posts[0][1]["uri"])
+
 
 if __name__ == "__main__":
     unittest.main()
