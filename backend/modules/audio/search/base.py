@@ -195,6 +195,14 @@ def build_mixcloud_query_variants(
     return variants[:3]
 
 
+def _extract_episode_numbers(text: str) -> set[str]:
+    """Extract non-year numeric identifiers (2-4 digits, e.g. episode numbers like 228 or 040)."""
+    cleaned = re.sub(r"\b20\d{2}-\d{2}-\d{2}\b", " ", text or "")
+    cleaned = re.sub(r"\b20\d{2}\b", " ", cleaned)
+    nums = re.findall(r"(?<![a-z0-9])\d{2,4}(?![a-z0-9])", cleaned.lower())
+    return {n.lstrip("0") or "0" for n in nums}
+
+
 def score_audio_candidate(
     query: str,
     candidate_title: str,
@@ -207,21 +215,36 @@ def score_audio_candidate(
 ) -> float:
     """Score how closely an external search hit matches the target DJ set.
 
-    Combines token overlap, performer match, year/date match, and duration
-    similarity (penalizing short single tracks when searching for DJ sets).
+    Combines token overlap, performer match, episode-number check, year/date
+    match, and duration similarity (heavily penalizing wrong DJs, wrong episode
+    numbers, short single tracks, and half-length/truncated mixes).
     """
     q_tokens = tokenize(query)
     if not q_tokens:
         return 0.0
-    c_tokens = tokenize(f"{candidate_title} {uploader}")
+    cand_text = f"{candidate_title} {uploader}"
+    c_tokens = tokenize(cand_text)
     if not c_tokens:
         return 0.0
 
     score = (len(q_tokens & c_tokens) / len(q_tokens)) * 70.0
     if performer:
-        p_tokens = tokenize(performer)
-        if p_tokens and (p_tokens & c_tokens):
-            score += 12.0 * (len(p_tokens & c_tokens) / len(p_tokens))
+        p_tokens = tokenize(performer) - {"various", "artists"}
+        if p_tokens:
+            overlap = p_tokens & c_tokens
+            if overlap:
+                score += 12.0 * (len(overlap) / len(p_tokens))
+            else:
+                # Reject/heavily penalize another DJ's set at the same festival/stage.
+                score -= 45.0
+
+    q_episodes = _extract_episode_numbers(query)
+    if q_episodes:
+        c_episodes = _extract_episode_numbers(cand_text)
+        if not (q_episodes & c_episodes):
+            # Reject/heavily penalize wrong episode of the same radio show (e.g. #225 vs #228).
+            score -= 45.0
+
     if target_date:
         year_m = re.search(r"(20\d{2})", target_date)
         if year_m and year_m.group(1) in candidate_title:
@@ -237,8 +260,9 @@ def score_audio_candidate(
                 score += 18.0
             elif ratio >= 0.65:
                 score += 10.0
-            elif candidate_duration_s < 600:
-                score -= 25.0
+            else:
+                # Heavily penalize truncated/wrong-length mixes (e.g. 30m clip for a 60m set).
+                score -= 45.0
         else:
             if candidate_duration_s >= 1500:
                 score += 12.0
