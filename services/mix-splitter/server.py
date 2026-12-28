@@ -1201,7 +1201,7 @@ def list_media(x_splitter_token: str | None = Header(default=None)) -> dict[str,
                     "manual_job_id": str(mc.get("job_id") or "") if isinstance(mc, dict) else "",
                 }
             )
-            if len(files) >= 500:
+            if len(files) >= 5000:
                 return {"files": files, "items": items}
     return {"files": files, "items": items}
 
