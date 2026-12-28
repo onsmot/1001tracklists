@@ -323,7 +323,7 @@ def _save_upload(upload: UploadFile, job_dir: Path) -> Path:
 def _build_tracks_zip(tracks_dir: Path, zip_path: Path) -> None:
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_STORED) as zf:
         for f in sorted(tracks_dir.iterdir()):
-            if f.is_file() and f.suffix.lower() == ".mp3":
+            if f.is_file() and f.suffix.lower() in {".mp3", ".m4a"}:
                 zf.write(f, arcname=f.name)
 
 

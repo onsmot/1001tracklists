@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import math
 import subprocess
 import sys
@@ -328,6 +329,46 @@ class MixSplitterTests(unittest.TestCase):
         parsed = ms.parse_tracklist_text(tl)
         self.assertEqual(len(parsed), 4)
         self.assertEqual([e.artist for e in parsed], ["Curbi", "W/O You", "Artist w/ Guest", "Vluarr"])
+
+    def test_cut_tracks_m4a_stream_copy_and_tags(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "mix.m4a"
+            subprocess.run(
+                [
+                    "ffmpeg", "-v", "error", "-y",
+                    "-f", "lavfi", "-i", "sine=frequency=440:duration=6",
+                    "-c:a", "aac", "-b:a", "128k",
+                    str(src),
+                ],
+                check=True,
+                timeout=30,
+            )
+            segs = [
+                ms.SplitSegment(1, "Carista", "Track One", 0.0, 3.0, 1.0, "test"),
+                ms.SplitSegment(2, "Solomun", "Track Two", 3.0, 6.0, 1.0, "test"),
+            ]
+            out_dir = Path(tmp) / "cuts"
+            updated = ms.cut_tracks(src, segs, out_dir, mix_title="The Lot Radio", stream_copy=True)
+            self.assertEqual(len(updated), 2)
+            self.assertTrue(all(s.output_file.endswith(".m4a") for s in updated))
+            first = out_dir / updated[0].output_file
+            self.assertTrue(first.is_file())
+            probe = json.loads(
+                subprocess.check_output(
+                    [
+                        "ffprobe", "-v", "error",
+                        "-show_entries", "format_tags=title,artist,album:stream=codec_name",
+                        "-of", "json", str(first),
+                    ],
+                    text=True,
+                    timeout=15,
+                )
+            )
+            self.assertEqual(probe["streams"][0]["codec_name"], "aac")
+            tags = {k.lower(): v for k, v in (probe.get("format", {}).get("tags") or {}).items()}
+            self.assertEqual(tags.get("artist"), "Carista")
+            self.assertEqual(tags.get("title"), "Track One")
+            self.assertEqual(tags.get("album"), "The Lot Radio")
 
 
 if __name__ == "__main__":

@@ -2568,9 +2568,13 @@ def cut_tracks(
     out_resolved.mkdir(parents=True, exist_ok=True)
     updated: list[SplitSegment] = []
     total = len(tracks)
+    src_ext = audio_path.suffix.lower()
+    copy_m4a = bool(stream_copy and src_ext == ".m4a")
+    copy_mp3 = bool(stream_copy and src_ext == ".mp3")
+    out_ext = ".m4a" if copy_m4a else ".mp3"
     for seg in tracks:
         base = sanitize_filename(f"{seg.artist} - {seg.title}", fallback=f"Track {seg.index}")
-        dest = (out_resolved / f"{seg.index:02d} - {base}.mp3").resolve()
+        dest = (out_resolved / f"{seg.index:02d} - {base}{out_ext}").resolve()
         if not dest.is_relative_to(out_resolved):
             raise ValueError(f"Refusing to write outside output dir: {dest}")
         dur = max(0.5, seg.end_sec - seg.start_sec)
@@ -2581,15 +2585,29 @@ def cut_tracks(
             "-t", f"{dur:.3f}",
             "-i", str(audio_path),
         ]
-        if stream_copy and audio_path.suffix.lower() == ".mp3":
+        if copy_mp3:
             cmd.extend(["-vn", "-c", "copy", str(dest)])
+        elif copy_m4a:
+            cmd.extend(
+                [
+                    "-vn",
+                    "-c", "copy",
+                    "-movflags", "+faststart",
+                    "-metadata", f"title={seg.title}",
+                    "-metadata", f"artist={seg.artist}",
+                    "-metadata", f"album={mix_title}",
+                    "-metadata", f"track={seg.index}/{total}",
+                    str(dest),
+                ]
+            )
         else:
             cmd.extend(["-vn", "-acodec", "libmp3lame", "-b:a", "320k", str(dest)])
         proc = subprocess.run(cmd, capture_output=True, check=False, timeout=180)
         if proc.returncode != 0:
             err = proc.stderr.decode("utf-8", errors="ignore").strip()
             raise RuntimeError(f"ffmpeg cut failed for track {seg.index}: {err}")
-        _write_cut_id3_tags(dest, seg, mix_title, total)
+        if out_ext == ".mp3":
+            _write_cut_id3_tags(dest, seg, mix_title, total)
         updated.append(
             SplitSegment(
                 index=seg.index,
