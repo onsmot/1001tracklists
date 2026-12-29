@@ -9,11 +9,16 @@ services:
       MIX_SPLITTER_DATA_DIR: /data
       MIX_SPLITTER_MEDIA_DIR: /media
       MIX_SPLITTER_MAX_UPLOAD_MB: "500"
+      PLEX_URL: ${PLEX_URL:-}
+      PLEX_TOKEN: ${PLEX_TOKEN:-}
+      PLEX_SETS_SECTION_ID: ${PLEX_SETS_SECTION_ID:-}
+      PLEX_SETS_MOUNT_PATH: ${PLEX_SETS_MOUNT_PATH:-/music/sets}
+      RCLONE_RC_URL: ${RCLONE_RC_URL:-}
       # MIX_SPLITTER_TOKEN: "change-me-if-exposed"
     volumes:
       - mix_splitter_data:/data
-      # Read-only mount for local test sets (for example /mnt/teldrive-music/sets):
-      - ${MIX_MEDIA_DIR:-./media}:/media:ro
+      # Read-write mount for local sets (for example /mnt/teldrive-music/sets) so Send to Plex can add sliced tracks:
+      - ${MIX_MEDIA_DIR:-./media}:/media:rw,rslave
     restart: unless-stopped
 
 volumes:

@@ -2588,19 +2588,46 @@ def format_cue_sheet(
     return "\n".join(lines) + "\n"
 
 
-def _write_cut_id3_tags(mp3_path: Path, seg: SplitSegment, album: str, total: int) -> None:
+def _write_cut_id3_tags(
+    mp3_path: Path,
+    seg: SplitSegment,
+    album: str,
+    total: int,
+    *,
+    album_artist: str = "",
+    cover_bytes: bytes | None = None,
+    cover_mime: str = "image/jpeg",
+) -> None:
     try:
-        from mutagen.id3 import ID3, ID3NoHeaderError, TALB, TIT2, TPE1, TRCK  # type: ignore
+        from mutagen.id3 import APIC, ID3, ID3NoHeaderError, TALB, TIT2, TPE1, TPE2, TRCK  # type: ignore
     except Exception:
         return
     try:
         tags = ID3(str(mp3_path))
     except ID3NoHeaderError:
         tags = ID3()
+    tags.delall("TIT2")
+    tags.delall("TPE1")
+    tags.delall("TALB")
+    tags.delall("TRCK")
     tags.add(TIT2(encoding=3, text=seg.title))
     tags.add(TPE1(encoding=3, text=seg.artist))
+    if album_artist:
+        tags.delall("TPE2")
+        tags.add(TPE2(encoding=3, text=album_artist))
     tags.add(TALB(encoding=3, text=album))
     tags.add(TRCK(encoding=3, text=f"{seg.index}/{total}"))
+    if cover_bytes:
+        tags.delall("APIC")
+        tags.add(
+            APIC(
+                encoding=3,
+                mime=cover_mime or "image/jpeg",
+                type=3,
+                desc="Cover",
+                data=cover_bytes,
+            )
+        )
     tags.save(str(mp3_path), v2_version=3)
 
 
@@ -2611,15 +2638,19 @@ def cut_tracks(
     *,
     mix_title: str = "DJ Mix",
     stream_copy: bool = True,
+    force_mp3: bool = False,
+    album_artist: str = "",
+    cover_bytes: bytes | None = None,
+    cover_mime: str = "image/jpeg",
     ffmpeg_bin: str = "ffmpeg",
 ) -> list[SplitSegment]:
-    """Slice ``audio_path`` into numbered MP3 files inside ``out_dir``."""
+    """Slice ``audio_path`` into numbered audio files inside ``out_dir``."""
     out_resolved = out_dir.resolve()
     out_resolved.mkdir(parents=True, exist_ok=True)
     updated: list[SplitSegment] = []
     total = len(tracks)
     src_ext = audio_path.suffix.lower()
-    copy_m4a = bool(stream_copy and src_ext == ".m4a")
+    copy_m4a = bool((not force_mp3) and stream_copy and src_ext == ".m4a")
     copy_mp3 = bool(stream_copy and src_ext == ".mp3")
     out_ext = ".m4a" if copy_m4a else ".mp3"
     for seg in tracks:
@@ -2657,7 +2688,15 @@ def cut_tracks(
             err = proc.stderr.decode("utf-8", errors="ignore").strip()
             raise RuntimeError(f"ffmpeg cut failed for track {seg.index}: {err}")
         if out_ext == ".mp3":
-            _write_cut_id3_tags(dest, seg, mix_title, total)
+            _write_cut_id3_tags(
+                dest,
+                seg,
+                mix_title,
+                total,
+                album_artist=album_artist,
+                cover_bytes=cover_bytes,
+                cover_mime=cover_mime,
+            )
         updated.append(
             SplitSegment(
                 index=seg.index,

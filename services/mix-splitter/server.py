@@ -14,6 +14,8 @@ import tempfile
 import threading
 import time
 import uuid
+import urllib.parse
+import urllib.request
 import zipfile
 from collections.abc import Iterator
 from pathlib import Path
@@ -27,7 +29,9 @@ from splitter import (
     PROFILES,
     TRACKLIST_EXTS,
     SplitSegment,
+    _write_cut_id3_tags,
     analyze_mix,
+    cut_tracks,
     find_exact_transition,
     find_folder_tracklists,
     format_cue_sheet,
@@ -45,6 +49,16 @@ JOBS_DIR = (DATA_DIR / "jobs").resolve()
 AUDIO_CACHE_DIR = (DATA_DIR / "audio_cache").resolve()
 MANUAL_CORRECTIONS_PATH = (DATA_DIR / "manual_corrections.json").resolve()
 MEDIA_DIR = Path(os.environ.get("MIX_SPLITTER_MEDIA_DIR", "/media")).resolve()
+PLEX_SETS_DIR = Path(
+    os.environ.get("MIX_SPLITTER_PLEX_DIR")
+    or os.environ.get("TGDRIVE_SETS_PATH")
+    or str(MEDIA_DIR)
+).resolve()
+PLEX_URL = (os.environ.get("PLEX_URL") or "").strip().rstrip("/")
+PLEX_TOKEN = (os.environ.get("PLEX_TOKEN") or "").strip()
+PLEX_SETS_SECTION_ID = (os.environ.get("PLEX_SETS_SECTION_ID") or "").strip()
+PLEX_SETS_MOUNT_PATH = (os.environ.get("PLEX_SETS_MOUNT_PATH") or "/music/sets").strip().rstrip("/")
+RCLONE_RC_URL = (os.environ.get("RCLONE_RC_URL") or "").strip().rstrip("/")
 AUTH_TOKEN = (os.environ.get("MIX_SPLITTER_TOKEN") or "").strip()
 MAX_UPLOAD_BYTES = max(10, int(os.environ.get("MIX_SPLITTER_MAX_UPLOAD_MB", "500"))) * 1024 * 1024
 AUDIO_CACHE_MAX_BYTES = max(0, int(os.environ.get("MIX_SPLITTER_CACHE_MAX_MB", "1024"))) * 1024 * 1024
@@ -68,6 +82,14 @@ _CACHE_INFLIGHT: set[str] = set()
 _CACHE_UTIME_INTERVAL_SEC = 60.0
 _CACHE_UTIME_LAST: dict[str, float] = {}
 _CORRECTIONS_LOCK = threading.Lock()
+_CUT_LOCK = threading.Lock()
+_MATCH_TOKEN_RE = re.compile(r"[a-z0-9а-яё]+", re.IGNORECASE)
+_COVER_CANDIDATES: tuple[tuple[str, str], ...] = (
+    ("cover.jpg", "image/jpeg"),
+    ("cover.jpeg", "image/jpeg"),
+    ("folder.jpg", "image/jpeg"),
+    ("cover.png", "image/png"),
+)
 _RESULT_META_CACHE_LOCK = threading.Lock()
 _RESULT_META_CACHE: dict[str, tuple[int, str, str]] = {}
 app = FastAPI(title="Mix Splitter (Experimental)", docs_url="/docs", redoc_url=None)
@@ -400,6 +422,10 @@ _TEST_UI_HTML = """<!doctype html>
     .save-btn:hover:not(:disabled) { background: #2ea043; }
     .save-btn.dirty { background: #d29922; color: #0d1117; }
     .save-btn.dirty:hover:not(:disabled) { background: #e3b341; }
+    .action-btn { background: #1f6feb; color: #fff; border: 0; padding: 6px 12px; border-radius: 6px; font-size: 13px; font-weight: 600; cursor: pointer; }
+    .action-btn:hover:not(:disabled) { background: #388bfd; }
+    .action-btn.plex { background: #9e6a03; color: #fff; }
+    .action-btn.plex:hover:not(:disabled) { background: #bb8009; }
     .save-status { font-size: 12px; color: #8b949e; }
     .save-status.dirty { color: #e3b341; }
     .save-status.ok { color: #3fb950; }
@@ -497,6 +523,8 @@ _TEST_UI_HTML = """<!doctype html>
     <div id="links" class="links"></div>
     <div class="inline-bar" style="margin: -6px 0 14px;">
       <button id="btn_save" type="button" class="save-btn" disabled>Сохранить правки</button>
+      <button id="btn_split_mp3" type="button" class="action-btn" disabled>Поделить на MP3</button>
+      <button id="btn_send_plex" type="button" class="action-btn plex" disabled>Отправить в Plex</button>
       <span id="save_status" class="save-status"></span>
     </div>
 
@@ -913,9 +941,14 @@ const renderTimeline = () => {
 
 const updateSaveUi = (msg = '', cls = '') => {
   const btn = document.getElementById('btn_save');
+  const splitBtn = document.getElementById('btn_split_mp3');
+  const plexBtn = document.getElementById('btn_send_plex');
   const st = document.getElementById('save_status');
   if (!btn || !st) return;
-  btn.disabled = !currentResult;
+  const hasJob = Boolean(currentResult);
+  btn.disabled = !hasJob;
+  if (splitBtn) splitBtn.disabled = !hasJob;
+  if (plexBtn) plexBtn.disabled = !hasJob;
   btn.classList.toggle('dirty', hasUnsavedEdits);
   btn.textContent = hasUnsavedEdits ? 'Сохранить правки *' : 'Сохранить правки';
   st.textContent = msg;
@@ -938,31 +971,44 @@ const nudgeStart = (idx, delta) => {
   renderLinksAndExports();
 };
 
+const setActionButtonsBusy = (busy) => {
+  const disabled = busy || !currentResult;
+  for (const id of ['btn_save', 'btn_split_mp3', 'btn_send_plex']) {
+    const el = document.getElementById(id);
+    if (el) el.disabled = disabled;
+  }
+};
+
+const saveCurrentEdits = async () => {
+  if (!currentResult) return false;
+  const resp = await fetch(`/api/jobs/${currentResult.job_id}/save`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      tracks: currentResult.tracks.map((tr) => ({
+        index: tr.index,
+        start_sec: tr.start_sec,
+        end_sec: tr.end_sec,
+      })),
+    }),
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) throw new Error(formatErrDetail(data.detail, resp.status));
+  if (Array.isArray(data.tracks)) currentResult.tracks = data.tracks;
+  hasUnsavedEdits = false;
+  renderTimeline();
+  renderTable();
+  renderLinksAndExports();
+  return data;
+};
+
 document.getElementById('btn_save').addEventListener('click', async () => {
   if (!currentResult) return;
-  const btn = document.getElementById('btn_save');
-  btn.disabled = true;
+  setActionButtonsBusy(true);
   updateSaveUi('Сохраняю...', '');
   try {
-    const resp = await fetch(`/api/jobs/${currentResult.job_id}/save`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        tracks: currentResult.tracks.map((tr) => ({
-          index: tr.index,
-          start_sec: tr.start_sec,
-          end_sec: tr.end_sec,
-        })),
-      }),
-    });
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) throw new Error(formatErrDetail(data.detail, resp.status));
-    if (Array.isArray(data.tracks)) currentResult.tracks = data.tracks;
-    hasUnsavedEdits = false;
-    renderTimeline();
-    renderTable();
-    renderLinksAndExports();
-    const total = Number(data.manual_corrections_count || 0);
+    const data = await saveCurrentEdits();
+    const total = Number((data && data.manual_corrections_count) || 0);
     updateSaveUi(
       total > 0
         ? `Сохранено в result.json / tracklist.txt / mix.cue · ручных миксов: ${total}`
@@ -973,7 +1019,56 @@ document.getElementById('btn_save').addEventListener('click', async () => {
   } catch (e) {
     updateSaveUi('Ошибка сохранения: ' + (e.message || String(e)), 'err');
   } finally {
-    btn.disabled = !currentResult;
+    setActionButtonsBusy(false);
+  }
+});
+
+document.getElementById('btn_split_mp3').addEventListener('click', async () => {
+  if (!currentResult) return;
+  setActionButtonsBusy(true);
+  try {
+    if (hasUnsavedEdits) {
+      updateSaveUi('Сохраняю правки перед нарезкой...', '');
+      await saveCurrentEdits();
+    }
+    updateSaveUi('Режу сет на MP3...', '');
+    const resp = await fetch(`/api/jobs/${currentResult.job_id}/split-mp3`, { method: 'POST' });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(formatErrDetail(data.detail, resp.status));
+    if (Array.isArray(data.tracks)) currentResult.tracks = data.tracks;
+    currentResult.has_zip = Boolean(data.has_zip);
+    renderLinksAndExports();
+    const note = data.reused ? ' (готовый кэш)' : '';
+    updateSaveUi(`Нарезано ${data.track_count} MP3${note} — доступна ссылка «Скачать MP3 (ZIP)»`, 'ok');
+  } catch (e) {
+    updateSaveUi('Ошибка нарезки MP3: ' + (e.message || String(e)), 'err');
+  } finally {
+    setActionButtonsBusy(false);
+  }
+});
+
+document.getElementById('btn_send_plex').addEventListener('click', async () => {
+  if (!currentResult) return;
+  setActionButtonsBusy(true);
+  try {
+    if (hasUnsavedEdits) {
+      updateSaveUi('Сохраняю правки перед отправкой в Plex...', '');
+      await saveCurrentEdits();
+    }
+    updateSaveUi('Нарезаю MP3, ищу папку сета и обновляю Plex...', '');
+    const resp = await fetch(`/api/jobs/${currentResult.job_id}/send-to-plex`, { method: 'POST' });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(formatErrDetail(data.detail, resp.status));
+    if (Array.isArray(data.tracks)) currentResult.tracks = data.tracks;
+    currentResult.has_zip = Boolean(data.has_zip);
+    renderLinksAndExports();
+    const target = data.rel_dir || data.target_dir || '';
+    const refNote = data.plex_refreshed ? 'Plex обновлён' : (data.warning || 'требуется скан Plex');
+    updateSaveUi(`В Plex добавлено ${data.copied_count} MP3 → ${target} (${refNote})`, data.plex_refreshed ? 'ok' : '');
+  } catch (e) {
+    updateSaveUi('Ошибка отправки в Plex: ' + (e.message || String(e)), 'err');
+  } finally {
+    setActionButtonsBusy(false);
   }
 });
 
@@ -1493,6 +1588,21 @@ def get_job_result(
     return JSONResponse(json.loads(res_path.read_text(encoding="utf-8")))
 
 
+def _resolve_job_audio_path(job_dir: Path, media_rel: str, source_file: str) -> Path:
+    if media_rel:
+        return _safe_media_path(media_rel)
+    if source_file and Path(source_file).name == source_file:
+        audio_path = (job_dir / source_file).resolve()
+        if (
+            not audio_path.is_relative_to(job_dir)
+            or not audio_path.is_file()
+            or audio_path.suffix.lower() not in ALLOWED_EXTS
+        ):
+            raise HTTPException(status_code=404, detail="Uploaded audio not found")
+        return audio_path
+    raise HTTPException(status_code=404, detail="Audio source unavailable")
+
+
 @app.get("/api/jobs/{job_id}/audio")
 def stream_job_audio(
     job_id: str,
@@ -1503,19 +1613,8 @@ def stream_job_audio(
     _check_auth(x_splitter_token)
     job_dir, res_path = _resolve_job_result_path(job_id)
     media_rel, source_file = _read_job_audio_meta(job_id, res_path)
-
-    if media_rel:
-        audio_path = _get_or_warm_cached_audio(_safe_media_path(media_rel))
-    elif source_file and Path(source_file).name == source_file:
-        audio_path = (job_dir / source_file).resolve()
-        if (
-            not audio_path.is_relative_to(job_dir)
-            or not audio_path.is_file()
-            or audio_path.suffix.lower() not in ALLOWED_EXTS
-        ):
-            raise HTTPException(status_code=404, detail="Uploaded audio not found")
-    else:
-        raise HTTPException(status_code=404, detail="Audio source unavailable")
+    raw_path = _resolve_job_audio_path(job_dir, media_rel, source_file)
+    audio_path = _get_or_warm_cached_audio(raw_path) if media_rel else raw_path
     return _stream_audio_range(audio_path, range_header, if_none_match=if_none_match)
 
 
@@ -1720,4 +1819,382 @@ def list_manual_corrections(
     corrections = _load_manual_corrections()
     items = list(corrections.values())
     return JSONResponse({"count": len(items), "items": items})
+
+
+def _atomic_copy_file(src: Path, dst: Path) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{dst.name}.", dir=str(dst.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as out_fh, src.open("rb") as in_fh:
+            shutil.copyfileobj(in_fh, out_fh, length=1024 * 1024)
+        os.replace(tmp_path, dst)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _build_segments_from_result(data: dict[str, Any]) -> list[SplitSegment]:
+    raw_tracks = data.get("tracks") or []
+    segments: list[SplitSegment] = []
+    for idx, tr in enumerate(raw_tracks, start=1):
+        if not isinstance(tr, dict):
+            continue
+        start_sec = max(0.0, float(tr.get("start_sec") or 0.0))
+        end_sec = max(start_sec + 0.5, float(tr.get("end_sec") or (start_sec + 0.5)))
+        segments.append(
+            SplitSegment(
+                index=int(tr.get("index") or idx),
+                artist=str(tr.get("artist") or "Unknown Artist"),
+                title=str(tr.get("title") or "Untitled"),
+                start_sec=start_sec,
+                end_sec=end_sec,
+                confidence=float(tr.get("confidence") or 0.0),
+                source=str(tr.get("source") or "split"),
+                output_file=str(tr.get("output_file") or ""),
+            )
+        )
+    if not segments:
+        raise HTTPException(status_code=400, detail="No tracks found in job result")
+    return segments
+
+
+def _tracks_cut_signature(segments: list[SplitSegment]) -> str:
+    payload = [
+        [seg.index, seg.artist, seg.title, round(seg.start_sec, 3), round(seg.end_sec, 3)]
+        for seg in segments
+    ]
+    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha1(raw).hexdigest()[:20]
+
+
+def _build_lrc_content(segments: list[SplitSegment]) -> str:
+    lines: list[str] = []
+    for seg in segments:
+        sec = max(0, int(seg.start_sec))
+        lines.append(f"[{sec // 60:02d}:{sec % 60:02d}.00] {seg.index:02d}. {seg.artist} - {seg.title}")
+    return ("\n".join(lines) + "\n") if lines else ""
+
+
+def _norm_match_tokens(text: str) -> set[str]:
+    return {tok.lower() for tok in _MATCH_TOKEN_RE.findall(text or "") if len(tok) >= 2}
+
+
+def _find_plex_set_folder(data: dict[str, Any]) -> Path | None:
+    """Locate the existing set album folder inside ``PLEX_SETS_DIR``."""
+    if not PLEX_SETS_DIR.is_dir():
+        return None
+    media_rel = str(data.get("media_rel") or "").strip()
+    if media_rel:
+        candidate = (PLEX_SETS_DIR / media_rel).resolve()
+        if candidate.is_relative_to(PLEX_SETS_DIR):
+            folder = candidate.parent if candidate.parent != PLEX_SETS_DIR else None
+            if folder is not None and folder.is_dir():
+                return folder
+
+    input_name = str(data.get("input_name") or data.get("source_file") or "").strip()
+    query_tokens = _norm_match_tokens(Path(input_name).stem)
+    if not query_tokens:
+        return None
+    best_dir: Path | None = None
+    best_score = 0.0
+    for root, dirs, names in os.walk(PLEX_SETS_DIR):
+        root_path = Path(root)
+        try:
+            depth = len(root_path.relative_to(PLEX_SETS_DIR).parts)
+        except ValueError:
+            continue
+        if depth >= 4:
+            dirs[:] = []
+        if depth == 0:
+            continue
+        dirs.sort()
+        folder_tokens = _norm_match_tokens(f"{root_path.parent.name} {root_path.name}")
+        audio_names = [n for n in names if Path(n).suffix.lower() in ALLOWED_EXTS]
+        if not audio_names:
+            continue
+        for fname in audio_names:
+            cand_tokens = folder_tokens | _norm_match_tokens(Path(fname).stem)
+            if not cand_tokens:
+                continue
+            inter = len(query_tokens & cand_tokens)
+            score = inter / max(1, min(len(query_tokens), len(cand_tokens)))
+            if score > best_score:
+                best_score = score
+                best_dir = root_path.resolve()
+    if best_dir is not None and best_score >= 0.7 and best_dir.is_relative_to(PLEX_SETS_DIR):
+        return best_dir
+    return None
+
+
+def _read_album_cover(album_dir: Path) -> tuple[bytes | None, str]:
+    for name, mime in _COVER_CANDIDATES:
+        candidate = album_dir / name
+        if candidate.is_file():
+            try:
+                raw = candidate.read_bytes()
+                if raw:
+                    return raw, mime
+            except OSError:
+                continue
+    return None, "image/jpeg"
+
+
+def _refresh_rclone_and_plex(album_dir: Path) -> tuple[bool, bool, str]:
+    rclone_ok = False
+    plex_ok = False
+    warnings: list[str] = []
+    if RCLONE_RC_URL:
+        try:
+            rel_dir = PLEX_SETS_MOUNT_PATH.strip("/").split("/")[-1] or "sets"
+            req = urllib.request.Request(
+                f"{RCLONE_RC_URL}/vfs/refresh",
+                data=json.dumps({"dir": rel_dir, "recursive": "true"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=10.0) as resp:
+                rclone_ok = resp.status < 400
+                if not rclone_ok:
+                    warnings.append(f"rclone HTTP {resp.status}")
+        except Exception as exc:
+            logger.warning("rclone vfs/refresh failed: %s", exc)
+            warnings.append("rclone refresh недоступен")
+
+    if PLEX_URL and PLEX_TOKEN and PLEX_SETS_SECTION_ID:
+        params: dict[str, str] = {"X-Plex-Token": PLEX_TOKEN}
+        try:
+            rel = album_dir.resolve().relative_to(PLEX_SETS_DIR)
+            params["path"] = f"{PLEX_SETS_MOUNT_PATH}/{rel.as_posix()}"
+        except ValueError:
+            pass
+        url = (
+            f"{PLEX_URL}/library/sections/{PLEX_SETS_SECTION_ID}/refresh?"
+            f"{urllib.parse.urlencode(params)}"
+        )
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, method="GET"), timeout=15.0) as resp:
+                plex_ok = resp.status < 400
+                if not plex_ok:
+                    warnings.append(f"Plex HTTP {resp.status}")
+        except Exception as exc:
+            logger.warning("Plex refresh failed: %s", exc)
+            warnings.append("Plex refresh недоступен")
+    else:
+        warnings.append("PLEX_URL/PLEX_TOKEN/PLEX_SETS_SECTION_ID не заданы")
+    return rclone_ok, plex_ok, "; ".join(warnings)
+
+
+def _cut_job_to_mp3(job_id: str, *, force: bool = False) -> dict[str, Any]:
+    job_dir, res_path = _resolve_job_result_path(job_id)
+    with _CUT_LOCK:
+        data = json.loads(res_path.read_text(encoding="utf-8"))
+        segments = _build_segments_from_result(data)
+        sig = _tracks_cut_signature(segments)
+        tracks_dir = job_dir / "tracks"
+        zip_path = job_dir / "tracks.zip"
+        existing_mp3 = sorted(tracks_dir.glob("*.mp3")) if tracks_dir.is_dir() else []
+        if (
+            not force
+            and data.get("tracks_cut_sig") == sig
+            and len(existing_mp3) == len(segments)
+            and zip_path.is_file()
+            and zip_path.stat().st_size > 0
+        ):
+            return {
+                "ok": True,
+                "job_id": job_id,
+                "track_count": len(existing_mp3),
+                "mp3_files": [p.name for p in existing_mp3],
+                "zip_bytes": zip_path.stat().st_size,
+                "has_zip": True,
+                "reused": True,
+                "tracks": data.get("tracks") or [],
+            }
+
+        media_rel = str(data.get("media_rel") or "").strip()
+        source_file = str(data.get("source_file") or "").strip()
+        raw_audio = _resolve_job_audio_path(job_dir, media_rel, source_file)
+        work_audio = _cache_audio_file(raw_audio) if media_rel else raw_audio
+        audio_name = str(data.get("input_name") or raw_audio.name)
+        mix_title = Path(audio_name).stem or "DJ Mix"
+
+        tmp_tracks_dir = job_dir / f".tracks_tmp_{uuid.uuid4().hex[:8]}"
+        try:
+            cut_segs = cut_tracks(
+                work_audio,
+                segments,
+                tmp_tracks_dir,
+                mix_title=mix_title,
+                stream_copy=True,
+                force_mp3=True,
+            )
+            if tracks_dir.exists():
+                shutil.rmtree(tracks_dir, ignore_errors=True)
+            os.replace(tmp_tracks_dir, tracks_dir)
+        except Exception:
+            shutil.rmtree(tmp_tracks_dir, ignore_errors=True)
+            raise
+
+        _build_tracks_zip(tracks_dir, zip_path)
+        has_zip = zip_path.is_file() and zip_path.stat().st_size > 0
+        updated_tracks: list[dict[str, Any]] = []
+        raw_tracks = data.get("tracks") or []
+        for idx, seg in enumerate(cut_segs):
+            base = dict(raw_tracks[idx]) if idx < len(raw_tracks) and isinstance(raw_tracks[idx], dict) else {}
+            base["output_file"] = seg.output_file
+            updated_tracks.append(base)
+        data["tracks"] = updated_tracks
+        data["has_zip"] = has_zip
+        data["tracks_cut_sig"] = sig
+        _atomic_write_text(res_path, json.dumps(data, ensure_ascii=False, indent=2))
+        mp3_files = sorted(p.name for p in tracks_dir.glob("*.mp3"))
+        logger.info("[mix-splitter:%s] CUT %d MP3 tracks", job_id, len(mp3_files))
+        return {
+            "ok": True,
+            "job_id": job_id,
+            "track_count": len(mp3_files),
+            "mp3_files": mp3_files,
+            "zip_bytes": zip_path.stat().st_size if has_zip else 0,
+            "has_zip": has_zip,
+            "reused": False,
+            "tracks": updated_tracks,
+        }
+
+
+def _publish_cut_mp3_to_plex(job_id: str) -> dict[str, Any]:
+    job_dir, res_path = _resolve_job_result_path(job_id)
+    data = json.loads(res_path.read_text(encoding="utf-8"))
+    album_dir = _find_plex_set_folder(data)
+    if album_dir is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Папка сета не найдена в библиотеке Plex (/media). Откройте сет из /media или проверьте MIX_MEDIA_DIR.",
+        )
+
+    cut_res = _cut_job_to_mp3(job_id, force=False)
+    data = json.loads(res_path.read_text(encoding="utf-8"))
+    segments = _build_segments_from_result(data)
+    tracks_dir = job_dir / "tracks"
+    total = len(segments)
+    album_title = album_dir.name
+    album_artist = album_dir.parent.name if album_dir.parent != PLEX_SETS_DIR else "Various Artists"
+    cover_bytes, cover_mime = _read_album_cover(album_dir)
+
+    copied_names: list[str] = []
+    try:
+        for seg in segments:
+            src_name = seg.output_file
+            if not src_name or Path(src_name).name != src_name:
+                continue
+            src = (tracks_dir / src_name).resolve()
+            if not src.is_relative_to(tracks_dir) or not src.is_file():
+                continue
+            dst = (album_dir / src_name).resolve()
+            if not dst.is_relative_to(album_dir):
+                continue
+            fd, tmp_name = tempfile.mkstemp(prefix=f".{dst.name}.", dir=str(album_dir))
+            tmp_path = Path(tmp_name)
+            try:
+                with os.fdopen(fd, "wb") as out_fh, src.open("rb") as in_fh:
+                    shutil.copyfileobj(in_fh, out_fh, length=1024 * 1024)
+                _write_cut_id3_tags(
+                    tmp_path,
+                    seg,
+                    album_title,
+                    total,
+                    album_artist=album_artist,
+                    cover_bytes=cover_bytes,
+                    cover_mime=cover_mime,
+                )
+                os.replace(tmp_path, dst)
+            except Exception:
+                tmp_path.unlink(missing_ok=True)
+                raise
+            copied_names.append(dst.name)
+
+        audio_name = str(data.get("input_name") or "mix.mp3")
+        txt_text = format_tracklist_txt(segments)
+        cue_text = format_cue_sheet(segments, audio_filename=audio_name, mix_title=album_title)
+        lrc_text = _build_lrc_content(segments)
+        _atomic_write_text(album_dir / "tracklist.txt", txt_text)
+        _atomic_write_text(album_dir / "mix.cue", cue_text)
+        if lrc_text:
+            _atomic_write_text(album_dir / f"{Path(audio_name).stem}.lrc", lrc_text)
+    except OSError as exc:
+        logger.warning("[mix-splitter:%s] Failed writing to Plex dir %s: %s", job_id, album_dir, exc)
+        raise HTTPException(
+            status_code=409,
+            detail=f"Нет прав на запись в папку сета ({album_dir}). Убедитесь, что /media примонтирован как :rw,rslave.",
+        ) from exc
+
+    if not copied_names:
+        raise HTTPException(status_code=500, detail="Не удалось подготовить нарезанные MP3-файлы.")
+
+    rclone_ok, plex_ok, warning = _refresh_rclone_and_plex(album_dir)
+    try:
+        rel_dir = album_dir.resolve().relative_to(PLEX_SETS_DIR).as_posix()
+    except ValueError:
+        rel_dir = album_dir.name
+    published_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    data["plex_published_at"] = published_at
+    data["plex_target_dir"] = str(album_dir)
+    data["plex_files_count"] = len(copied_names)
+    data["plex_refreshed"] = plex_ok
+    _atomic_write_text(res_path, json.dumps(data, ensure_ascii=False, indent=2))
+    logger.info(
+        "[mix-splitter:%s] PUBLISHED %d MP3 tracks to Plex dir=%s rclone=%s plex=%s",
+        job_id,
+        len(copied_names),
+        rel_dir,
+        rclone_ok,
+        plex_ok,
+    )
+    return {
+        "ok": True,
+        "job_id": job_id,
+        "target_dir": str(album_dir),
+        "rel_dir": rel_dir,
+        "copied_count": len(copied_names),
+        "files": copied_names,
+        "rclone_refreshed": rclone_ok,
+        "plex_refreshed": plex_ok,
+        "warning": warning,
+        "reused_cut": cut_res["reused"],
+        "has_zip": cut_res["has_zip"],
+        "tracks": cut_res["tracks"],
+    }
+
+
+@app.post("/api/jobs/{job_id}/split-mp3")
+def split_job_mp3(
+    job_id: str,
+    force: bool = Query(default=False),
+    x_splitter_token: str | None = Header(default=None),
+) -> JSONResponse:
+    """Slice a job's mix into MP3 tracks using the latest saved boundaries and build tracks.zip."""
+    _check_auth(x_splitter_token)
+    try:
+        return JSONResponse(_cut_job_to_mp3(job_id, force=force))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("[mix-splitter:%s] split-mp3 failed: %s", job_id, exc)
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.post("/api/jobs/{job_id}/send-to-plex")
+def send_job_to_plex(
+    job_id: str,
+    x_splitter_token: str | None = Header(default=None),
+) -> JSONResponse:
+    """Cut the job into MP3s, find the set's Plex album folder, add tracks + sidecars, and refresh Plex."""
+    _check_auth(x_splitter_token)
+    try:
+        return JSONResponse(_publish_cut_mp3_to_plex(job_id))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("[mix-splitter:%s] send-to-plex failed: %s", job_id, exc)
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
 

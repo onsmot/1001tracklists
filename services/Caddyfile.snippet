@@ -27,3 +27,26 @@ setcast.duckdns.org {
         reverse_proxy 127.0.0.1:8000
     }
 }
+
+plex.setcast.duckdns.org {
+    reverse_proxy 127.0.0.1:32400 {
+        flush_interval -1
+    }
+}
+
+tgdrive.setcast.duckdns.org {
+    reverse_proxy 127.0.0.1:8080 {
+        flush_interval -1
+    }
+}
+
+splitter.setcast.duckdns.org {
+    # Required while MIX_SPLITTER_TOKEN is unset: generate hash via `caddy hash-password`
+    basic_auth {
+        admin $2a$14$REPLACE_WITH_HASH
+    }
+    reverse_proxy 127.0.0.1:8210 {
+        flush_interval -1
+    }
+}
+

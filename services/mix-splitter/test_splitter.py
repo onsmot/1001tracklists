@@ -370,6 +370,185 @@ class MixSplitterTests(unittest.TestCase):
             self.assertEqual(tags.get("title"), "Track One")
             self.assertEqual(tags.get("album"), "The Lot Radio")
 
+    def test_force_mp3_and_send_to_plex_helpers(self) -> None:
+        import os
+        import types
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data_dir = root / "data"
+            media_dir = root / "sets"
+            album_dir = media_dir / "Carista" / "2026-12-20 - The Lot Radio"
+            album_dir.mkdir(parents=True)
+            full_m4a = album_dir / "The Lot Radio.m4a"
+            subprocess.run(
+                [
+                    "ffmpeg", "-v", "error", "-y",
+                    "-f", "lavfi", "-i", "sine=frequency=440:duration=6",
+                    "-c:a", "aac", "-b:a", "128k",
+                    str(full_m4a),
+                ],
+                check=True,
+                timeout=30,
+            )
+
+            # 1. force_mp3 transcodes M4A -> MP3 even when stream_copy=True
+            segs = [
+                ms.SplitSegment(1, "Carista", "Track One", 0.0, 3.0, 1.0, "test"),
+                ms.SplitSegment(2, "Solomun", "Track Two", 3.0, 6.0, 1.0, "test"),
+            ]
+            mp3_dir = root / "mp3_out"
+            updated = ms.cut_tracks(
+                full_m4a,
+                segs,
+                mp3_dir,
+                mix_title="The Lot Radio",
+                stream_copy=True,
+                force_mp3=True,
+                album_artist="Carista",
+            )
+            self.assertTrue(all(s.output_file.endswith(".mp3") for s in updated))
+            self.assertEqual(len(list(mp3_dir.glob("*.mp3"))), 2)
+
+            # 2. Load server.py (stubbing fastapi/pydantic if absent in bare test env)
+            injected: list[str] = []
+            if "fastapi" not in sys.modules:
+                try:
+                    import fastapi  # noqa: F401
+                except ImportError:
+                    fa = types.ModuleType("fastapi")
+                    fr = types.ModuleType("fastapi.responses")
+                    pd = types.ModuleType("pydantic")
+
+                    class _App:
+                        def __init__(self, **_kw):
+                            pass
+
+                        def get(self, *_a, **_kw):
+                            return lambda fn: fn
+
+                        def post(self, *_a, **_kw):
+                            return lambda fn: fn
+
+                    class _HTTPException(Exception):
+                        def __init__(self, status_code=500, detail=""):
+                            super().__init__(detail)
+                            self.status_code = status_code
+                            self.detail = detail
+
+                    fa.FastAPI = _App
+                    fa.File = lambda default=None: default
+                    fa.Form = lambda default=None: default
+                    fa.Header = lambda default=None, **_kw: default
+                    fa.HTTPException = _HTTPException
+                    fa.Query = lambda default=None, **_kw: default
+                    fa.UploadFile = object
+                    fr.FileResponse = object
+                    fr.HTMLResponse = lambda x: x
+                    fr.JSONResponse = lambda x: x
+                    fr.Response = object
+                    fr.StreamingResponse = object
+                    pd.BaseModel = object
+                    pd.Field = lambda default=None, **_kw: default
+                    for mod_name, mod_obj in (
+                        ("fastapi", fa),
+                        ("fastapi.responses", fr),
+                        ("pydantic", pd),
+                    ):
+                        sys.modules[mod_name] = mod_obj
+                        injected.append(mod_name)
+
+            srv_dir = str(Path(__file__).resolve().parent)
+            if srv_dir not in sys.path:
+                sys.path.insert(0, srv_dir)
+            old_splitter_mod = sys.modules.get("splitter")
+            sys.modules["splitter"] = ms
+            try:
+                with patch.dict(
+                    os.environ,
+                    {
+                        "MIX_SPLITTER_DATA_DIR": str(data_dir),
+                        "MIX_SPLITTER_MEDIA_DIR": str(media_dir),
+                        "PLEX_URL": "http://127.0.0.1:32400",
+                        "PLEX_TOKEN": "tok",
+                        "PLEX_SETS_SECTION_ID": "9",
+                        "PLEX_SETS_MOUNT_PATH": "/music/sets",
+                        "RCLONE_RC_URL": "",
+                    },
+                ):
+                    srv_path = Path(__file__).resolve().parent / "server.py"
+                    spec = importlib.util.spec_from_file_location("mix_splitter_srv_mod", srv_path)
+                    assert spec and spec.loader
+                    srv = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(srv)
+            finally:
+                if old_splitter_mod is None:
+                    sys.modules.pop("splitter", None)
+                else:
+                    sys.modules["splitter"] = old_splitter_mod
+                for mod_name in injected:
+                    sys.modules.pop(mod_name, None)
+
+            job_id = "0123456789abcdef"
+            job_dir = srv.JOBS_DIR / job_id
+            job_dir.mkdir(parents=True)
+            result_payload = {
+                "job_id": job_id,
+                "input_name": full_m4a.name,
+                "media_rel": "Carista/2026-12-20 - The Lot Radio/The Lot Radio.m4a",
+                "duration_sec": 6.0,
+                "has_zip": False,
+                "tracks": [
+                    {"index": 1, "artist": "Carista", "title": "Track One", "start_sec": 0.0, "end_sec": 3.0, "confidence": 1.0, "source": "manual"},
+                    {"index": 2, "artist": "Solomun", "title": "Track Two", "start_sec": 3.0, "end_sec": 6.0, "confidence": 1.0, "source": "manual"},
+                ],
+            }
+            (job_dir / "result.json").write_text(json.dumps(result_payload), encoding="utf-8")
+
+            # Split endpoint helper creates 2 MP3s + tracks.zip, then reuses cache
+            cut1 = srv._cut_job_to_mp3(job_id)
+            self.assertEqual((cut1["track_count"], cut1["has_zip"], cut1["reused"]), (2, True, False))
+            cut2 = srv._cut_job_to_mp3(job_id)
+            self.assertTrue(cut2["reused"])
+
+            # Find folder works both via media_rel and by uploaded filename matching
+            self.assertEqual(srv._find_plex_set_folder(result_payload), album_dir.resolve())
+            self.assertEqual(
+                srv._find_plex_set_folder({"input_name": "The Lot Radio.m4a"}),
+                album_dir.resolve(),
+            )
+
+            seen_urls: list[str] = []
+
+            class _FakeHttpResp:
+                status = 200
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_a):
+                    return False
+
+            def _fake_urlopen(req, timeout=15.0):
+                seen_urls.append(req.full_url)
+                return _FakeHttpResp()
+
+            with patch.object(srv.urllib.request, "urlopen", side_effect=_fake_urlopen):
+                pub = srv._publish_cut_mp3_to_plex(job_id)
+
+            self.assertTrue(pub["ok"])
+            self.assertEqual(pub["copied_count"], 2)
+            self.assertTrue(pub["plex_refreshed"])
+            self.assertTrue(full_m4a.is_file())  # original full set preserved
+            self.assertEqual(len(list(album_dir.glob("*.mp3"))), 2)
+            self.assertTrue((album_dir / "tracklist.txt").is_file())
+            self.assertTrue((album_dir / "mix.cue").is_file())
+            self.assertTrue((album_dir / "The Lot Radio.lrc").is_file())
+            self.assertEqual(len(seen_urls), 1)
+            self.assertIn("/library/sections/9/refresh", seen_urls[0])
+            self.assertIn("Carista%2F2026-12-20", seen_urls[0])
+
 
 if __name__ == "__main__":
     unittest.main()

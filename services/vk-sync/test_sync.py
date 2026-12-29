@@ -1146,6 +1146,97 @@ class VkSyncTests(unittest.TestCase):
             self.assertEqual(fake_plex.posts[0][1]["title"], "Новые синглы")
             self.assertIn("101,102", fake_plex.posts[0][1]["uri"])
 
+    def test_skipped_tracks_and_camoucat_playlist_cache(self) -> None:
+        class _CountingClient:
+            def __init__(self, responses):
+                self.responses = list(responses)
+                self.calls = 0
+
+            def post(self, _url, json=None, headers=None, timeout=None):
+                self.calls += 1
+                status, payload = self.responses.pop(0)
+                return types.SimpleNamespace(
+                    status_code=status,
+                    json=lambda p=payload: p,
+                )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = sync_mod.SyncStore(Path(tmp) / "vk_sync.db")
+            try:
+                now = 1_800_000_000.0
+                # Old-track skip cache honors TTL and invalidates when max_age_days changes
+                store.mark_skipped("1_10", "old:2025-01-01", 365, now_ts=now)
+                self.assertTrue(store.is_skipped("1_10", 365, now_ts=now + 3600))
+                self.assertFalse(store.is_skipped("1_10", 730, now_ts=now + 3600))
+                self.assertFalse(store.is_skipped("1_10", 365, now_ts=now + sync_mod.SKIPPED_OLD_TTL_S + 1))
+
+                # Syncing a previously skipped track removes its skip record
+                store.mark_synced("1_10", "artist - track", "/vk/track.mp3")
+                self.assertFalse(store.is_skipped("1_10", 365, now_ts=now + 3600))
+
+                # Genre skip cache expires after SKIPPED_GENRE_TTL_S
+                store.mark_skipped("1_11", "genre:Dubstep", 365, now_ts=now)
+                self.assertTrue(store.is_skipped("1_11", 0, now_ts=now + 60))
+                self.assertFalse(store.is_skipped("1_11", 0, now_ts=now + sync_mod.SKIPPED_GENRE_TTL_S + 1))
+
+                cfg = sync_mod.SyncConfig(
+                    vk_service_token="tok",
+                    vk_api_version="5.199",
+                    public_targets=["-1"],
+                    vk_proxy_url="",
+                    music_path=Path(tmp),
+                    vk_subdir="vk",
+                    plex_url="",
+                    plex_token="",
+                    plex_vk_section_id="",
+                    plex_vk_mount_path="/music/vk",
+                    rclone_rc_url="",
+                    data_dir=Path(tmp),
+                    interval_seconds=1800,
+                    max_tracks_per_run=20,
+                    min_duration_sec=60,
+                    max_duration_sec=1500,
+                    posts_per_public=20,
+                    camoucat_base_url="http://127.0.0.1:8191",
+                    max_release_age_days=365,
+                )
+                ref = sync_mod.PlaylistRef(owner_id=-224082904, playlist_id=126, access_hash="h")
+
+                # Error response (502) is negative-cached for CAMOUCAT_ERROR_TTL_S
+                err_client = _CountingClient([(502, {"error": "bad gateway"})])
+                t, tracks = sync_mod._fetch_playlist_cached(err_client, cfg, store, ref, now_ts=now)
+                self.assertEqual((t, tracks, err_client.calls), ("", [], 1))
+                t, tracks = sync_mod._fetch_playlist_cached(err_client, cfg, store, ref, now_ts=now + 600)
+                self.assertEqual((t, tracks, err_client.calls), ("", [], 1))
+
+                # 401 auth errors must NOT be cached
+                ref_auth = sync_mod.PlaylistRef(owner_id=-1, playlist_id=2, access_hash="")
+                auth_client = _CountingClient(
+                    [(401, {"error": "vk_not_authenticated"}), (401, {"error": "vk_not_authenticated"})]
+                )
+                sync_mod._fetch_playlist_cached(auth_client, cfg, store, ref_auth, now_ts=now)
+                sync_mod._fetch_playlist_cached(auth_client, cfg, store, ref_auth, now_ts=now + 10)
+                self.assertEqual(auth_client.calls, 2)
+
+                # Resolved playlist where all tracks are already synced/skipped skips Camoucat for CAMOUCAT_DONE_TTL_S
+                ref_done = sync_mod.PlaylistRef(owner_id=-1, playlist_id=99, access_hash="")
+                pl_payload = {
+                    "ok": True,
+                    "title": "Done LP",
+                    "tracks": [
+                        {"owner_id": 1, "id": 10, "artist": "Artist", "title": "Track", "url": "https://cdn/1.mp3"},
+                        {"owner_id": 1, "id": 11, "artist": "Artist", "title": "Old", "url": "https://cdn/2.mp3"},
+                    ],
+                }
+                ok_client = _CountingClient([(200, pl_payload)])
+                t, tracks = sync_mod._fetch_playlist_cached(ok_client, cfg, store, ref_done, now_ts=now)
+                self.assertEqual((t, len(tracks), ok_client.calls), ("Done LP", 2, 1))
+                # Within CAMOUCAT_DONE_TTL_S (e.g. 2 days later) Camoucat is NOT called again
+                t, tracks = sync_mod._fetch_playlist_cached(ok_client, cfg, store, ref_done, now_ts=now + 48 * 3600)
+                self.assertEqual((t, tracks, ok_client.calls), ("Done LP", [], 1))
+            finally:
+                store.close()
+
 
 if __name__ == "__main__":
     unittest.main()
