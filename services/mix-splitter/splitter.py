@@ -23,12 +23,14 @@ dependency on ARM VPS), with a pure-Python stdlib fallback for local tests:
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import math
 import os
 import re
 import statistics
 import subprocess
+import tempfile
 from collections import deque
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -370,24 +372,16 @@ def strip_lrc_metadata(lrc_text: str) -> str:
     return "\n".join(lines) + ("\n" if lines else "")
 
 
-def find_folder_tracklists(audio_path: Path) -> list[Path]:
-    """Return ranked sidecar tracklist files (``.txt``, ``.cue``, ``.lrc``) next to ``audio_path``."""
-    parent = audio_path.parent
-    if not parent.is_dir():
-        return []
-    stem_low = audio_path.stem.lower()
-    scored: list[tuple[int, str, Path]] = []
-    try:
-        children = sorted(parent.iterdir(), key=lambda p: p.name.lower())
-    except OSError:
-        return []
-    for child in children:
-        if not child.is_file():
-            continue
-        ext = child.suffix.lower()
+def rank_folder_tracklists(audio_stem: str, candidate_names: list[str]) -> list[str]:
+    """Rank sidecar tracklist filenames (``.txt``, ``.cue``, ``.lrc``) in memory."""
+    stem_low = (audio_stem or "").lower()
+    scored: list[tuple[int, str, str]] = []
+    for name in candidate_names:
+        name_low = name.lower()
+        dot = name_low.rfind(".")
+        ext = name_low[dot:] if dot >= 0 else ""
         if ext not in TRACKLIST_EXTS:
             continue
-        name_low = child.name.lower()
         if ext == ".txt" and name_low in _NOISE_TXT_NAMES:
             continue
         if name_low == "tracklist.txt":
@@ -410,9 +404,28 @@ def find_folder_tracklists(audio_path: Path) -> list[Path]:
             rank = 8
         else:
             rank = 9
-        scored.append((rank, name_low, child))
+        scored.append((rank, name_low, name))
     scored.sort(key=lambda item: (item[0], item[1]))
     return [item[2] for item in scored]
+
+
+def find_folder_tracklists(audio_path: Path) -> list[Path]:
+    """Return ranked sidecar tracklist files (``.txt``, ``.cue``, ``.lrc``) next to ``audio_path``."""
+    parent = audio_path.parent
+    if not parent.is_dir():
+        return []
+    by_name: dict[str, Path] = {}
+    try:
+        children = sorted(parent.iterdir(), key=lambda p: p.name.lower())
+    except OSError:
+        return []
+    for child in children:
+        if not child.is_file():
+            continue
+        if child.suffix.lower() not in TRACKLIST_EXTS:
+            continue
+        by_name[child.name] = child
+    return [by_name[n] for n in rank_folder_tracklists(audio_path.stem, list(by_name.keys()))]
 
 
 def read_sidecar_tracklist(path: Path, *, max_bytes: int = 256 * 1024) -> str:
@@ -664,6 +677,29 @@ class FrameFeatures:
         return out
 
 
+@functools.lru_cache(maxsize=4)
+def _cached_filterbanks(
+    n_fft: int,
+    sample_rate: int,
+    num_bands: int = NUM_BANDS,
+    n_mels: int = NUM_MEL_FILTERS,
+    n_mfcc: int = NUM_MFCC,
+    n_chroma: int = NUM_CHROMA,
+) -> tuple[Any, Any, Any, Any, Any, Any, Any]:
+    """Cache filterbank definitions and transposed float32 numpy matrices across chunks."""
+    band_edges = _make_log_band_edges(n_fft, sample_rate, num_bands)
+    mel_fb = _make_mel_filterbank(n_fft, sample_rate, n_mels)
+    dct_mat = _make_dct_matrix(n_mfcc, n_mels)
+    chroma_mat = _make_chroma_matrix(n_fft, sample_rate, n_chroma)
+    if _HAS_NUMPY:
+        mel_t = np.asarray(mel_fb, dtype=np.float32).T.copy()
+        dct_t = np.asarray(dct_mat, dtype=np.float32).T.copy()
+        ch_t = np.asarray(chroma_mat, dtype=np.float32).T.copy()
+    else:
+        mel_t = dct_t = ch_t = None
+    return band_edges, mel_fb, dct_mat, chroma_mat, mel_t, dct_t, ch_t
+
+
 def extract_frame_features(
     samples: Any,
     *,
@@ -672,10 +708,9 @@ def extract_frame_features(
     hop: int = ANALYSIS_HOP,
 ) -> FrameFeatures:
     """Extract 16 log-bands, 13-coeff MFCC, and 12-bin CENS-like Chroma."""
-    band_edges = _make_log_band_edges(n_fft, sample_rate, NUM_BANDS)
-    mel_fb = _make_mel_filterbank(n_fft, sample_rate, NUM_MEL_FILTERS)
-    dct_mat = _make_dct_matrix(NUM_MFCC, NUM_MEL_FILTERS)
-    chroma_mat = _make_chroma_matrix(n_fft, sample_rate, NUM_CHROMA)
+    band_edges, mel_fb, dct_mat, chroma_mat, mel_t, dct_t, ch_t = _cached_filterbanks(
+        n_fft, sample_rate, NUM_BANDS, NUM_MEL_FILTERS, NUM_MFCC, NUM_CHROMA
+    )
     frame_step = hop / float(sample_rate)
 
     if _HAS_NUMPY:
@@ -692,13 +727,10 @@ def extract_frame_features(
         for bi, (b0, b1) in enumerate(band_edges):
             bands[:, bi] = np.mean(mag[:, b0:b1], axis=1)
 
-        mel_arr = np.asarray(mel_fb, dtype=np.float32)
-        mel_e = np.log1p(power @ mel_arr.T * 100.0)
-        dct_arr = np.asarray(dct_mat, dtype=np.float32)
-        mfcc = mel_e @ dct_arr.T
+        mel_e = np.log1p(power @ mel_t * 100.0)
+        mfcc = mel_e @ dct_t
 
-        ch_arr = np.asarray(chroma_mat, dtype=np.float32)
-        chroma = np.log1p(mag @ ch_arr.T * 10.0)
+        chroma = np.log1p(mag @ ch_t * 10.0)
         # CENS-like light L1 normalization across 12 pitch classes.
         c_sum = np.sum(chroma, axis=1, keepdims=True) + 1e-6
         chroma = chroma / c_sum
@@ -785,16 +817,16 @@ def _compute_hpss_percussive_novelty(bands: list[list[float]]) -> list[float]:
     n = len(bands)
     if n < 3:
         return [0.0] * n
-    log_b = [[math.log1p(v * 20.0) for v in row] for row in bands]
-    num_bands = len(log_b[0])
-
     if _HAS_NUMPY and _HAS_SCIPY:
-        arr = np.asarray(log_b, dtype=np.float32)
+        arr = np.log1p(np.asarray(bands, dtype=np.float32) * 20.0)
         harm = median_filter(arr, size=(9, 1))
         perc = np.maximum(0.0, arr - harm)
         diff = np.diff(perc[:, PERC_START_BAND:], axis=0, prepend=perc[:1, PERC_START_BAND:])
         flux = np.mean(np.maximum(0.0, diff), axis=1)
         return flux.tolist()
+
+    log_b = [[math.log1p(v * 20.0) for v in row] for row in bands]
+    num_bands = len(log_b[0])
 
     flux = [0.0] * n
     for t in range(1, n):
@@ -843,19 +875,31 @@ def estimate_beats(
 
     best_lag = lag_min
     best_score = -1e18
-    for lag in range(lag_min, lag_max + 1):
-        ac = 0.0
-        lim = n - lag
-        for i in range(lim):
-            ac += centered[i] * centered[i + lag]
-        ac /= max(1, lim)
-        # Gentle prior centered around 128 BPM to reduce octave confusion.
-        bpm_cand = 60.0 / (lag * frame_step)
-        prior = math.exp(-0.5 * ((math.log2(bpm_cand / 128.0)) / 0.55) ** 2)
-        sc = ac * prior
-        if sc > best_score:
-            best_score = sc
-            best_lag = lag
+    if _HAS_NUMPY:
+        c_arr = np.asarray(centered, dtype=np.float64)
+        for lag in range(lag_min, lag_max + 1):
+            lim = n - lag
+            ac = float(np.dot(c_arr[:lim], c_arr[lag:])) / max(1, lim)
+            bpm_cand = 60.0 / (lag * frame_step)
+            prior = math.exp(-0.5 * ((math.log2(bpm_cand / 128.0)) / 0.55) ** 2)
+            sc = ac * prior
+            if sc > best_score:
+                best_score = sc
+                best_lag = lag
+    else:
+        for lag in range(lag_min, lag_max + 1):
+            ac = 0.0
+            lim = n - lag
+            for i in range(lim):
+                ac += centered[i] * centered[i + lag]
+            ac /= max(1, lim)
+            # Gentle prior centered around 128 BPM to reduce octave confusion.
+            bpm_cand = 60.0 / (lag * frame_step)
+            prior = math.exp(-0.5 * ((math.log2(bpm_cand / 128.0)) / 0.55) ** 2)
+            sc = ac * prior
+            if sc > best_score:
+                best_score = sc
+                best_lag = lag
 
     if best_score <= 0.0:
         return 0.0, []
@@ -868,9 +912,37 @@ def estimate_beats(
     max_env = max(max(onset_env), 1e-6)
     norm_env = [v / max_env for v in onset_env]
 
+    tightness = 18.0
+    if _HAS_NUMPY:
+        score_arr = np.zeros(n, dtype=np.float64)
+        back_arr = np.full(n, -1, dtype=np.int32)
+        env_arr = np.asarray(norm_env, dtype=np.float64)
+        dists = np.arange(win_lo, win_hi + 1, dtype=np.float64)
+        pen_table = -tightness * (np.log(np.maximum(dists / period, 1e-3)) ** 2)
+        for i in range(n):
+            j_end = i - win_lo
+            if j_end >= 0:
+                j_start = max(0, i - win_hi)
+                span = j_end - j_start + 1
+                cands = score_arr[j_start : j_end + 1] + pen_table[:span][::-1]
+                rel = int(np.argmax(cands))
+                best_cand = float(cands[rel])
+                if best_cand > 0.0:
+                    score_arr[i] = env_arr[i] + best_cand
+                    back_arr[i] = j_start + rel
+                    continue
+            score_arr[i] = env_arr[i]
+        tail_start = max(0, n - int(round(period * 1.5)))
+        cur = tail_start + int(np.argmax(score_arr[tail_start:]))
+        beats = []
+        while cur >= 0:
+            beats.append(cur)
+            cur = int(back_arr[cur])
+        beats.reverse()
+        return bpm, beats
+
     score = [0.0] * n
     back = [-1] * n
-    tightness = 18.0
     for i in range(n):
         best_prev = 0.0
         best_j = -1
@@ -889,7 +961,7 @@ def estimate_beats(
 
     tail_start = max(0, n - int(round(period * 1.5)))
     cur = max(range(tail_start, n), key=lambda i: score[i])
-    beats: list[int] = []
+    beats = []
     while cur >= 0:
         beats.append(cur)
         cur = back[cur]
@@ -1096,22 +1168,8 @@ def _breakdown_mask(
     # Also skip short snippets where a track truly stays without bass (no recovery).
     thresh = p75 * 0.28
     floor = max(0.15, 1.0 - 0.85 * min(1.0, strength))
-    # Monotonic sliding minimum via deque in O(n).
-    dq: deque[int] = deque()
-    win_mins = [0.0] * n
-    hi_ptr = 0
-    for i in range(n):
-        lo = max(0, i - half_win)
-        hi = min(n - 1, i + half_win)
-        while hi_ptr <= hi:
-            v = sub_levels[hi_ptr]
-            while dq and sub_levels[dq[-1]] >= v:
-                dq.pop()
-            dq.append(hi_ptr)
-            hi_ptr += 1
-        while dq and dq[0] < lo:
-            dq.popleft()
-        win_mins[i] = sub_levels[dq[0]]
+    # Monotonic sliding minimum via shared deque helper in O(n).
+    win_mins = _sliding_min_list(sub_levels, half_win)
 
     out: list[float] = []
     for v in win_mins:
@@ -1532,6 +1590,61 @@ def segment_mix_novelty_dp(
         min_d = max(frame_step, avg_dur * 0.25)
     eff_step = ts[1] - ts[0] if m > 1 else frame_step
     neg = -1e18
+    if _HAS_NUMPY:
+        ts_arr = np.asarray(ts, dtype=np.float64)
+        vals_arr = np.asarray(vals, dtype=np.float64)
+        dp_arr = np.full((k, m), neg, dtype=np.float64)
+        prev_arr = np.full((k, m), -1, dtype=np.int32)
+        first_valid = (ts_arr >= min_d) & (ts_arr <= max_d)
+        dp_arr[0, first_valid] = vals_arr[first_valid] - prior_lam * (
+            ((ts_arr[first_valid] - avg_dur) / sig) ** 2
+        )
+        inv_eff = 1.0 / max(1e-6, eff_step)
+        half_neg = neg / 2.0
+        for b in range(1, k):
+            prev_dp = dp_arr[b - 1]
+            for i in range(m):
+                t = float(ts_arr[i])
+                hi_t = t - min_d
+                if hi_t < 0.0:
+                    continue
+                lo_t = max(0.0, t - max_d)
+                j_lo = max(0, int(math.floor(lo_t * inv_eff)))
+                j_hi = min(i - 1, int(math.ceil(hi_t * inv_eff)))
+                if j_hi < j_lo:
+                    continue
+                p_slice = prev_dp[j_lo : j_hi + 1]
+                d_slice = t - ts_arr[j_lo : j_hi + 1]
+                mask = (p_slice > half_neg) & (d_slice >= min_d) & (d_slice <= max_d)
+                if not np.any(mask):
+                    continue
+                cands = np.where(
+                    mask,
+                    p_slice - prior_lam * (((d_slice - avg_dur) / sig) ** 2),
+                    neg,
+                )
+                rel = int(np.argmax(cands))
+                best_val = float(cands[rel])
+                if best_val > half_neg:
+                    dp_arr[b, i] = best_val + vals_arr[i]
+                    prev_arr[b, i] = j_lo + rel
+
+        rem_d = total_sec - ts_arr
+        end_mask = (rem_d >= min_d) & (rem_d <= max_d) & (dp_arr[k - 1] > half_neg)
+        if not np.any(end_mask):
+            return [avg_dur * i for i in range(1, num_segments)]
+        end_cands = np.where(
+            end_mask,
+            dp_arr[k - 1] - prior_lam * (((rem_d - avg_dur) / sig) ** 2),
+            neg,
+        )
+        end_i = int(np.argmax(end_cands))
+        cuts: list[float] = [0.0] * k
+        cur = end_i
+        for b in range(k - 1, -1, -1):
+            cuts[b] = float(ts_arr[cur])
+            cur = int(prev_arr[b, cur])
+        return cuts
 
     dp = [[neg] * m for _ in range(k)]
     prev = [[-1] * m for _ in range(k)]
@@ -1576,7 +1689,7 @@ def segment_mix_novelty_dp(
     if end_i < 0:
         return [avg_dur * i for i in range(1, num_segments)]
 
-    cuts: list[float] = [0.0] * k
+    cuts = [0.0] * k
     cur = end_i
     for b in range(k - 1, -1, -1):
         cuts[b] = ts[cur]
@@ -2211,6 +2324,51 @@ def _make_shazam_client(proxy: str = "") -> Any:
         return Shazam()
 
 
+def _make_shazam_clip_path(work_dir: Path) -> Path:
+    """Create a unique temp mp3 path per Shazam run to avoid cross-request races."""
+    work_dir.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(prefix=".shazam_clip_", suffix=".mp3", dir=str(work_dir))
+    os.close(fd)
+    return Path(name)
+
+
+async def _scan_shazam_anchors_async(
+    shazam: Any,
+    audio_path: Path,
+    clip_path: Path,
+    sample_times: list[float],
+    duration_sec: float,
+    *,
+    clip_sec: float,
+    delay_sec: float,
+    ffmpeg_bin: str,
+    log_fn: Callable[[str], None] | None,
+) -> tuple[list[AnchorHit], int]:
+    hits: list[AnchorHit] = []
+    queries = 0
+    total = len(sample_times)
+    for idx, t in enumerate(sample_times, start=1):
+        hit, did_query = await _recognize_clip_once(
+            shazam,
+            audio_path,
+            clip_path,
+            t,
+            duration_sec,
+            clip_sec=clip_sec,
+            delay_sec=delay_sec,
+            ffmpeg_bin=ffmpeg_bin,
+        )
+        if did_query:
+            queries += 1
+        if hit is not None:
+            if log_fn:
+                log_fn(f"Shazam {idx}/{total} t={t:.0f}s -> {hit.artist} - {hit.title}")
+            hits.append(hit)
+        elif did_query and log_fn:
+            log_fn(f"Shazam {idx}/{total} t={t:.0f}s -> no match")
+    return hits, queries
+
+
 async def _identify_with_shazam_async(
     audio_path: Path,
     sample_times: list[float],
@@ -2225,36 +2383,22 @@ async def _identify_with_shazam_async(
 ) -> tuple[list[AnchorHit], int]:
     """Optional smart Shazam anchor scan via ``shazamio`` (single session, anti-429)."""
     shazam = _make_shazam_client(proxy)
-    work_dir = tmp_dir or Path("/tmp")
-    work_dir.mkdir(parents=True, exist_ok=True)
-    clip_path = work_dir / f".shazam_clip_{os.getpid()}.mp3"
-    hits: list[AnchorHit] = []
-    queries = 0
-    total = len(sample_times)
+    clip_path = _make_shazam_clip_path(tmp_dir or Path("/tmp"))
     try:
-        for idx, t in enumerate(sample_times, start=1):
-            hit, did_query = await _recognize_clip_once(
-                shazam,
-                audio_path,
-                clip_path,
-                t,
-                duration_sec,
-                clip_sec=clip_sec,
-                delay_sec=delay_sec,
-                ffmpeg_bin=ffmpeg_bin,
-            )
-            if did_query:
-                queries += 1
-            if hit is not None:
-                if log_fn:
-                    log_fn(f"Shazam {idx}/{total} t={t:.0f}s -> {hit.artist} - {hit.title}")
-                hits.append(hit)
-            elif did_query and log_fn:
-                log_fn(f"Shazam {idx}/{total} t={t:.0f}s -> no match")
+        return await _scan_shazam_anchors_async(
+            shazam,
+            audio_path,
+            clip_path,
+            sample_times,
+            duration_sec,
+            clip_sec=clip_sec,
+            delay_sec=delay_sec,
+            ffmpeg_bin=ffmpeg_bin,
+            log_fn=log_fn,
+        )
     finally:
         clip_path.unlink(missing_ok=True)
         await _close_shazam_client(shazam)
-    return hits, queries
 
 
 async def _run_shazam_scan_and_bsearch_async(
@@ -2273,33 +2417,19 @@ async def _run_shazam_scan_and_bsearch_async(
 ) -> tuple[dict[int, tuple[float, float]], int, int]:
     """Run Stage 2a center scan + Stage 2b binary search in ONE reused Shazam session."""
     shazam = _make_shazam_client(proxy)
-    work_dir = tmp_dir or Path("/tmp")
-    work_dir.mkdir(parents=True, exist_ok=True)
-    clip_path = work_dir / f".shazam_clip_{os.getpid()}.mp3"
-    hits: list[AnchorHit] = []
-    queries = 0
-    total = len(sample_times)
+    clip_path = _make_shazam_clip_path(tmp_dir or Path("/tmp"))
     try:
-        for idx, t in enumerate(sample_times, start=1):
-            hit, did_query = await _recognize_clip_once(
-                shazam,
-                audio_path,
-                clip_path,
-                t,
-                duration_sec,
-                clip_sec=clip_sec,
-                delay_sec=delay_sec,
-                ffmpeg_bin=ffmpeg_bin,
-            )
-            if did_query:
-                queries += 1
-            if hit is not None:
-                if log_fn:
-                    log_fn(f"Shazam {idx}/{total} t={t:.0f}s -> {hit.artist} - {hit.title}")
-                hits.append(hit)
-            elif did_query and log_fn:
-                log_fn(f"Shazam {idx}/{total} t={t:.0f}s -> no match")
-
+        hits, queries = await _scan_shazam_anchors_async(
+            shazam,
+            audio_path,
+            clip_path,
+            sample_times,
+            duration_sec,
+            clip_sec=clip_sec,
+            delay_sec=delay_sec,
+            ffmpeg_bin=ffmpeg_bin,
+            log_fn=log_fn,
+        )
         spans = align_anchors_to_tracklist(hits, entries) if hits else {}
         extra_hits = 0
         if len(spans) >= 2 and max_refine_queries > 0:
@@ -2336,9 +2466,36 @@ async def _run_shazam_scan_and_bsearch_async(
                         b_queries += 1
                         queries += 1
                     if hit is None:
-                        if log_fn:
-                            log_fn(f"Shazam bsearch T{i:02d} [{lo:.0f}..{hi:.0f}s] -> blend/no-match, stop")
-                        break
+                        # Mirror refine_transition_windows_shazam blend-zone fallback for wide gaps.
+                        if hi - lo > 120.0 and iters == 1 and b_queries < max_refine_queries:
+                            alt = max(
+                                0.0,
+                                min(
+                                    max(0.0, duration_sec - clip_sec),
+                                    lo + (hi - lo) * 0.35 - clip_sec / 2.0,
+                                ),
+                            )
+                            hit, did_q_alt = await _recognize_clip_once(
+                                shazam,
+                                audio_path,
+                                clip_path,
+                                alt,
+                                duration_sec,
+                                clip_sec=clip_sec,
+                                delay_sec=delay_sec,
+                                ffmpeg_bin=ffmpeg_bin,
+                            )
+                            if did_q_alt:
+                                b_queries += 1
+                                queries += 1
+                            if hit is None:
+                                if log_fn:
+                                    log_fn(f"Shazam bsearch T{i:02d} [{lo:.0f}..{hi:.0f}s] -> blend/no-match, stop")
+                                break
+                        else:
+                            if log_fn:
+                                log_fn(f"Shazam bsearch T{i:02d} [{lo:.0f}..{hi:.0f}s] -> blend/no-match, stop")
+                            break
                     matched_idx = match_anchor_to_track_index(hit, entries)
                     if matched_idx is None:
                         if log_fn:

@@ -33,6 +33,7 @@ from splitter import (
     format_tracklist_txt,
     normalize_profile,
     probe_duration_sec,
+    rank_folder_tracklists,
     read_sidecar_tracklist,
     sanitize_filename,
 )
@@ -62,6 +63,11 @@ JOBS_DIR.mkdir(parents=True, exist_ok=True)
 AUDIO_CACHE_DIR.mkdir(parents=True, exist_ok=True)
 _CACHE_LOCK = threading.Lock()
 _CACHE_INFLIGHT: set[str] = set()
+_CACHE_UTIME_INTERVAL_SEC = 60.0
+_CACHE_UTIME_LAST: dict[str, float] = {}
+_CORRECTIONS_LOCK = threading.Lock()
+_RESULT_META_CACHE_LOCK = threading.Lock()
+_RESULT_META_CACHE: dict[str, tuple[int, str, str]] = {}
 app = FastAPI(title="Mix Splitter (Experimental)", docs_url="/docs", redoc_url=None)
 
 
@@ -172,6 +178,24 @@ def _evict_audio_cache(reserve_bytes: int = 0) -> None:
             continue
 
 
+def _touch_cache_file(target: Path, *, force: bool = False) -> None:
+    key = str(target)
+    now = time.monotonic()
+    if not force:
+        with _CACHE_LOCK:
+            last = _CACHE_UTIME_LAST.get(key, -1e9)
+            if now - last < _CACHE_UTIME_INTERVAL_SEC:
+                return
+            _CACHE_UTIME_LAST[key] = now
+    try:
+        os.utime(target, None)
+    except OSError:
+        pass
+    if force:
+        with _CACHE_LOCK:
+            _CACHE_UTIME_LAST[key] = now
+
+
 def _cache_audio_file(source: Path, *, log_fn: Any = None) -> Path:
     """Sequentially copy a slow/FUSE media file into local SSD LRU cache for instant seeks."""
     if source.is_relative_to(AUDIO_CACHE_DIR) or source.is_relative_to(JOBS_DIR):
@@ -183,7 +207,7 @@ def _cache_audio_file(source: Path, *, log_fn: Any = None) -> Path:
     if target.is_file():
         try:
             if target.stat().st_size == expected_size:
-                os.utime(target, None)
+                _touch_cache_file(target)
                 return target
         except OSError:
             pass
@@ -203,7 +227,7 @@ def _cache_audio_file(source: Path, *, log_fn: Any = None) -> Path:
             shutil.copyfileobj(src, dst, length=1024 * 1024)
         os.replace(tmp_path, target)
         tmp_path = None
-        os.utime(target, None)
+        _touch_cache_file(target, force=True)
         return target
     except Exception:
         if tmp_path is not None:
@@ -225,7 +249,7 @@ def _get_or_warm_cached_audio(source: Path) -> Path:
     if target.is_file():
         try:
             if target.stat().st_size == expected_size:
-                os.utime(target, None)
+                _touch_cache_file(target)
                 return target
         except OSError:
             pass
@@ -1182,14 +1206,21 @@ def list_media(x_splitter_token: str | None = Header(default=None)) -> dict[str,
         if depth >= 4:
             dirs[:] = []
         dirs.sort()
-        for name in sorted(names):
-            p = (root_path / name).resolve()
-            if p.suffix.lower() not in ALLOWED_EXTS:
+        sorted_names = sorted(names)
+        folder_sidecars = [
+            name for name in sorted_names if Path(name).suffix.lower() in TRACKLIST_EXTS
+        ]
+        try:
+            root_rel = root_path.resolve().relative_to(MEDIA_DIR)
+        except (OSError, ValueError):
+            continue
+        for name in sorted_names:
+            ext = Path(name).suffix.lower()
+            if ext not in ALLOWED_EXTS:
                 continue
-            if not p.is_relative_to(MEDIA_DIR):
-                continue
-            rel = p.relative_to(MEDIA_DIR).as_posix()
-            sidecars = [sc.name for sc in _safe_sidecar_candidates(p)]
+            rel_path = root_rel / name if root_rel.parts else Path(name)
+            rel = rel_path.as_posix()
+            sidecars = rank_folder_tracklists(Path(name).stem, folder_sidecars) if folder_sidecars else []
             mc = corrections.get(rel)
             files.append(rel)
             items.append(
@@ -1416,6 +1447,39 @@ def api_analyze(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+def _resolve_job_dir(job_id: str) -> Path:
+    if not JOB_ID_RE.match(job_id):
+        raise HTTPException(status_code=400, detail="Invalid job_id")
+    job_dir = (JOBS_DIR / job_id).resolve()
+    if not job_dir.is_relative_to(JOBS_DIR) or not job_dir.is_dir():
+        raise HTTPException(status_code=404, detail="Job not found")
+    return job_dir
+
+
+def _resolve_job_result_path(job_id: str) -> tuple[Path, Path]:
+    job_dir = _resolve_job_dir(job_id)
+    res_path = (job_dir / "result.json").resolve()
+    if not res_path.is_relative_to(job_dir) or not res_path.is_file():
+        raise HTTPException(status_code=404, detail="Job result not found")
+    return job_dir, res_path
+
+
+def _read_job_audio_meta(job_id: str, res_path: Path) -> tuple[str, str]:
+    mtime_ns = res_path.stat().st_mtime_ns
+    with _RESULT_META_CACHE_LOCK:
+        cached = _RESULT_META_CACHE.get(job_id)
+        if cached is not None and cached[0] == mtime_ns:
+            return cached[1], cached[2]
+    data = json.loads(res_path.read_text(encoding="utf-8"))
+    media_rel = str(data.get("media_rel") or "").strip()
+    source_file = str(data.get("source_file") or "").strip()
+    with _RESULT_META_CACHE_LOCK:
+        if len(_RESULT_META_CACHE) >= 128:
+            _RESULT_META_CACHE.clear()
+        _RESULT_META_CACHE[job_id] = (mtime_ns, media_rel, source_file)
+    return media_rel, source_file
+
+
 @app.get("/api/jobs/{job_id}")
 def get_job_result(
     job_id: str,
@@ -1423,14 +1487,7 @@ def get_job_result(
 ) -> JSONResponse:
     """Return saved result.json for a job so manual edits can be reopened in the UI."""
     _check_auth(x_splitter_token)
-    if not JOB_ID_RE.match(job_id):
-        raise HTTPException(status_code=400, detail="Invalid job_id")
-    job_dir = (JOBS_DIR / job_id).resolve()
-    if not job_dir.is_relative_to(JOBS_DIR) or not job_dir.is_dir():
-        raise HTTPException(status_code=404, detail="Job not found")
-    res_path = (job_dir / "result.json").resolve()
-    if not res_path.is_relative_to(job_dir) or not res_path.is_file():
-        raise HTTPException(status_code=404, detail="Job result not found")
+    _, res_path = _resolve_job_result_path(job_id)
     return JSONResponse(json.loads(res_path.read_text(encoding="utf-8")))
 
 
@@ -1442,17 +1499,8 @@ def stream_job_audio(
     x_splitter_token: str | None = Header(default=None),
 ) -> Response:
     _check_auth(x_splitter_token)
-    if not JOB_ID_RE.match(job_id):
-        raise HTTPException(status_code=400, detail="Invalid job_id")
-    job_dir = (JOBS_DIR / job_id).resolve()
-    if not job_dir.is_relative_to(JOBS_DIR) or not job_dir.is_dir():
-        raise HTTPException(status_code=404, detail="Job not found")
-    res_path = job_dir / "result.json"
-    if not res_path.is_file():
-        raise HTTPException(status_code=404, detail="Job result not found")
-    data = json.loads(res_path.read_text(encoding="utf-8"))
-    media_rel = str(data.get("media_rel") or "").strip()
-    source_file = str(data.get("source_file") or "").strip()
+    job_dir, res_path = _resolve_job_result_path(job_id)
+    media_rel, source_file = _read_job_audio_meta(job_id, res_path)
 
     if media_rel:
         audio_path = _get_or_warm_cached_audio(_safe_media_path(media_rel))
@@ -1476,11 +1524,7 @@ def download_job_artifact(
     x_splitter_token: str | None = Header(default=None),
 ) -> FileResponse:
     _check_auth(x_splitter_token)
-    if not JOB_ID_RE.match(job_id):
-        raise HTTPException(status_code=400, detail="Invalid job_id")
-    job_dir = (JOBS_DIR / job_id).resolve()
-    if not job_dir.is_relative_to(JOBS_DIR) or not job_dir.is_dir():
-        raise HTTPException(status_code=404, detail="Job not found")
+    job_dir = _resolve_job_dir(job_id)
 
     mapping = {
         "txt": ("tracklist.txt", "text/plain; charset=utf-8"),
@@ -1542,14 +1586,7 @@ def save_job_edits(
 ) -> JSONResponse:
     """Persist manual boundary edits to job artifacts and manual_corrections.json."""
     _check_auth(x_splitter_token)
-    if not JOB_ID_RE.match(job_id):
-        raise HTTPException(status_code=400, detail="Invalid job_id")
-    job_dir = (JOBS_DIR / job_id).resolve()
-    if not job_dir.is_relative_to(JOBS_DIR) or not job_dir.is_dir():
-        raise HTTPException(status_code=404, detail="Job not found")
-    res_path = (job_dir / "result.json").resolve()
-    if not res_path.is_relative_to(job_dir) or not res_path.is_file():
-        raise HTTPException(status_code=404, detail="Job result not found")
+    job_dir, res_path = _resolve_job_result_path(job_id)
 
     data = json.loads(res_path.read_text(encoding="utf-8"))
     orig_tracks = data.get("tracks") or []
@@ -1611,13 +1648,12 @@ def save_job_edits(
     _atomic_write_text(res_path, json.dumps(data, ensure_ascii=False, indent=2))
 
     # Persist manifest-compatible verified cues for future train_pipeline.py runs.
-    corrections = _load_manual_corrections()
     media_rel = str(data.get("media_rel") or "").strip()
     key = media_rel if media_rel else f"job:{job_id}"
     key_hash = hashlib.sha1(key.encode("utf-8")).hexdigest()[:8]
     tid_slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", Path(key).stem).strip("_")[:40] or job_id
     cues = [round(t, 2) for t in starts[1:]]
-    corrections[key] = {
+    entry = {
         "tid": f"manual_{tid_slug}_{key_hash}",
         "job_id": job_id,
         "rel_path": media_rel,
@@ -1634,7 +1670,14 @@ def save_job_edits(
         "cues": cues,
         "updated_at": edited_at,
     }
-    _atomic_write_text(MANUAL_CORRECTIONS_PATH, json.dumps(corrections, ensure_ascii=False, indent=2))
+    with _CORRECTIONS_LOCK:
+        corrections = _load_manual_corrections()
+        corrections[key] = entry
+        _atomic_write_text(
+            MANUAL_CORRECTIONS_PATH,
+            json.dumps(corrections, ensure_ascii=False, indent=2),
+        )
+        corrections_count = len(corrections)
 
     print(f"[mix-splitter:{job_id}] SAVED manual edits ({len(cues)} cues) key={key}", flush=True)
     return JSONResponse(
@@ -1644,7 +1687,7 @@ def save_job_edits(
             "edited_at": edited_at,
             "tracks": updated_tracks,
             "cues": cues,
-            "manual_corrections_count": len(corrections),
+            "manual_corrections_count": corrections_count,
         }
     )
 
