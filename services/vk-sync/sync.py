@@ -206,6 +206,18 @@ _VERIFY_MODES = frozenset({"off", "enrich", "inbox", "strict"})
 _LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "camoucat"})
 _ITUNES_COOLDOWN_UNTIL = 0.0
 _DEEZER_COOLDOWN_UNTIL = 0.0
+_LAST_ITUNES_REQ_TS = 0.0
+_LAST_DEEZER_REQ_TS = 0.0
+
+
+def _pace_request(last_ts: float, delay_sec: float) -> float:
+    now = time.monotonic()
+    if delay_sec > 0.0 and last_ts > 0.0:
+        wait_s = delay_sec - (now - last_ts)
+        if wait_s > 0.0:
+            time.sleep(wait_s)
+            now = time.monotonic()
+    return now
 _GENRE_ALIASES: dict[str, tuple[str, ...]] = {
     "dnb": ("drum", "jungle", "dnb"),
     "drumandbass": ("drum", "jungle", "dnb"),
@@ -858,7 +870,7 @@ def verify_track_itunes(
     delay_sec: float = 0.0,
 ) -> VerifiedTrackMeta | None:
     """Resolve authoritative track metadata from iTunes Search API with duration guard."""
-    global _ITUNES_COOLDOWN_UNTIL
+    global _ITUNES_COOLDOWN_UNTIL, _LAST_ITUNES_REQ_TS
     queries = _build_catalog_queries(artist, title)
     if not queries:
         return None
@@ -875,8 +887,7 @@ def verify_track_itunes(
     rate_limited = False
     for query in queries:
         for country in countries:
-            if delay_sec > 0:
-                time.sleep(delay_sec)
+            _LAST_ITUNES_REQ_TS = _pace_request(_LAST_ITUNES_REQ_TS, delay_sec)
             url = (
                 "https://itunes.apple.com/search"
                 f"?country={quote(country)}&media=music&entity=song&limit=8&term={quote(query)}"
@@ -967,7 +978,7 @@ def verify_track_deezer(
     delay_sec: float = 0.0,
 ) -> VerifiedTrackMeta | None:
     """Fallback metadata verification via public Deezer API (no key required)."""
-    global _DEEZER_COOLDOWN_UNTIL
+    global _DEEZER_COOLDOWN_UNTIL, _LAST_DEEZER_REQ_TS
     queries = _build_catalog_queries(artist, title)
     if not queries:
         return None
@@ -984,8 +995,7 @@ def verify_track_deezer(
     best_dur_diff = 999
     rate_limited = False
     for query in queries:
-        if delay_sec > 0:
-            time.sleep(delay_sec)
+        _LAST_DEEZER_REQ_TS = _pace_request(_LAST_DEEZER_REQ_TS, delay_sec)
         url = f"https://api.deezer.com/search?q={quote(query)}&limit=8"
         try:
             resp = client.get(url, timeout=10.0)
@@ -1050,8 +1060,7 @@ def verify_track_deezer(
                 alb_detail = album_cache[alb_id]
             else:
                 try:
-                    if delay_sec > 0:
-                        time.sleep(delay_sec)
+                    _LAST_DEEZER_REQ_TS = _pace_request(_LAST_DEEZER_REQ_TS, delay_sec)
                     aresp = client.get(f"https://api.deezer.com/album/{alb_id}", timeout=10.0)
                     if aresp.status_code == 200:
                         apayload = aresp.json() or {}
@@ -1681,6 +1690,7 @@ def _plex_add_tracks_to_playlist(
     playlist_title: str,
     track_keys: list[str],
     playlist_cache: dict[str, str],
+    playlist_items_cache: dict[str, set[str]] | None = None,
 ) -> None:
     if not (machine_id and playlist_title and track_keys):
         return
@@ -1719,23 +1729,31 @@ def _plex_add_tracks_to_playlist(
         if cresp.status_code < 400:
             meta = ((cresp.json() or {}).get("MediaContainer") or {}).get("Metadata") or []
             if meta and meta[0].get("ratingKey"):
-                playlist_cache[playlist_title.lower()] = str(meta[0]["ratingKey"])
+                new_pl_key = str(meta[0]["ratingKey"])
+                playlist_cache[playlist_title.lower()] = new_pl_key
+                if playlist_items_cache is not None:
+                    playlist_items_cache[new_pl_key] = set(track_keys)
             logger.info("Created Plex playlist '%s' with %s track(s)", playlist_title, len(track_keys))
         else:
             logger.warning("Plex create playlist '%s' HTTP %s", playlist_title, cresp.status_code)
         return
 
-    existing_keys: set[str] = set()
-    iresp = client.get(
-        f"{cfg.plex_url}/playlists/{pl_key}/items",
-        params={"X-Plex-Token": cfg.plex_token},
-        headers=headers,
-    )
-    if iresp.status_code == 200:
-        for item in ((iresp.json() or {}).get("MediaContainer") or {}).get("Metadata") or []:
-            rk = str(item.get("ratingKey") or "").strip()
-            if rk:
-                existing_keys.add(rk)
+    if playlist_items_cache is not None and pl_key in playlist_items_cache:
+        existing_keys = playlist_items_cache[pl_key]
+    else:
+        existing_keys = set()
+        iresp = client.get(
+            f"{cfg.plex_url}/playlists/{pl_key}/items",
+            params={"X-Plex-Token": cfg.plex_token},
+            headers=headers,
+        )
+        if iresp.status_code == 200:
+            for item in ((iresp.json() or {}).get("MediaContainer") or {}).get("Metadata") or []:
+                rk = str(item.get("ratingKey") or "").strip()
+                if rk:
+                    existing_keys.add(rk)
+            if playlist_items_cache is not None:
+                playlist_items_cache[pl_key] = existing_keys
     new_keys = [k for k in track_keys if k not in existing_keys]
     if not new_keys:
         return
@@ -1749,6 +1767,7 @@ def _plex_add_tracks_to_playlist(
         headers=headers,
     )
     if aresp.status_code < 400:
+        existing_keys.update(new_keys)
         logger.info("Added %s track(s) to Plex playlist '%s'", len(new_keys), playlist_title)
     else:
         logger.warning("Plex playlist append '%s' HTTP %s", playlist_title, aresp.status_code)
@@ -1798,6 +1817,7 @@ def _apply_plex_categorization(
             logger.debug("Plex /identity lookup failed: %s", exc)
 
         playlist_cache: dict[str, str] = {}
+        playlist_items_cache: dict[str, set[str]] = {}
         matched_albums: dict[str, tuple[ReleaseInfo, list[str]]] = {}
 
         for attempt, wait_s in enumerate(poll_delays):
@@ -1880,6 +1900,7 @@ def _apply_plex_categorization(
                         playlist_title=pl_title,
                         track_keys=track_keys,
                         playlist_cache=playlist_cache,
+                        playlist_items_cache=playlist_items_cache,
                     )
             except Exception as exc:
                 logger.warning("Plex categorization failed for album id=%s: %s", album_key, exc)
@@ -1899,27 +1920,27 @@ def _refresh_rclone_and_plex(
 ) -> None:
     if not refreshed_dirs:
         return
-    if cfg.rclone_rc_url:
-        try:
-            with httpx.Client(timeout=10.0) as client:
+    with httpx.Client(timeout=20.0) as client:
+        if cfg.rclone_rc_url:
+            try:
                 resp = client.post(
                     f"{cfg.rclone_rc_url}/vfs/refresh",
                     json={"dir": cfg.vk_subdir, "recursive": "true"},
+                    timeout=10.0,
                 )
                 if resp.status_code >= 400:
                     logger.warning("rclone vfs/refresh returned HTTP %s", resp.status_code)
-        except Exception as exc:
-            logger.warning("rclone vfs/refresh failed: %s", exc)
+            except Exception as exc:
+                logger.warning("rclone vfs/refresh failed: %s", exc)
 
-    if not (cfg.plex_url and cfg.plex_token and cfg.plex_vk_section_id):
-        logger.warning(
-            "Skipping Plex refresh: PLEX_URL, PLEX_TOKEN, or PLEX_VK_SECTION_ID not set"
-        )
-        return
+        if not (cfg.plex_url and cfg.plex_token and cfg.plex_vk_section_id):
+            logger.warning(
+                "Skipping Plex refresh: PLEX_URL, PLEX_TOKEN, or PLEX_VK_SECTION_ID not set"
+            )
+            return
 
-    vk_root = (cfg.music_path / cfg.vk_subdir).resolve()
-    refresh_url = f"{cfg.plex_url}/library/sections/{cfg.plex_vk_section_id}/refresh"
-    with httpx.Client(timeout=15.0) as client:
+        vk_root = (cfg.music_path / cfg.vk_subdir).resolve()
+        refresh_url = f"{cfg.plex_url}/library/sections/{cfg.plex_vk_section_id}/refresh"
         for album_dir in sorted(refreshed_dirs):
             params: dict[str, str] = {"X-Plex-Token": cfg.plex_token}
             try:
@@ -1928,7 +1949,7 @@ def _refresh_rclone_and_plex(
             except ValueError:
                 pass
             try:
-                resp = client.get(refresh_url, params=params)
+                resp = client.get(refresh_url, params=params, timeout=15.0)
                 if resp.status_code >= 400:
                     logger.warning("Plex refresh HTTP %s for %s", resp.status_code, album_dir)
                 else:
@@ -1936,8 +1957,8 @@ def _refresh_rclone_and_plex(
             except Exception as exc:
                 logger.warning("Plex refresh failed for %s: %s", album_dir, exc)
 
-    if release_meta:
-        _apply_plex_categorization(cfg, release_meta)
+        if release_meta:
+            _apply_plex_categorization(cfg, release_meta, client=client)
 
 
 def _sync_post(
