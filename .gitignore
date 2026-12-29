@@ -20,4 +20,5 @@ __pycache__/
 docs/api-html/
 docs/frontend-html/
 docs/reference/frontend/api/
-site/
+site/services/media/
+services/media/

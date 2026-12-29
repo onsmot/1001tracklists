@@ -1,0 +1,63 @@
+name: setcast-media
+
+services:
+  teldrive-db:
+    image: groonga/pgroonga:latest
+    container_name: teldrive-db
+    restart: unless-stopped
+    env_file:
+      - ./services/media/.env
+    networks:
+      media:
+        aliases:
+          - db
+    volumes:
+      - tg-plexamp-mvp_pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-teldrive} -d ${POSTGRES_DB:-teldrive}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  teldrive:
+    image: ghcr.io/tgdrive/teldrive:latest
+    container_name: teldrive
+    restart: unless-stopped
+    depends_on:
+      teldrive-db:
+        condition: service_healthy
+    command: ["run", "--config", "/config.toml"]
+    environment:
+      TZ: ${TZ:-UTC}
+    ports:
+      - "127.0.0.1:8080:8080"
+    networks:
+      - media
+    volumes:
+      - ./services/media/config.toml:/config.toml:ro
+
+  plex:
+    image: lscr.io/linuxserver/plex:latest
+    container_name: plex
+    restart: unless-stopped
+    env_file:
+      - ./services/media/.env
+    environment:
+      TZ: ${TZ:-UTC}
+    ports:
+      - "127.0.0.1:32400:32400"
+    networks:
+      - media
+    volumes:
+      - ./services/media/plex:/config
+      - /mnt/teldrive:/media
+      - /mnt/teldrive-music:/music:rslave
+
+networks:
+  media:
+    name: tg-plexamp-mvp_media
+    external: true
+
+volumes:
+  tg-plexamp-mvp_pgdata:
+    external: true
