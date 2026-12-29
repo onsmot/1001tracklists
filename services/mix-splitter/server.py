@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import math
 import os
 import re
@@ -38,6 +39,7 @@ from splitter import (
     sanitize_filename,
 )
 
+logger = logging.getLogger("mix-splitter")
 DATA_DIR = Path(os.environ.get("MIX_SPLITTER_DATA_DIR", "/data")).resolve()
 JOBS_DIR = (DATA_DIR / "jobs").resolve()
 AUDIO_CACHE_DIR = (DATA_DIR / "audio_cache").resolve()
@@ -1395,7 +1397,7 @@ def api_analyze(
         t0 = time.monotonic()
 
         def _log(msg: str) -> None:
-            print(f"[mix-splitter:{job_id}] +{time.monotonic() - t0:.1f}s {msg}", flush=True)
+            logger.info("[mix-splitter:%s] +%.1fs %s", job_id, time.monotonic() - t0, msg)
 
         _log(
             f"START file={audio_path.name} profile={normalize_profile(profile)} "
@@ -1438,11 +1440,11 @@ def api_analyze(
         )
         return JSONResponse(payload)
     except HTTPException as exc:
-        print(f"[mix-splitter:{job_id}] HTTP {exc.status_code}: {exc.detail}", flush=True)
+        logger.warning("[mix-splitter:%s] HTTP %s: %s", job_id, exc.status_code, exc.detail)
         shutil.rmtree(job_dir, ignore_errors=True)
         raise
     except Exception as exc:
-        print(f"[mix-splitter:{job_id}] ERROR {type(exc).__name__}: {exc}", flush=True)
+        logger.exception("[mix-splitter:%s] ERROR %s: %s", job_id, type(exc).__name__, exc)
         shutil.rmtree(job_dir, ignore_errors=True)
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1566,16 +1568,25 @@ def _atomic_write_text(path: Path, content: str) -> None:
         raise
 
 
-def _load_manual_corrections() -> dict[str, dict[str, Any]]:
+def _load_manual_corrections(*, strict: bool = False) -> dict[str, dict[str, Any]]:
     if not MANUAL_CORRECTIONS_PATH.is_file():
         return {}
     try:
         raw = json.loads(MANUAL_CORRECTIONS_PATH.read_text(encoding="utf-8"))
         if isinstance(raw, dict):
             return {str(k): v for k, v in raw.items() if isinstance(v, dict)}
-    except Exception:
+        if strict:
+            raise ValueError("manual_corrections.json root is not an object")
         return {}
-    return {}
+    except Exception as exc:
+        if strict:
+            logger.exception("Failed to load manual_corrections.json before write: %s", exc)
+            raise HTTPException(
+                status_code=500,
+                detail="Cannot read existing manual_corrections.json; refusing to overwrite.",
+            ) from exc
+        logger.warning("Failed to load manual_corrections.json: %s", exc, exc_info=True)
+        return {}
 
 
 @app.post("/api/jobs/{job_id}/save")
@@ -1671,15 +1682,23 @@ def save_job_edits(
         "updated_at": edited_at,
     }
     with _CORRECTIONS_LOCK:
-        corrections = _load_manual_corrections()
+        corrections = _load_manual_corrections(strict=True)
         corrections[key] = entry
+        if MANUAL_CORRECTIONS_PATH.is_file():
+            try:
+                shutil.copy2(
+                    MANUAL_CORRECTIONS_PATH,
+                    MANUAL_CORRECTIONS_PATH.with_suffix(".json.bak"),
+                )
+            except OSError as exc:
+                logger.warning("Could not create manual_corrections.json.bak: %s", exc)
         _atomic_write_text(
             MANUAL_CORRECTIONS_PATH,
             json.dumps(corrections, ensure_ascii=False, indent=2),
         )
         corrections_count = len(corrections)
 
-    print(f"[mix-splitter:{job_id}] SAVED manual edits ({len(cues)} cues) key={key}", flush=True)
+    logger.info("[mix-splitter:%s] SAVED manual edits (%d cues) key=%s", job_id, len(cues), key)
     return JSONResponse(
         {
             "saved": True,

@@ -768,19 +768,6 @@ def extract_frame_features(
     return FrameFeatures(bands_out, mfcc_out, chroma_out, frame_step)
 
 
-def compute_band_spectrogram(
-    samples: Any,
-    *,
-    sample_rate: int = ANALYSIS_SR,
-    n_fft: int = ANALYSIS_N_FFT,
-    hop: int = ANALYSIS_HOP,
-    num_bands: int = NUM_BANDS,  # kept for backwards compatibility
-) -> tuple[list[list[float]], float]:
-    del num_bands
-    feats = extract_frame_features(samples, sample_rate=sample_rate, n_fft=n_fft, hop=hop)
-    return feats.bands, feats.frame_step
-
-
 def _robust_zscore(values: list[float]) -> list[float]:
     if not values:
         return []
@@ -2093,27 +2080,6 @@ def _find_n_transitions_with_features(
     return results, feats
 
 
-def find_n_transitions(
-    audio_path: Path,
-    duration_sec: float,
-    num_tracks: int,
-    *,
-    profile: str = "auto",
-    ffmpeg_bin: str = "ffmpeg",
-    log_fn: Callable[[str], None] | None = None,
-) -> list[TransitionResult]:
-    """Find ``num_tracks - 1`` optimal boundaries in a single decode pass."""
-    results, _ = _find_n_transitions_with_features(
-        audio_path,
-        duration_sec,
-        num_tracks,
-        profile=profile,
-        ffmpeg_bin=ffmpeg_bin,
-        log_fn=log_fn,
-    )
-    return results
-
-
 # ---------------------------------------------------------------------------
 # Smart Shazam anchoring (segment centers, 12s clips, retry/backoff, proxy)
 # ---------------------------------------------------------------------------
@@ -2369,36 +2335,95 @@ async def _scan_shazam_anchors_async(
     return hits, queries
 
 
-async def _identify_with_shazam_async(
-    audio_path: Path,
-    sample_times: list[float],
-    duration_sec: float,
-    *,
-    clip_sec: float = 12.0,
-    delay_sec: float = 1.5,
-    proxy: str = "",
-    ffmpeg_bin: str = "ffmpeg",
-    tmp_dir: Path | None = None,
-    log_fn: Callable[[str], None] | None = None,
-) -> tuple[list[AnchorHit], int]:
-    """Optional smart Shazam anchor scan via ``shazamio`` (single session, anti-429)."""
-    shazam = _make_shazam_client(proxy)
-    clip_path = _make_shazam_clip_path(tmp_dir or Path("/tmp"))
-    try:
-        return await _scan_shazam_anchors_async(
-            shazam,
-            audio_path,
-            clip_path,
-            sample_times,
-            duration_sec,
-            clip_sec=clip_sec,
-            delay_sec=delay_sec,
-            ffmpeg_bin=ffmpeg_bin,
-            log_fn=log_fn,
+def _gap_bounds(spans: dict[int, tuple[float, float]], idx: int, total: int) -> tuple[float, float] | None:
+    """Return ``(lo, hi)`` anchor gap surrounding boundary *idx*, or ``None``."""
+    left_idxs = [j for j in range(idx) if j in spans]
+    right_idxs = [j for j in range(idx, total) if j in spans]
+    if not left_idxs or not right_idxs:
+        return None
+    return spans[max(left_idxs)][1], spans[min(right_idxs)][0]
+
+
+def _clamped_probe_start(center_sec: float, duration_sec: float, clip_sec: float) -> float:
+    max_start = max(0.0, duration_sec - clip_sec)
+    return max(0.0, min(max_start, center_sec - clip_sec / 2.0))
+
+
+def _apply_bsearch_hit(
+    spans: dict[int, tuple[float, float]],
+    matched_idx: int,
+    boundary_idx: int,
+    ts: float,
+    lo: float,
+    hi: float,
+    log_fn: Callable[[str], None] | None,
+) -> tuple[float, float]:
+    """Update anchor spans and narrow ``(lo, hi)`` after a matched binary-search probe."""
+    if matched_idx < boundary_idx:
+        lo = max(lo, ts)
+    else:
+        hi = min(hi, ts)
+    old = spans.get(matched_idx)
+    spans[matched_idx] = (min(old[0], ts), max(old[1], ts)) if old else (ts, ts)
+    if log_fn:
+        log_fn(
+            f"Shazam bsearch T{boundary_idx:02d} t={ts:.0f}s -> "
+            f"track {matched_idx + 1} (lo={lo:.0f}s, hi={hi:.0f}s)"
         )
-    finally:
-        clip_path.unlink(missing_ok=True)
-        await _close_shazam_client(shazam)
+    return lo, hi
+
+
+async def _refine_gap_async(
+    shazam: Any,
+    audio_path: Path,
+    clip_path: Path,
+    entries: list[TracklistEntry],
+    spans: dict[int, tuple[float, float]],
+    boundary_idx: int,
+    lo: float,
+    hi: float,
+    duration_sec: float,
+    budget_left: int,
+    *,
+    clip_sec: float,
+    delay_sec: float,
+    ffmpeg_bin: str,
+    target_gap_sec: float = 45.0,
+    max_iters: int = 3,
+    log_fn: Callable[[str], None] | None = None,
+) -> tuple[int, int]:
+    used = 0
+    extra_hits = 0
+    iters = 0
+    while hi - lo > target_gap_sec and iters < max_iters and used < budget_left:
+        iters += 1
+        probe_start = _clamped_probe_start((lo + hi) / 2.0, duration_sec, clip_sec)
+        hit, did_q = await _recognize_clip_once(
+            shazam, audio_path, clip_path, probe_start, duration_sec,
+            clip_sec=clip_sec, delay_sec=delay_sec, ffmpeg_bin=ffmpeg_bin,
+        )
+        used += int(did_q)
+        if hit is None and hi - lo > 120.0 and iters == 1 and used < budget_left:
+            alt = _clamped_probe_start(lo + (hi - lo) * 0.35, duration_sec, clip_sec)
+            hit, did_q_alt = await _recognize_clip_once(
+                shazam, audio_path, clip_path, alt, duration_sec,
+                clip_sec=clip_sec, delay_sec=delay_sec, ffmpeg_bin=ffmpeg_bin,
+            )
+            used += int(did_q_alt)
+        if hit is None:
+            if log_fn:
+                log_fn(f"Shazam bsearch T{boundary_idx:02d} [{lo:.0f}..{hi:.0f}s] -> blend/no-match, stop")
+            break
+        matched_idx = match_anchor_to_track_index(hit, entries)
+        if matched_idx is None:
+            if log_fn:
+                log_fn(f"Shazam bsearch T{boundary_idx:02d} t={probe_start:.0f}s -> unmatched ({hit.artist} - {hit.title})")
+            break
+        extra_hits += 1
+        lo, hi = _apply_bsearch_hit(spans, matched_idx, boundary_idx, hit.time_sec, lo, hi, log_fn)
+        if hi <= lo + 2.0:
+            break
+    return used, extra_hits
 
 
 async def _run_shazam_scan_and_bsearch_async(
@@ -2420,15 +2445,8 @@ async def _run_shazam_scan_and_bsearch_async(
     clip_path = _make_shazam_clip_path(tmp_dir or Path("/tmp"))
     try:
         hits, queries = await _scan_shazam_anchors_async(
-            shazam,
-            audio_path,
-            clip_path,
-            sample_times,
-            duration_sec,
-            clip_sec=clip_sec,
-            delay_sec=delay_sec,
-            ffmpeg_bin=ffmpeg_bin,
-            log_fn=log_fn,
+            shazam, audio_path, clip_path, sample_times, duration_sec,
+            clip_sec=clip_sec, delay_sec=delay_sec, ffmpeg_bin=ffmpeg_bin, log_fn=log_fn,
         )
         spans = align_anchors_to_tracklist(hits, entries) if hits else {}
         extra_hits = 0
@@ -2439,119 +2457,21 @@ async def _run_shazam_scan_and_bsearch_async(
             for i in range(1, len(entries)):
                 if b_queries >= max_refine_queries:
                     break
-                left_idxs = [j for j in range(i) if j in spans]
-                right_idxs = [j for j in range(i, len(entries)) if j in spans]
-                if not left_idxs or not right_idxs:
+                bounds = _gap_bounds(spans, i, len(entries))
+                if bounds is None or bounds[1] - bounds[0] <= 45.0:
                     continue
-                lo = spans[max(left_idxs)][1]
-                hi = spans[min(right_idxs)][0]
-                if hi - lo <= 45.0:
-                    continue
-                iters = 0
-                while hi - lo > 45.0 and iters < 3 and b_queries < max_refine_queries:
-                    iters += 1
-                    mid = (lo + hi) / 2.0
-                    probe_start = max(0.0, min(max(0.0, duration_sec - clip_sec), mid - clip_sec / 2.0))
-                    hit, did_q = await _recognize_clip_once(
-                        shazam,
-                        audio_path,
-                        clip_path,
-                        probe_start,
-                        duration_sec,
-                        clip_sec=clip_sec,
-                        delay_sec=delay_sec,
-                        ffmpeg_bin=ffmpeg_bin,
-                    )
-                    if did_q:
-                        b_queries += 1
-                        queries += 1
-                    if hit is None:
-                        # Mirror refine_transition_windows_shazam blend-zone fallback for wide gaps.
-                        if hi - lo > 120.0 and iters == 1 and b_queries < max_refine_queries:
-                            alt = max(
-                                0.0,
-                                min(
-                                    max(0.0, duration_sec - clip_sec),
-                                    lo + (hi - lo) * 0.35 - clip_sec / 2.0,
-                                ),
-                            )
-                            hit, did_q_alt = await _recognize_clip_once(
-                                shazam,
-                                audio_path,
-                                clip_path,
-                                alt,
-                                duration_sec,
-                                clip_sec=clip_sec,
-                                delay_sec=delay_sec,
-                                ffmpeg_bin=ffmpeg_bin,
-                            )
-                            if did_q_alt:
-                                b_queries += 1
-                                queries += 1
-                            if hit is None:
-                                if log_fn:
-                                    log_fn(f"Shazam bsearch T{i:02d} [{lo:.0f}..{hi:.0f}s] -> blend/no-match, stop")
-                                break
-                        else:
-                            if log_fn:
-                                log_fn(f"Shazam bsearch T{i:02d} [{lo:.0f}..{hi:.0f}s] -> blend/no-match, stop")
-                            break
-                    matched_idx = match_anchor_to_track_index(hit, entries)
-                    if matched_idx is None:
-                        if log_fn:
-                            log_fn(f"Shazam bsearch T{i:02d} t={probe_start:.0f}s -> unmatched ({hit.artist} - {hit.title})")
-                        break
-                    extra_hits += 1
-                    ts = hit.time_sec
-                    if matched_idx < i:
-                        lo = max(lo, ts)
-                    else:
-                        hi = min(hi, ts)
-                    old = spans.get(matched_idx)
-                    spans[matched_idx] = (min(old[0], ts), max(old[1], ts)) if old else (ts, ts)
-                    if log_fn:
-                        log_fn(f"Shazam bsearch T{i:02d} t={ts:.0f}s -> track {matched_idx + 1} (lo={lo:.0f}s, hi={hi:.0f}s)")
-                    if hi <= lo + 2.0:
-                        break
+                used, gained = await _refine_gap_async(
+                    shazam, audio_path, clip_path, entries, spans, i, bounds[0], bounds[1],
+                    duration_sec, max_refine_queries - b_queries,
+                    clip_sec=clip_sec, delay_sec=delay_sec, ffmpeg_bin=ffmpeg_bin, log_fn=log_fn,
+                )
+                b_queries += used
+                queries += used
+                extra_hits += gained
         return spans, queries, len(hits) + extra_hits
     finally:
         clip_path.unlink(missing_ok=True)
         await _close_shazam_client(shazam)
-
-
-def identify_anchors_shazam(
-    audio_path: Path,
-    duration_sec: float,
-    *,
-    sample_times: list[float] | None = None,
-    step_sec: float = 60.0,
-    delay_sec: float = 2.0,
-    proxy: str = "",
-    ffmpeg_bin: str = "ffmpeg",
-    tmp_dir: Path | None = None,
-    log_fn: Callable[[str], None] | None = None,
-) -> tuple[list[AnchorHit], int]:
-    if sample_times is None:
-        times: list[float] = []
-        t = 15.0
-        while t + 12.0 < duration_sec:
-            times.append(round(t, 2))
-            t += max(20.0, step_sec)
-    else:
-        times = sample_times
-    proxy_val = proxy or (os.environ.get("SHAZAM_PROXY") or "").strip()
-    return asyncio.run(
-        _identify_with_shazam_async(
-            audio_path,
-            times,
-            duration_sec,
-            delay_sec=delay_sec,
-            proxy=proxy_val,
-            ffmpeg_bin=ffmpeg_bin,
-            tmp_dir=tmp_dir,
-            log_fn=log_fn,
-        )
-    )
 
 
 def build_center_sample_points(
@@ -2593,58 +2513,31 @@ def refine_transition_windows_shazam(
     for i in range(1, len(entries)):
         if queries >= max_queries:
             break
-        left_idxs = [j for j in range(i) if j in spans]
-        right_idxs = [j for j in range(i, len(entries)) if j in spans]
-        if not left_idxs or not right_idxs:
+        bounds = _gap_bounds(spans, i, len(entries))
+        if bounds is None or bounds[1] - bounds[0] <= target_gap_sec:
             continue
-        lo = spans[max(left_idxs)][1]
-        hi = spans[min(right_idxs)][0]
-        if hi - lo <= target_gap_sec:
-            continue
-
+        lo, hi = bounds
         iters = 0
         while hi - lo > target_gap_sec and iters < max_iters_per_gap and queries < max_queries:
             iters += 1
-            mid = (lo + hi) / 2.0
-            probe_start = max(0.0, min(max(0.0, duration_sec - clip_sec), mid - clip_sec / 2.0))
+            probe_start = _clamped_probe_start((lo + hi) / 2.0, duration_sec, clip_sec)
             queries += 1
             hit = recognize_at_fn(probe_start)
+            if hit is None and hi - lo > 120.0 and iters == 1 and queries < max_queries:
+                alt = _clamped_probe_start(lo + (hi - lo) * 0.35, duration_sec, clip_sec)
+                queries += 1
+                hit = recognize_at_fn(alt)
             if hit is None:
-                # No match often means we landed right in the blended transition zone.
-                if hi - lo > 120.0 and iters == 1:
-                    alt = max(0.0, min(max(0.0, duration_sec - clip_sec), lo + (hi - lo) * 0.35 - clip_sec / 2.0))
-                    if queries < max_queries:
-                        queries += 1
-                        hit = recognize_at_fn(alt)
-                        if hit is None:
-                            if log_fn:
-                                log_fn(f"Shazam bsearch T{i:02d} [{lo:.0f}..{hi:.0f}s] -> blend/no-match, stop")
-                            break
-                else:
-                    if log_fn:
-                        log_fn(f"Shazam bsearch T{i:02d} [{lo:.0f}..{hi:.0f}s] -> blend/no-match, stop")
-                    break
-
+                if log_fn:
+                    log_fn(f"Shazam bsearch T{i:02d} [{lo:.0f}..{hi:.0f}s] -> blend/no-match, stop")
+                break
             matched_idx = match_anchor_to_track_index(hit, entries)
             if matched_idx is None:
                 if log_fn:
                     log_fn(f"Shazam bsearch T{i:02d} t={probe_start:.0f}s -> unmatched ({hit.artist} - {hit.title})")
                 break
-
             extra_hits += 1
-            ts = hit.time_sec
-            if matched_idx < i:
-                lo = max(lo, ts)
-                old = spans.get(matched_idx)
-                spans[matched_idx] = (min(old[0], ts), max(old[1], ts)) if old else (ts, ts)
-                if log_fn:
-                    log_fn(f"Shazam bsearch T{i:02d} t={ts:.0f}s -> track {matched_idx + 1} (lo={lo:.0f}s, hi={hi:.0f}s)")
-            else:
-                hi = min(hi, ts)
-                old = spans.get(matched_idx)
-                spans[matched_idx] = (min(old[0], ts), max(old[1], ts)) if old else (ts, ts)
-                if log_fn:
-                    log_fn(f"Shazam bsearch T{i:02d} t={ts:.0f}s -> track {matched_idx + 1} (lo={lo:.0f}s, hi={hi:.0f}s)")
+            lo, hi = _apply_bsearch_hit(spans, matched_idx, i, hit.time_sec, lo, hi, log_fn)
             if hi <= lo + 2.0:
                 break
 
