@@ -966,6 +966,32 @@ def verify_track_itunes(
     return best
 
 
+def _fetch_deezer_album_detail(
+    client: httpx.Client,
+    alb_id: int,
+    album_cache: dict[int, dict[str, Any]] | None,
+    delay_sec: float,
+) -> dict[str, Any]:
+    global _LAST_DEEZER_REQ_TS
+    if alb_id <= 0:
+        return {}
+    if album_cache is not None and alb_id in album_cache:
+        return album_cache[alb_id]
+    alb_detail: dict[str, Any] = {}
+    try:
+        _LAST_DEEZER_REQ_TS = _pace_request(_LAST_DEEZER_REQ_TS, delay_sec)
+        aresp = client.get(f"https://api.deezer.com/album/{alb_id}", timeout=10.0)
+        if aresp.status_code == 200:
+            apayload = aresp.json() or {}
+            if isinstance(apayload, dict) and not apayload.get("error"):
+                alb_detail = apayload
+    except Exception as exc:
+        logger.debug("Deezer album lookup failed (id=%s): %s", alb_id, exc)
+    if album_cache is not None:
+        album_cache[alb_id] = alb_detail
+    return alb_detail
+
+
 def verify_track_deezer(
     client: httpx.Client,
     *,
@@ -1054,22 +1080,7 @@ def verify_track_deezer(
         alb = best_item.get("album") or {}
         alb_id_raw = alb.get("id")
         alb_id = int(alb_id_raw) if isinstance(alb_id_raw, int) and alb_id_raw > 0 else 0
-        alb_detail: dict[str, Any] = {}
-        if alb_id > 0:
-            if album_cache is not None and alb_id in album_cache:
-                alb_detail = album_cache[alb_id]
-            else:
-                try:
-                    _LAST_DEEZER_REQ_TS = _pace_request(_LAST_DEEZER_REQ_TS, delay_sec)
-                    aresp = client.get(f"https://api.deezer.com/album/{alb_id}", timeout=10.0)
-                    if aresp.status_code == 200:
-                        apayload = aresp.json() or {}
-                        if isinstance(apayload, dict) and not apayload.get("error"):
-                            alb_detail = apayload
-                except Exception as exc:
-                    logger.debug("Deezer album lookup failed (id=%s): %s", alb_id, exc)
-                if album_cache is not None:
-                    album_cache[alb_id] = alb_detail
+        alb_detail = _fetch_deezer_album_detail(client, alb_id, album_cache, delay_sec)
 
         raw_alb_title = str(alb_detail.get("title") or alb.get("title") or "").strip()
         cand_album = sanitize_fs_component(
@@ -1773,6 +1784,29 @@ def _plex_add_tracks_to_playlist(
         logger.warning("Plex playlist append '%s' HTTP %s", playlist_title, aresp.status_code)
 
 
+def _match_plex_tracks_by_prefix(
+    tracks: list[dict[str, Any]],
+    prefixes: dict[str, Any],
+) -> dict[str, list[tuple[str, str]]]:
+    """Map each matching Plex folder prefix to ``(album_rating_key, track_rating_key)`` pairs."""
+    matched: dict[str, list[tuple[str, str]]] = {}
+    for tr in tracks:
+        rkey = str(tr.get("ratingKey") or "").strip()
+        album_key = str(tr.get("parentRatingKey") or "").strip()
+        if not (rkey and album_key):
+            continue
+        paths = [
+            str(part.get("file") or "")
+            for media in (tr.get("Media") or [])
+            for part in (media.get("Part") or [])
+        ]
+        for fpath in paths:
+            for prefix in prefixes:
+                if fpath.startswith(prefix):
+                    matched.setdefault(prefix, []).append((album_key, rkey))
+    return matched
+
+
 def _apply_plex_categorization(
     cfg: SyncConfig,
     release_meta: dict[Path, ReleaseInfo],
@@ -1841,22 +1875,10 @@ def _apply_plex_categorization(
                     continue
                 tracks = ((resp.json() or {}).get("MediaContainer") or {}).get("Metadata") or []
             except Exception as exc:
-                logger.warning("Plex track scan failed (attempt %s): %s", attempt + 1, exc)
+                logger.warning("Plex track scan failed (attempt %s): %s", attempt + 1, exc, exc_info=True)
                 continue
 
-            prefix_to_tracks: dict[str, list[tuple[str, str]]] = {}
-            for tr in tracks:
-                rkey = str(tr.get("ratingKey") or "").strip()
-                album_key = str(tr.get("parentRatingKey") or "").strip()
-                if not (rkey and album_key):
-                    continue
-                for media in tr.get("Media") or []:
-                    for part in media.get("Part") or []:
-                        fpath = str(part.get("file") or "")
-                        for prefix in pending:
-                            if fpath.startswith(prefix):
-                                prefix_to_tracks.setdefault(prefix, []).append((album_key, rkey))
-
+            prefix_to_tracks = _match_plex_tracks_by_prefix(tracks, pending)
             for prefix in list(pending.keys()):
                 hits = prefix_to_tracks.get(prefix)
                 if not hits:
@@ -1903,7 +1925,12 @@ def _apply_plex_categorization(
                         playlist_items_cache=playlist_items_cache,
                     )
             except Exception as exc:
-                logger.warning("Plex categorization failed for album id=%s: %s", album_key, exc)
+                logger.warning(
+                    "Plex categorization failed for album id=%s: %s",
+                    album_key,
+                    exc,
+                    exc_info=True,
+                )
 
         if pending:
             logger.info("Plex categorization deferred (%s dir(s) not indexed yet)", len(pending))
@@ -1931,7 +1958,7 @@ def _refresh_rclone_and_plex(
                 if resp.status_code >= 400:
                     logger.warning("rclone vfs/refresh returned HTTP %s", resp.status_code)
             except Exception as exc:
-                logger.warning("rclone vfs/refresh failed: %s", exc)
+                logger.warning("rclone vfs/refresh failed: %s", exc, exc_info=True)
 
         if not (cfg.plex_url and cfg.plex_token and cfg.plex_vk_section_id):
             logger.warning(
@@ -1961,69 +1988,13 @@ def _refresh_rclone_and_plex(
             _apply_plex_categorization(cfg, release_meta, client=client)
 
 
-def _sync_post(
-    *,
-    client: httpx.Client,
+def _filter_eligible_audios(
+    audios: list[dict[str, Any]],
     cfg: SyncConfig,
-    store: SyncStore,
-    vk_root: Path,
-    post: dict[str, Any],
-    remaining_budget: int,
-    verify_cache: dict[tuple[str, str, int], VerifiedTrackMeta | None] | None = None,
-    album_cache: dict[int, dict[str, Any]] | None = None,
-    release_meta_out: dict[Path, ReleaseInfo] | None = None,
-) -> tuple[int, set[Path]]:
-    attachments = post.get("attachments") or []
-    has_video = any(att.get("type") == "video" for att in attachments)
-    if cfg.skip_posts_with_video and has_video:
-        return 0, set()
-
-    audios = [att["audio"] for att in attachments if att.get("type") == "audio" and att.get("audio")]
-    post_text = str(post.get("text") or "")
-    if _CRASH_MIX_TAG_RE.search(post_text):
-        return 0, set()
-    post_ts = int(post.get("date") or time.time())
-    meta = parse_post_metadata(post_text, post_ts)
-
-    playlist_ref = _resolve_playlist_ref(client, cfg, post, post_text)
-    if not audios and playlist_ref is None:
-        return 0, set()
-
-    # In zero-trust verify modes, release age is validated per track against catalog data.
-    if cfg.verify_mode == "off" and is_release_too_old(meta.release_date, cfg.max_release_age_days):
-        logger.debug(
-            "Skipped old release (date=%s, max_age_days=%s): %s",
-            meta.release_date,
-            cfg.max_release_age_days,
-            meta.release_title or "post",
-        )
-        return 0, set()
-
-    playlist_title = ""
-    if playlist_ref is not None and cfg.camoucat_base_url:
-        pl_title, pl_tracks = _fetch_playlist_via_camoucat(client, cfg, playlist_ref)
-        if pl_tracks and (not audios or len(pl_tracks) > len(audios)):
-            logger.info(
-                "Expanded album playlist %s_%s via camoucat (%s tracks vs %s attached)",
-                playlist_ref.owner_id,
-                playlist_ref.playlist_id,
-                len(pl_tracks),
-                len(audios),
-            )
-            audios = pl_tracks
-            playlist_title = pl_title
-    elif meta.has_full_album_link or playlist_ref is not None:
-        logger.info(
-            "Post references a full album/compilation link (camoucat unavailable; "
-            "syncing up to %s attached audio tracks): %s",
-            len(audios),
-            meta.release_title or "album",
-        )
-
-    if not audios:
-        return 0, set()
-
-    # Filter out Extended versions, promo mixes, videos/sets, and unplayable tracks.
+    *,
+    is_tracklist_post: bool,
+) -> list[dict[str, Any]]:
+    """Filter out unavailable, excluded, or unsupported HLS audio items."""
     eligible: list[dict[str, Any]] = []
     for a in audios:
         url = str(a.get("url") or "")
@@ -2040,43 +2011,215 @@ def _sync_post(
             title=title,
             duration=duration,
             cfg=cfg,
-            is_tracklist_post=meta.is_tracklist_post,
+            is_tracklist_post=is_tracklist_post,
         )
         if reason:
             logger.debug("Skipped track (%s): %s - %s (%ss)", reason, artist, title, duration)
             continue
         eligible.append(a)
+    return eligible
 
+
+def _resolve_track_plan(
+    *,
+    cfg: SyncConfig,
+    store: SyncStore,
+    vk_track_id: str,
+    raw_artist: str,
+    raw_title: str,
+    duration: int,
+    verified: VerifiedTrackMeta | None,
+    vk_root: Path,
+    inbox_root: Path,
+    post_text: str,
+    meta: Any,
+    effective_release_title: str,
+    post_photo_url: str,
+    is_various_artists: bool,
+    group_size: int,
+    seq: int,
+) -> dict[str, Any] | None:
+    """Resolve destination, tags, and Plex notification flags for a single audio item."""
+    if verified is not None:
+        ver_dedup = normalize_dedup_key(verified.artist, verified.title)
+        if store.is_synced(vk_track_id, ver_dedup):
+            return None
+        if is_release_too_old(verified.release_date, cfg.max_release_age_days):
+            logger.info("Skipped old verified track (%s): %s - %s", verified.release_date, verified.artist, verified.title)
+            return None
+        if not matches_allowed_genres(verified.genre, cfg.verify_allowed_genres):
+            logger.info("Skipped disallowed genre (%s): %s - %s", verified.genre or "none", verified.artist, verified.title)
+            return None
+        is_multi = bool(verified.track_total and verified.track_total > 1)
+        return {
+            "dedup_key": ver_dedup,
+            "target_root": vk_root,
+            "artist": verified.artist,
+            "title": verified.title,
+            "album_artist": verified.album_artist,
+            "album": verified.album,
+            "release_date": verified.release_date,
+            "genres": [verified.genre] if verified.genre else [],
+            "label": verified.label or "",
+            "cover_url": verified.cover_url,
+            "track_no": verified.track_no if is_multi else None,
+            "track_total": verified.track_total if is_multi else None,
+            "write_folder_cover": is_multi,
+            "notify_plex": True,
+            "meta_src": f"{verified.source}:{verified.country}:d{verified.dur_diff_sec}s",
+            "record_type": verified.record_type,
+        }
+    if cfg.verify_mode == "strict":
+        logger.info("Skipped unverified track (strict): %s - %s (%ss)", raw_artist, raw_title, duration)
+        return None
+    if cfg.verify_mode == "inbox":
+        inbox_root.mkdir(parents=True, exist_ok=True)
+        return {
+            "dedup_key": normalize_dedup_key(raw_artist, raw_title),
+            "target_root": inbox_root,
+            "artist": raw_artist,
+            "title": raw_title,
+            "album_artist": extract_primary_artist(raw_artist),
+            "album": f"{sanitize_fs_component(raw_title, fallback='Track', max_len=80)} - Single",
+            "release_date": "",
+            "genres": [],
+            "label": "",
+            "cover_url": "",
+            "track_no": None,
+            "track_total": None,
+            "write_folder_cover": False,
+            "notify_plex": False,
+            "meta_src": "inbox:unverified",
+            "record_type": "",
+        }
+    return {
+        "dedup_key": normalize_dedup_key(raw_artist, raw_title),
+        "target_root": vk_root,
+        "artist": raw_artist,
+        "title": raw_title,
+        "album_artist": "Various Artists" if is_various_artists else extract_primary_artist(raw_artist),
+        "album": extract_album_name(
+            post_text,
+            artist_group_size=group_size,
+            track_title=raw_title,
+            year=meta.year,
+            release_title=effective_release_title,
+        ),
+        "release_date": meta.release_date,
+        "genres": meta.genres,
+        "label": meta.label,
+        "cover_url": post_photo_url,
+        "track_no": seq if group_size > 1 else None,
+        "track_total": group_size if group_size > 1 else None,
+        "write_folder_cover": group_size > 1,
+        "notify_plex": True,
+        "meta_src": "vk_post",
+        "record_type": "",
+    }
+
+
+def _record_release_meta(
+    release_meta_out: dict[Path, ReleaseInfo],
+    dest: Path,
+    plan: dict[str, Any],
+    group_size: int,
+) -> None:
+    rel_type = classify_release_type(
+        album=plan["album"],
+        track_total=plan["track_total"],
+        group_size=group_size,
+        record_type=plan["record_type"],
+    )
+    existing = release_meta_out.get(dest.parent)
+    if existing is None:
+        release_meta_out[dest.parent] = ReleaseInfo(
+            album_dir=dest.parent,
+            album=plan["album"],
+            release_type=rel_type,
+            genres=list(plan["genres"]),
+            label=plan["label"],
+            track_filenames={dest.name},
+        )
+        return
+    existing.track_filenames.add(dest.name)
+    for g in plan["genres"]:
+        if g and g not in existing.genres:
+            existing.genres.append(g)
+    if not existing.label and plan["label"]:
+        existing.label = plan["label"]
+    rank = {"single": 0, "ep": 1, "lp": 2}
+    if rank.get(rel_type, 0) > rank.get(existing.release_type, 0):
+        existing.release_type = rel_type
+
+
+def _sync_post(
+    *,
+    client: httpx.Client,
+    cfg: SyncConfig,
+    store: SyncStore,
+    vk_root: Path,
+    post: dict[str, Any],
+    remaining_budget: int,
+    verify_cache: dict[tuple[str, str, int], VerifiedTrackMeta | None] | None = None,
+    album_cache: dict[int, dict[str, Any]] | None = None,
+    release_meta_out: dict[Path, ReleaseInfo] | None = None,
+) -> tuple[int, set[Path]]:
+    attachments = post.get("attachments") or []
+    if cfg.skip_posts_with_video and any(att.get("type") == "video" for att in attachments):
+        return 0, set()
+
+    audios = [att["audio"] for att in attachments if att.get("type") == "audio" and att.get("audio")]
+    post_text = str(post.get("text") or "")
+    if _CRASH_MIX_TAG_RE.search(post_text):
+        return 0, set()
+    post_ts = int(post.get("date") or time.time())
+    meta = parse_post_metadata(post_text, post_ts)
+
+    playlist_ref = _resolve_playlist_ref(client, cfg, post, post_text)
+    if not audios and playlist_ref is None:
+        return 0, set()
+
+    if cfg.verify_mode == "off" and is_release_too_old(meta.release_date, cfg.max_release_age_days):
+        logger.debug("Skipped old release (date=%s, max_age_days=%s): %s", meta.release_date, cfg.max_release_age_days, meta.release_title or "post")
+        return 0, set()
+
+    playlist_title = ""
+    if playlist_ref is not None and cfg.camoucat_base_url:
+        pl_title, pl_tracks = _fetch_playlist_via_camoucat(client, cfg, playlist_ref)
+        if pl_tracks and (not audios or len(pl_tracks) > len(audios)):
+            logger.info("Expanded album playlist %s_%s via camoucat (%s tracks vs %s attached)", playlist_ref.owner_id, playlist_ref.playlist_id, len(pl_tracks), len(audios))
+            audios = pl_tracks
+            playlist_title = pl_title
+    elif meta.has_full_album_link or playlist_ref is not None:
+        logger.info("Post references a full album/compilation link (camoucat unavailable; syncing up to %s attached audio tracks): %s", len(audios), meta.release_title or "album")
+
+    if not audios:
+        return 0, set()
+
+    eligible = _filter_eligible_audios(audios, cfg, is_tracklist_post=meta.is_tracklist_post)
     if not eligible:
         return 0, set()
 
-    distinct_primary = {extract_primary_artist(str(a.get("artist") or "")) for a in eligible}
-    is_various_artists = len(distinct_primary) > 1
+    is_various_artists = len({extract_primary_artist(str(a.get("artist") or "")) for a in eligible}) > 1
     group_size = len(eligible)
     effective_release_title = meta.release_title or playlist_title
     inbox_root = cfg.music_path / cfg.inbox_subdir
-
     post_photo_url = pick_best_photo_url(attachments)
     cover_cache: dict[str, tuple[bytes | None, str]] = {}
     cover_written_dirs: set[Path] = set()
-
     synced_count = 0
     touched_dirs: set[Path] = set()
 
     for seq, a in enumerate(eligible, start=1):
         if synced_count >= remaining_budget:
             break
-        owner_id = a.get("owner_id")
-        audio_id = a.get("id")
         url = str(a.get("url") or "")
         is_hls = bool(a.get("is_hls")) or ".m3u8" in urlparse(url).path.lower()
         raw_artist = (str(a.get("artist") or "")).strip() or "Unknown Artist"
         raw_title = (str(a.get("title") or "")).strip() or "Untitled"
         duration = int(a.get("duration") or 0)
-
-        vk_track_id = f"{owner_id}_{audio_id}"
-        dedup_key = normalize_dedup_key(raw_artist, raw_title)
-        if store.is_synced(vk_track_id, dedup_key):
+        vk_track_id = f"{a.get('owner_id')}_{a.get('id')}"
+        if store.is_synced(vk_track_id, normalize_dedup_key(raw_artist, raw_title)):
             continue
 
         verified: VerifiedTrackMeta | None = None
@@ -2091,173 +2234,85 @@ def _sync_post(
                 album_cache=album_cache,
             )
 
-        if verified is not None:
-            ver_dedup = normalize_dedup_key(verified.artist, verified.title)
-            if store.is_synced(vk_track_id, ver_dedup):
-                continue
-            if is_release_too_old(verified.release_date, cfg.max_release_age_days):
-                logger.info(
-                    "Skipped old verified track (%s): %s - %s",
-                    verified.release_date,
-                    verified.artist,
-                    verified.title,
-                )
-                continue
-            if not matches_allowed_genres(verified.genre, cfg.verify_allowed_genres):
-                logger.info(
-                    "Skipped disallowed genre (%s): %s - %s",
-                    verified.genre or "none",
-                    verified.artist,
-                    verified.title,
-                )
-                continue
-            dedup_key = ver_dedup
-            target_root = vk_root
-            use_artist = verified.artist
-            use_title = verified.title
-            use_album_artist = verified.album_artist
-            use_album = verified.album
-            use_release_date = verified.release_date
-            use_genres = [verified.genre] if verified.genre else []
-            use_label = verified.label or ""
-            use_cover_url = verified.cover_url
-            is_multi_album = bool(verified.track_total and verified.track_total > 1)
-            use_track_no = verified.track_no if is_multi_album else None
-            use_track_total = verified.track_total if is_multi_album else None
-            write_folder_cover = is_multi_album
-            notify_plex = True
-            meta_src = f"{verified.source}:{verified.country}:d{verified.dur_diff_sec}s"
-        elif cfg.verify_mode == "strict":
-            logger.info("Skipped unverified track (strict): %s - %s (%ss)", raw_artist, raw_title, duration)
+        plan = _resolve_track_plan(
+            cfg=cfg,
+            store=store,
+            vk_track_id=vk_track_id,
+            raw_artist=raw_artist,
+            raw_title=raw_title,
+            duration=duration,
+            verified=verified,
+            vk_root=vk_root,
+            inbox_root=inbox_root,
+            post_text=post_text,
+            meta=meta,
+            effective_release_title=effective_release_title,
+            post_photo_url=post_photo_url,
+            is_various_artists=is_various_artists,
+            group_size=group_size,
+            seq=seq,
+        )
+        if plan is None:
             continue
-        elif cfg.verify_mode == "inbox":
-            target_root = inbox_root
-            target_root.mkdir(parents=True, exist_ok=True)
-            use_artist = raw_artist
-            use_title = raw_title
-            use_album_artist = extract_primary_artist(raw_artist)
-            use_album = f"{sanitize_fs_component(raw_title, fallback='Track', max_len=80)} - Single"
-            use_release_date = ""
-            use_genres = []
-            use_label = ""
-            use_cover_url = ""
-            use_track_no = None
-            use_track_total = None
-            write_folder_cover = False
-            notify_plex = False
-            meta_src = "inbox:unverified"
-        else:
-            target_root = vk_root
-            use_artist = raw_artist
-            use_title = raw_title
-            use_album_artist = (
-                "Various Artists" if is_various_artists else extract_primary_artist(raw_artist)
-            )
-            use_album = extract_album_name(
-                post_text,
-                artist_group_size=group_size,
-                track_title=raw_title,
-                year=meta.year,
-                release_title=effective_release_title,
-            )
-            use_release_date = meta.release_date
-            use_genres = meta.genres
-            use_label = meta.label
-            use_cover_url = post_photo_url
-            use_track_no = seq if group_size > 1 else None
-            use_track_total = group_size if group_size > 1 else None
-            write_folder_cover = group_size > 1
-            notify_plex = True
-            meta_src = "vk_post"
 
         dest = build_track_dest_path(
-            vk_root=target_root,
-            primary_artist=use_album_artist,
-            album=use_album,
-            artist=use_artist,
-            title=use_title,
-            track_no=use_track_no,
+            vk_root=plan["target_root"],
+            primary_artist=plan["album_artist"],
+            album=plan["album"],
+            artist=plan["artist"],
+            title=plan["title"],
+            track_no=plan["track_no"],
         )
         dest.parent.mkdir(parents=True, exist_ok=True)
         tmp_path = dest.with_name(f".{dest.name}.tmp.{os.getpid()}")
-
         try:
             cover_bytes: bytes | None = None
             cover_mime = "image/jpeg"
-            if use_cover_url:
-                if use_cover_url not in cover_cache:
-                    cover_cache[use_cover_url] = _download_cover(client, use_cover_url)
-                cover_bytes, cover_mime = cover_cache[use_cover_url]
-            if is_hls:
-                size_bytes = _download_hls_to_temp(url, tmp_path, cfg.ffmpeg_bin)
-            else:
-                size_bytes = _download_mp3_to_temp(client, url, tmp_path)
+            if plan["cover_url"]:
+                if plan["cover_url"] not in cover_cache:
+                    cover_cache[plan["cover_url"]] = _download_cover(client, plan["cover_url"])
+                cover_bytes, cover_mime = cover_cache[plan["cover_url"]]
+            size_bytes = (
+                _download_hls_to_temp(url, tmp_path, cfg.ffmpeg_bin)
+                if is_hls
+                else _download_mp3_to_temp(client, url, tmp_path)
+            )
             write_id3_tags(
                 tmp_path,
-                title=use_title,
-                artist=use_artist,
-                album_artist=use_album_artist,
-                album=use_album,
-                release_date=use_release_date,
-                genres=use_genres,
-                label=use_label,
-                track_no=use_track_no,
-                track_total=use_track_total,
+                title=plan["title"],
+                artist=plan["artist"],
+                album_artist=plan["album_artist"],
+                album=plan["album"],
+                release_date=plan["release_date"],
+                genres=plan["genres"],
+                label=plan["label"],
+                track_no=plan["track_no"],
+                track_total=plan["track_total"],
                 cover_bytes=cover_bytes,
                 cover_mime=cover_mime,
             )
             os.replace(tmp_path, dest)
-            if write_folder_cover and cover_bytes and dest.parent not in cover_written_dirs:
+            if plan["write_folder_cover"] and cover_bytes and dest.parent not in cover_written_dirs:
                 ext = ".png" if cover_mime == "image/png" else ".jpg"
                 cover_file = dest.parent / f"cover{ext}"
                 if not cover_file.exists():
                     cover_file.write_bytes(cover_bytes)
                 cover_written_dirs.add(dest.parent)
-            store.mark_synced(vk_track_id, dedup_key, str(dest))
+            store.mark_synced(vk_track_id, plan["dedup_key"], str(dest))
             synced_count += 1
-            if notify_plex:
+            if plan["notify_plex"]:
                 touched_dirs.add(dest.parent)
                 if release_meta_out is not None:
-                    rel_type = classify_release_type(
-                        album=use_album,
-                        track_total=use_track_total,
-                        group_size=group_size,
-                        record_type=verified.record_type if verified is not None else "",
-                    )
-                    existing_info = release_meta_out.get(dest.parent)
-                    if existing_info is None:
-                        release_meta_out[dest.parent] = ReleaseInfo(
-                            album_dir=dest.parent,
-                            album=use_album,
-                            release_type=rel_type,
-                            genres=list(use_genres),
-                            label=use_label,
-                            track_filenames={dest.name},
-                        )
-                    else:
-                        existing_info.track_filenames.add(dest.name)
-                        for g in use_genres:
-                            if g and g not in existing_info.genres:
-                                existing_info.genres.append(g)
-                        if not existing_info.label and use_label:
-                            existing_info.label = use_label
-                        rank = {"single": 0, "ep": 1, "lp": 2}
-                        if rank.get(rel_type, 0) > rank.get(existing_info.release_type, 0):
-                            existing_info.release_type = rel_type
+                    _record_release_meta(release_meta_out, dest, plan, group_size)
             logger.info(
                 "Synced %s - %s | src=%s | album=%s | date=%s | label=%s | genres=%s | bytes=%s",
-                use_artist,
-                use_title,
-                meta_src,
-                use_album,
-                use_release_date or "-",
-                use_label or "-",
-                ";".join(use_genres) or "-",
-                size_bytes,
+                plan["artist"], plan["title"], plan["meta_src"], plan["album"],
+                plan["release_date"] or "-", plan["label"] or "-",
+                ";".join(plan["genres"]) or "-", size_bytes,
             )
         except Exception as exc:
             tmp_path.unlink(missing_ok=True)
-            logger.warning("Failed syncing %s - %s: %s", use_artist, use_title, exc)
+            logger.warning("Failed syncing %s - %s: %s", plan["artist"], plan["title"], exc, exc_info=True)
 
     return synced_count, touched_dirs
 
