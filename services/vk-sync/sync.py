@@ -11,6 +11,7 @@ genres for Plex Music, no public names or links anywhere), saves tracks into
 from __future__ import annotations
 
 import ipaddress
+import json
 import logging
 import os
 import re
@@ -1290,8 +1291,16 @@ def write_id3_tags(
     tags.save(str(mp3_path), v2_version=3)
 
 
+SKIPPED_OLD_TTL_S = 30 * 24 * 3600
+SKIPPED_GENRE_TTL_S = 7 * 24 * 3600
+CAMOUCAT_DONE_TTL_S = 7 * 24 * 3600
+CAMOUCAT_URL_TTL_S = 3 * 3600
+CAMOUCAT_EMPTY_TTL_S = 6 * 3600
+CAMOUCAT_ERROR_TTL_S = 2 * 3600
+
+
 class SyncStore:
-    """Tiny WAL SQLite state store for deduplicating synced VK tracks."""
+    """Tiny WAL SQLite state store for deduplicating synced/skipped VK tracks and playlist cache."""
 
     def __init__(self, db_path: Path) -> None:
         db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1310,6 +1319,27 @@ class SyncStore:
         self._conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_synced_dedup_key ON synced_tracks(dedup_key)"
         )
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS skipped_tracks (
+                vk_track_id TEXT PRIMARY KEY,
+                reason TEXT NOT NULL,
+                max_age_days INTEGER NOT NULL,
+                skipped_at REAL NOT NULL
+            )
+            """
+        )
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS camoucat_playlists (
+                playlist_key TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                tracks_json TEXT NOT NULL,
+                status TEXT NOT NULL,
+                fetched_at REAL NOT NULL
+            )
+            """
+        )
         self._conn.commit()
 
     def is_synced(self, vk_track_id: str, dedup_key: str) -> bool:
@@ -1319,6 +1349,81 @@ class SyncStore:
         ).fetchone()
         return row is not None
 
+    def is_skipped(
+        self,
+        vk_track_id: str,
+        max_age_days: int,
+        *,
+        now_ts: float | None = None,
+    ) -> bool:
+        row = self._conn.execute(
+            "SELECT reason, max_age_days, skipped_at FROM skipped_tracks WHERE vk_track_id = ?",
+            (vk_track_id,),
+        ).fetchone()
+        if row is None:
+            return False
+        reason, cached_max_age, skipped_at = str(row[0]), int(row[1]), float(row[2])
+        if reason.startswith("old:") and cached_max_age != max_age_days:
+            return False
+        ttl = SKIPPED_OLD_TTL_S if reason.startswith("old:") else SKIPPED_GENRE_TTL_S
+        now = time.time() if now_ts is None else now_ts
+        return (now - skipped_at) < ttl
+
+    def mark_skipped(
+        self,
+        vk_track_id: str,
+        reason: str,
+        max_age_days: int,
+        *,
+        now_ts: float | None = None,
+    ) -> None:
+        ts = time.time() if now_ts is None else now_ts
+        self._conn.execute(
+            """
+            INSERT OR REPLACE INTO skipped_tracks (vk_track_id, reason, max_age_days, skipped_at)
+            VALUES (?, ?, ?, ?)
+            """,
+            (vk_track_id, reason, int(max_age_days), ts),
+        )
+        self._conn.commit()
+
+    def get_camoucat_playlist(
+        self,
+        playlist_key: str,
+    ) -> tuple[str, list[dict[str, Any]], str, float] | None:
+        row = self._conn.execute(
+            "SELECT title, tracks_json, status, fetched_at FROM camoucat_playlists WHERE playlist_key = ?",
+            (playlist_key,),
+        ).fetchone()
+        if row is None:
+            return None
+        try:
+            tracks = json.loads(row[1])
+            if not isinstance(tracks, list):
+                tracks = []
+        except ValueError:
+            tracks = []
+        return str(row[0]), [t for t in tracks if isinstance(t, dict)], str(row[2]), float(row[3])
+
+    def save_camoucat_playlist(
+        self,
+        playlist_key: str,
+        title: str,
+        tracks: list[dict[str, Any]],
+        status: str,
+        *,
+        now_ts: float | None = None,
+    ) -> None:
+        ts = time.time() if now_ts is None else now_ts
+        self._conn.execute(
+            """
+            INSERT OR REPLACE INTO camoucat_playlists (playlist_key, title, tracks_json, status, fetched_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (playlist_key, title, json.dumps(tracks, ensure_ascii=False), status, ts),
+        )
+        self._conn.commit()
+
     def mark_synced(self, vk_track_id: str, dedup_key: str, dest_path: str) -> None:
         now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
         self._conn.execute(
@@ -1327,6 +1432,10 @@ class SyncStore:
             VALUES (?, ?, ?, ?)
             """,
             (vk_track_id, dedup_key, dest_path, now_iso),
+        )
+        self._conn.execute(
+            "DELETE FROM skipped_tracks WHERE vk_track_id = ?",
+            (vk_track_id,),
         )
         self._conn.commit()
 
@@ -1483,10 +1592,16 @@ def _resolve_playlist_ref(
 
 
 def _fetch_playlist_via_camoucat(
-    client: httpx.Client, cfg: SyncConfig, ref: PlaylistRef
+    client: httpx.Client,
+    cfg: SyncConfig,
+    ref: PlaylistRef,
+    *,
+    status_out: dict[str, str] | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Fetch full playlist tracks via Camoucat's authenticated VK browser session."""
     if not cfg.camoucat_base_url:
+        if status_out is not None:
+            status_out["status"] = "disabled"
         return "", []
     headers: dict[str, str] = {}
     if cfg.camoucat_auth_token:
@@ -1519,6 +1634,8 @@ def _fetch_playlist_via_camoucat(
             )
     except Exception as exc:
         logger.warning("Camoucat playlist request failed: %s", exc)
+        if status_out is not None:
+            status_out["status"] = "error"
         return "", []
     if resp.status_code == 401:
         try:
@@ -1529,15 +1646,77 @@ def _fetch_playlist_via_camoucat(
             "Camoucat VK session unavailable (%s) — complete QR login on /vk/qr-login/start",
             err,
         )
+        if status_out is not None:
+            status_out["status"] = "auth"
         return "", []
     if resp.status_code >= 400:
         logger.warning("Camoucat playlist returned HTTP %s", resp.status_code)
+        if status_out is not None:
+            status_out["status"] = "error"
         return "", []
     data = resp.json()
     if not isinstance(data, dict) or not data.get("ok"):
+        if status_out is not None:
+            status_out["status"] = "error"
         return "", []
     title = str(data.get("title") or "").strip()
     tracks = [t for t in (data.get("tracks") or []) if isinstance(t, dict)]
+    if status_out is not None:
+        status_out["status"] = "ok" if tracks else "empty"
+    return title, tracks
+
+
+def _fetch_playlist_cached(
+    client: httpx.Client,
+    cfg: SyncConfig,
+    store: SyncStore,
+    ref: PlaylistRef,
+    *,
+    now_ts: float | None = None,
+) -> tuple[str, list[dict[str, Any]]]:
+    """Fetch VK playlist via Camoucat with persistent SQLite caching."""
+    if not cfg.camoucat_base_url:
+        return "", []
+    now = time.time() if now_ts is None else now_ts
+    playlist_key = f"{ref.owner_id}_{ref.playlist_id}"
+    cached = store.get_camoucat_playlist(playlist_key)
+    if cached is not None:
+        c_title, c_tracks, c_status, fetched_at = cached
+        age = now - fetched_at
+        if c_status == "ok" and c_tracks:
+            all_handled = all(
+                store.is_synced(
+                    f"{t.get('owner_id')}_{t.get('id')}",
+                    normalize_dedup_key(
+                        (str(t.get("artist") or "")).strip() or "Unknown Artist",
+                        (str(t.get("title") or "")).strip() or "Untitled",
+                    ),
+                )
+                or store.is_skipped(
+                    f"{t.get('owner_id')}_{t.get('id')}",
+                    cfg.max_release_age_days,
+                    now_ts=now,
+                )
+                for t in c_tracks
+            )
+            if all_handled and age < CAMOUCAT_DONE_TTL_S:
+                logger.debug("Camoucat cache hit (all handled): %s", playlist_key)
+                return c_title, []
+            if not all_handled and age < CAMOUCAT_URL_TTL_S:
+                logger.debug("Camoucat cache hit (fresh URLs): %s", playlist_key)
+                return c_title, c_tracks
+        elif c_status == "empty" and age < CAMOUCAT_EMPTY_TTL_S:
+            logger.debug("Camoucat cache hit (empty): %s", playlist_key)
+            return c_title, []
+        elif c_status == "error" and age < CAMOUCAT_ERROR_TTL_S:
+            logger.debug("Camoucat cache hit (error): %s", playlist_key)
+            return "", []
+
+    status_box: dict[str, str] = {}
+    title, tracks = _fetch_playlist_via_camoucat(client, cfg, ref, status_out=status_box)
+    status = status_box.get("status", "")
+    if status in ("ok", "empty", "error"):
+        store.save_camoucat_playlist(playlist_key, title, tracks, status, now_ts=now)
     return title, tracks
 
 
@@ -2045,9 +2224,11 @@ def _resolve_track_plan(
         if store.is_synced(vk_track_id, ver_dedup):
             return None
         if is_release_too_old(verified.release_date, cfg.max_release_age_days):
+            store.mark_skipped(vk_track_id, f"old:{verified.release_date}", cfg.max_release_age_days)
             logger.info("Skipped old verified track (%s): %s - %s", verified.release_date, verified.artist, verified.title)
             return None
         if not matches_allowed_genres(verified.genre, cfg.verify_allowed_genres):
+            store.mark_skipped(vk_track_id, f"genre:{verified.genre or 'none'}", cfg.max_release_age_days)
             logger.info("Skipped disallowed genre (%s): %s - %s", verified.genre or "none", verified.artist, verified.title)
             return None
         is_multi = bool(verified.track_total and verified.track_total > 1)
@@ -2185,7 +2366,7 @@ def _sync_post(
 
     playlist_title = ""
     if playlist_ref is not None and cfg.camoucat_base_url:
-        pl_title, pl_tracks = _fetch_playlist_via_camoucat(client, cfg, playlist_ref)
+        pl_title, pl_tracks = _fetch_playlist_cached(client, cfg, store, playlist_ref)
         if pl_tracks and (not audios or len(pl_tracks) > len(audios)):
             logger.info("Expanded album playlist %s_%s via camoucat (%s tracks vs %s attached)", playlist_ref.owner_id, playlist_ref.playlist_id, len(pl_tracks), len(audios))
             audios = pl_tracks
@@ -2220,6 +2401,8 @@ def _sync_post(
         duration = int(a.get("duration") or 0)
         vk_track_id = f"{a.get('owner_id')}_{a.get('id')}"
         if store.is_synced(vk_track_id, normalize_dedup_key(raw_artist, raw_title)):
+            continue
+        if store.is_skipped(vk_track_id, cfg.max_release_age_days):
             continue
 
         verified: VerifiedTrackMeta | None = None
