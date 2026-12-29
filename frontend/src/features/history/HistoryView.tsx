@@ -94,23 +94,34 @@ export function HistoryView({
 
 	useLockBodyScroll(Boolean(deleteTarget));
 
+	const indexedHistory = useMemo(
+		() =>
+			history.map((item) => ({
+				item,
+				hasAudio:
+					item.fileSizeBytes > 0 || Boolean(item.telegramAudioMessageId),
+				hasTimecodes: hasTracklistTimecodes(item.tracks),
+				placement: item.telegramTracklistTarget?.placement,
+				haystack:
+					`${item.title} ${item.performer} ${item.genres} ${item.sourcePlatform}`.toLowerCase(),
+			})),
+		[history],
+	);
+
 	const filtered = useMemo(() => {
 		const q = query.trim().toLowerCase();
-		return history.filter((item) => {
-			const hasAudio =
-				item.fileSizeBytes > 0 || Boolean(item.telegramAudioMessageId);
-			const hasTimecodes = hasTracklistTimecodes(item.tracks);
-			const placement = item.telegramTracklistTarget?.placement;
-
-			if (stateFilter === "with_audio" && !hasAudio) return false;
-			if (stateFilter === "awaiting_audio" && hasAudio) return false;
+		const out = [];
+		for (const entry of indexedHistory) {
+			const { item, hasAudio, hasTimecodes, placement, haystack } = entry;
+			if (stateFilter === "with_audio" && !hasAudio) continue;
+			if (stateFilter === "awaiting_audio" && hasAudio) continue;
 			if (stateFilter === "audio_caption" && placement !== "audio_caption")
-				return false;
-			if (stateFilter === "messages" && placement !== "messages") return false;
-			if (stateFilter === "no_timecodes" && hasTimecodes) return false;
+				continue;
+			if (stateFilter === "messages" && placement !== "messages") continue;
+			if (stateFilter === "no_timecodes" && hasTimecodes) continue;
 
-			if (sourceFilter === "mp3" && item.format !== "mp3") return false;
-			if (sourceFilter === "m4a" && item.format !== "m4a") return false;
+			if (sourceFilter === "mp3" && item.format !== "mp3") continue;
+			if (sourceFilter === "m4a" && item.format !== "m4a") continue;
 			if (
 				(sourceFilter === "soundcloud" ||
 					sourceFilter === "youtube" ||
@@ -119,17 +130,14 @@ export function HistoryView({
 					sourceFilter === "apple") &&
 				item.sourcePlatform !== sourceFilter
 			) {
-				return false;
+				continue;
 			}
 
-			if (q) {
-				const hay =
-					`${item.title} ${item.performer} ${item.genres} ${item.sourcePlatform}`.toLowerCase();
-				if (!hay.includes(q)) return false;
-			}
-			return true;
-		});
-	}, [history, query, stateFilter, sourceFilter]);
+			if (q && !haystack.includes(q)) continue;
+			out.push(item);
+		}
+		return out;
+	}, [indexedHistory, query, stateFilter, sourceFilter]);
 
 	const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
 	const safePage = Math.min(page, totalPages);

@@ -107,7 +107,11 @@ export function useWorkspaceData(authenticated: boolean, activeTab: NavTab) {
 		}
 	}, []);
 
+	const jobsPollInFlightRef = useRef(false);
+
 	const refreshJobs = useCallback(() => {
+		if (jobsPollInFlightRef.current) return;
+		jobsPollInFlightRef.current = true;
 		// Background polling swallows transient network errors to avoid flashing UI errors.
 		void fetchJobs()
 			.then((res) => {
@@ -116,6 +120,9 @@ export function useWorkspaceData(authenticated: boolean, activeTab: NavTab) {
 			})
 			.catch((err) => {
 				console.debug("refreshJobs poll failed:", err);
+			})
+			.finally(() => {
+				jobsPollInFlightRef.current = false;
 			});
 	}, []);
 
@@ -174,12 +181,24 @@ export function useWorkspaceData(authenticated: boolean, activeTab: NavTab) {
 	}, [authenticated, activeTab, refreshHistory]);
 
 	useEffect(() => {
-		// Poll only while work is in flight or the jobs tab is visible.
+		// Poll only while work is in flight or the jobs tab is visible (and tab is active).
 		if (!authenticated || (!hasActiveJobs && activeTab !== "jobs")) return;
-		const timer = setInterval(() => {
-			refreshJobs();
-		}, 3500);
-		return () => clearInterval(timer);
+		const tick = () => {
+			if (!document.hidden) {
+				refreshJobs();
+			}
+		};
+		const timer = setInterval(tick, 3500);
+		const onVisibilityChange = () => {
+			if (!document.hidden) {
+				refreshJobs();
+			}
+		};
+		document.addEventListener("visibilitychange", onVisibilityChange);
+		return () => {
+			clearInterval(timer);
+			document.removeEventListener("visibilitychange", onVisibilityChange);
+		};
 	}, [authenticated, hasActiveJobs, activeTab, refreshJobs]);
 
 	const upsertJob = useCallback((job: PublishJob, stats?: QueueStats) => {

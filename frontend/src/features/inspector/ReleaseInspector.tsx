@@ -9,7 +9,7 @@ import {
 	Upload,
 	X,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type {
 	AppSettings,
 	AudioFormat,
@@ -57,6 +57,7 @@ const PUBLISH_MODE_LABELS: Record<PublishMode, string> = {
 	photo_then_audio: "Обложка → Аудио → Комментарий",
 	audio_with_tracklist: "Аудио + Треклист",
 	audio_only: "Только аудиофайл",
+	plexamp: "Plexamp (локальный сервер)",
 };
 
 export function ReleaseInspector({
@@ -123,6 +124,15 @@ export function ReleaseInspector({
 		await onImportHtml(html, urlHint);
 		setShowHtmlImport(false);
 	};
+
+	const displayTracks = useMemo(
+		() => (details ? sanitizeClientTracks(details.tracks) : []),
+		[details],
+	);
+	const downloadableSources = useMemo(
+		() => (details ? details.mediaSources.filter((s) => s.downloadable) : []),
+		[details],
+	);
 
 	if (loading) {
 		return (
@@ -282,10 +292,6 @@ export function ReleaseInspector({
 		);
 	}
 
-	const displayTracks = sanitizeClientTracks(details.tracks);
-	const downloadableSources = details.mediaSources.filter(
-		(s) => s.downloadable,
-	);
 	const hasAnySource = details.mediaSources.length > 0;
 	const trimmedCustomUrl = customAudioUrl.trim();
 	const trimmedCustomArtwork = customArtworkUrl.trim();

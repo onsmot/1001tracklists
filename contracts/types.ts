@@ -84,7 +84,7 @@ export interface TracklistDetails {
 export type AudioFormat = "mp3" | "m4a";
 /** Delivery layout for messages posted to the Telegram channel. */
 export type PublishMode =
-	"photo_then_audio" | "audio_with_tracklist" | "audio_only";
+	"photo_then_audio" | "audio_with_tracklist" | "audio_only" | "plexamp";
 /** Lifecycle state of a job in the SQLite `jobs` table. */
 export type JobStatus =
 	| "discovered"
@@ -126,6 +126,7 @@ export interface PublishJob {
 	retryCount?: number;
 	maxRetries?: number;
 	nextRetryAt?: string;
+	leaseUntil?: string;
 	enrichRateLimitHits?: number;
 	enrichPreferLocal?: boolean;
 	createdAt: string;

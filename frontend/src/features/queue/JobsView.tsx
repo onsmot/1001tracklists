@@ -109,6 +109,16 @@ export function JobsView({
 		return { active, completed, failed };
 	}, [jobs, queueStats]);
 
+	const antiBotByJobId = useMemo(() => {
+		const map = new Map<string, ReturnType<typeof parseAntiBotError>>();
+		for (const job of jobs) {
+			if (job.error) {
+				map.set(job.id, parseAntiBotError(job.error));
+			}
+		}
+		return map;
+	}, [jobs]);
+
 	const filteredJobs = useMemo(() => {
 		const q = query.trim().toLowerCase();
 		return jobs.filter((job) => {
@@ -131,14 +141,14 @@ export function JobsView({
 				return false;
 			}
 			if (q) {
-				const antiBotInfo = parseAntiBotError(job.error);
+				const antiBotInfo = antiBotByJobId.get(job.id);
 				const hay =
 					`${job.title} ${job.performer} ${job.sourcePlatform || ""} ${job.progressText} ${job.error || ""} ${antiBotInfo?.title || ""}`.toLowerCase();
 				if (!hay.includes(q)) return false;
 			}
 			return true;
 		});
-	}, [jobs, query, statusFilter, targetFilter]);
+	}, [jobs, query, statusFilter, targetFilter, antiBotByJobId]);
 
 	const totalPages = Math.max(1, Math.ceil(filteredJobs.length / pageSize));
 	const safePage = Math.min(page, totalPages);
@@ -299,7 +309,7 @@ export function JobsView({
 										job.status !== "completed" && job.status !== "failed";
 									const retries = job.retryCount ?? 0;
 									const maxRetries = job.maxRetries ?? 2;
-									const antiBot = parseAntiBotError(job.error);
+									const antiBot = antiBotByJobId.get(job.id) ?? null;
 
 									return (
 										<tr

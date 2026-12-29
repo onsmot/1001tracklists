@@ -51,14 +51,28 @@ export function parseCueTextToSeconds(
 export function hasTracklistTimecodes(
 	tracks: TrackItem[] | null | undefined,
 ): boolean {
-	return Boolean(tracks?.some((t) => Boolean(t.cueFormatted)));
+	if (!tracks || tracks.length === 0) return false;
+	return tracks.some(
+		(t) =>
+			(t.cueSeconds !== null && t.cueSeconds > 0) ||
+			(Boolean(t.cueFormatted) &&
+				t.cueFormatted !== "00:00" &&
+				t.cueFormatted !== "0:00"),
+	);
 }
 
 export function countTracklistTimecodes(
 	tracks: TrackItem[] | null | undefined,
 ): number {
-	if (!tracks) return 0;
-	return tracks.filter((t) => Boolean(t.cueFormatted)).length;
+	if (!tracks || tracks.length === 0) return 0;
+	const hasPositive = hasTracklistTimecodes(tracks);
+	if (!hasPositive) return 0;
+	return tracks.filter(
+		(t, idx) =>
+			Boolean(t.cueFormatted) &&
+			(idx === 0 ||
+				(t.cueFormatted !== "00:00" && t.cueFormatted !== "0:00")),
+	).length;
 }
 
 export function sanitizeClientTracks(tracks: TrackItem[]): TrackItem[] {
