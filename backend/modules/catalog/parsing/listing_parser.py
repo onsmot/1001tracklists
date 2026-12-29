@@ -305,9 +305,3 @@ def merge_summary_lists(*lists: list[TracklistSummary]) -> list[TracklistSummary
                 else TracklistSummary(**item.__dict__)
             )
     return list(by_id.values())
-
-
-# Backwards-compatible private aliases
-_make_soup = make_soup
-_infer_audio_status = infer_audio_status
-_merge_one_summary = merge_one_summary

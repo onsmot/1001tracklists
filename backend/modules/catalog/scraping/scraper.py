@@ -48,19 +48,13 @@ from backend.core import TracklistDetails, TracklistSummary
 
 from ..parsing import (  # noqa: F401 - re-exported for compatibility
     _DISCOVER_GENRE_SLUGS,
-    _MIXCLOUD_RESERVED_SEGMENTS,
     ALLOWED_TRACKLIST_HOSTS,
     MIN_REQUEST_GAP_S,
     USER_AGENT,
     BeautifulSoup,
     RateLimitError,
-    _clean_text,
-    _extract_media_sources,
-    _infer_audio_status,
-    _make_soup,
-    _merge_one_summary,
-    _normalize_mixcloud_url,
     assert_safe_tracklist_url,
+    make_soup,
     classify_challenge_type,
     describe_anti_bot_reason,
     format_cue_seconds,
@@ -635,7 +629,7 @@ class ScraperClient:
         self, html: str, existing: list[TracklistSummary], cap: int, max_pages: int
     ) -> list[TracklistSummary]:
         try:
-            soup = _make_soup(html)
+            soup = make_soup(html)
             s_div = soup.select_one("#sDivTracklists")
             o_items = s_div.select(".oItm") if s_div else soup.select(".oItm")
             if not o_items:
@@ -674,7 +668,7 @@ class ScraperClient:
                 more_items = parse_listing_html(frag_html)
                 if more_items:
                     collected = merge_summary_lists(collected, more_items)
-                frag_soup = _make_soup(frag_html)
+                frag_soup = make_soup(frag_html)
                 frag_items = frag_soup.select(".oItm") or frag_soup.select("div.bItm")
                 if not frag_items:
                     break

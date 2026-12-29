@@ -34,6 +34,112 @@ _PLATFORM_PRIORITY = {
 }
 
 
+_RAW_HTML_MEDIA_RULES: tuple[tuple[str, str, re.Pattern[str], Any, bool], ...] = (
+    (
+        "soundcloud",
+        "SoundCloud",
+        re.compile(r"https?://api\.soundcloud\.com/tracks/\d+", re.I),
+        lambda m: m.group(0),
+        False,
+    ),
+    (
+        "youtube",
+        "YouTube",
+        re.compile(
+            r"https?://(?:www\.)?youtube(?:-nocookie)?\.com/embed/([A-Za-z0-9_-]{11})",
+            re.I,
+        ),
+        lambda m: f"https://www.youtube.com/watch?v={m.group(1)}",
+        False,
+    ),
+    (
+        "youtube",
+        "YouTube",
+        re.compile(r'id="ytWidget_([A-Za-z0-9_-]{11})"', re.I),
+        lambda m: f"https://www.youtube.com/watch?v={m.group(1)}",
+        False,
+    ),
+    (
+        "mixcloud",
+        "Mixcloud",
+        re.compile(
+            r"(?:https?:)?//(?:player-widget|www|app)?\.?mixcloud\.com/widget/iframe/[^\"'\s<>]+",
+            re.I,
+        ),
+        lambda m: m.group(0),
+        True,
+    ),
+    (
+        "mixcloud",
+        "Mixcloud",
+        re.compile(
+            r"https?://(?:www\.)?mixcloud\.com/[A-Za-z0-9_.\-%]+/[A-Za-z0-9_.\-%]+/?",
+            re.I,
+        ),
+        lambda m: m.group(0),
+        True,
+    ),
+    (
+        "apple",
+        "Apple Podcasts",
+        re.compile(r"https?://(?:embed\.)?podcasts\.apple\.com/[^\"'\s<]+", re.I),
+        lambda m: m.group(0).replace("embed.podcasts.apple.com", "podcasts.apple.com"),
+        False,
+    ),
+    (
+        "bbc",
+        "BBC Sounds",
+        re.compile(
+            r"https?://(?:www\.)?bbc\.(?:co\.uk|com)/(?:programmes|sounds/play|iplayer/episode)/([a-z0-9]{8})",
+            re.I,
+        ),
+        lambda m: f"https://www.bbc.co.uk/programmes/{m.group(1).lower()}",
+        False,
+    ),
+)
+
+_BBC_IFRAME_RE = re.compile(
+    r"bbc\.(?:co\.uk|com)/(?:programmes|sounds/play|iplayer/episode)/([a-z0-9]{8})",
+    re.I,
+)
+
+
+def _extract_iframe_source(src: str) -> tuple[str, str, str] | None:
+    if "w.soundcloud.com/player/" in src:
+        try:
+            parsed = urllib.parse.urlsplit(
+                f"https:{src}" if src.startswith("//") else src
+            )
+            sc_url = (urllib.parse.parse_qs(parsed.query).get("url") or [""])[0]
+            return ("soundcloud", sc_url, "SoundCloud") if sc_url else None
+        except ValueError:
+            return None
+    if "youtube.com/embed/" in src or "youtube-nocookie.com/embed/" in src:
+        m = re.search(r"embed/([A-Za-z0-9_-]{11})", src)
+        return (
+            ("youtube", f"https://www.youtube.com/watch?v={m.group(1)}", "YouTube")
+            if m
+            else None
+        )
+    if "mixcloud.com" in src.lower():
+        return ("mixcloud", src, "Mixcloud")
+    if "hearthis.at" in src:
+        return ("hearthis", f"https:{src}" if src.startswith("//") else src, "HearThis.at")
+    if "podcasts.apple.com" in src:
+        norm = re.sub(r"^//", "https://", src).replace(
+            "embed.podcasts.apple.com", "podcasts.apple.com"
+        )
+        return ("apple", norm, "Apple Podcasts")
+    if "bbc.co.uk/" in src or "bbc.com/" in src:
+        m = _BBC_IFRAME_RE.search(src)
+        return (
+            ("bbc", f"https://www.bbc.co.uk/programmes/{m.group(1).lower()}", "BBC Sounds")
+            if m
+            else None
+        )
+    return None
+
+
 def extract_media_sources(soup: Any, raw_html: str) -> list[MediaSource]:
     """Extract and prioritize downloadable media links from a tracklist page.
 
@@ -73,52 +179,10 @@ def extract_media_sources(soup: Any, raw_html: str) -> list[MediaSource]:
         ).strip()
         if not src:
             continue
-        if "w.soundcloud.com/player/" in src:
-            try:
-                parsed = urllib.parse.urlsplit(
-                    f"https:{src}" if src.startswith("//") else src
-                )
-                sc_url = (urllib.parse.parse_qs(parsed.query).get("url") or [""])[0]
-                if sc_url:
-                    add_source("soundcloud", sc_url, "SoundCloud", True)
-            except ValueError:
-                continue
-        elif "youtube.com/embed/" in src or "youtube-nocookie.com/embed/" in src:
-            m = re.search(r"embed/([A-Za-z0-9_-]{11})", src)
-            if m:
-                add_source(
-                    "youtube",
-                    f"https://www.youtube.com/watch?v={m.group(1)}",
-                    "YouTube",
-                    True,
-                )
-        elif "mixcloud.com" in src.lower():
-            add_source("mixcloud", src, "Mixcloud", True)
-        elif "hearthis.at" in src:
-            add_source(
-                "hearthis",
-                f"https:{src}" if src.startswith("//") else src,
-                "HearThis.at",
-                True,
-            )
-        elif "podcasts.apple.com" in src:
-            norm = re.sub(r"^//", "https://", src).replace(
-                "embed.podcasts.apple.com", "podcasts.apple.com"
-            )
-            add_source("apple", norm, "Apple Podcasts", True)
-        elif "bbc.co.uk/" in src or "bbc.com/" in src:
-            m = re.search(
-                r"bbc\.(?:co\.uk|com)/(?:programmes|sounds/play|iplayer/episode)/([a-z0-9]{8})",
-                src,
-                re.I,
-            )
-            if m:
-                add_source(
-                    "bbc",
-                    f"https://www.bbc.co.uk/programmes/{m.group(1).lower()}",
-                    "BBC Sounds",
-                    True,
-                )
+        parsed_iframe = _extract_iframe_source(src)
+        if parsed_iframe:
+            plat, url, label = parsed_iframe
+            add_source(plat, url, label, True)
 
     # 1b. Lazy-loaded widget attributes
     for attr in ("data-feed", "data-href", "data-url", "data-src"):
@@ -129,53 +193,10 @@ def extract_media_sources(soup: Any, raw_html: str) -> list[MediaSource]:
 
     # 2. Raw HTML matches (including JSON-escaped slashes and HTML entities)
     unescaped_html = html_lib.unescape(raw_html).replace("\\/", "/")
-
-    for m in re.finditer(r"https?://api\.soundcloud\.com/tracks/\d+", raw_html, re.I):
-        add_source("soundcloud", m.group(0), "SoundCloud", True)
-    for m in re.finditer(
-        r"https?://(?:www\.)?youtube(?:-nocookie)?\.com/embed/([A-Za-z0-9_-]{11})",
-        raw_html,
-        re.I,
-    ):
-        add_source(
-            "youtube", f"https://www.youtube.com/watch?v={m.group(1)}", "YouTube", True
-        )
-    for m in re.finditer(r'id="ytWidget_([A-Za-z0-9_-]{11})"', raw_html, re.I):
-        add_source(
-            "youtube", f"https://www.youtube.com/watch?v={m.group(1)}", "YouTube", True
-        )
-    for m in re.finditer(
-        r"(?:https?:)?//(?:player-widget|www|app)?\.?mixcloud\.com/widget/iframe/[^\"'\s<>]+",
-        unescaped_html,
-        re.I,
-    ):
-        add_source("mixcloud", m.group(0), "Mixcloud", True)
-    for m in re.finditer(
-        r"https?://(?:www\.)?mixcloud\.com/[A-Za-z0-9_.\-%]+/[A-Za-z0-9_.\-%]+/?",
-        unescaped_html,
-        re.I,
-    ):
-        add_source("mixcloud", m.group(0), "Mixcloud", True)
-    for m in re.finditer(
-        r"https?://(?:embed\.)?podcasts\.apple\.com/[^\"'\s<]+", raw_html, re.I
-    ):
-        add_source(
-            "apple",
-            m.group(0).replace("embed.podcasts.apple.com", "podcasts.apple.com"),
-            "Apple Podcasts",
-            True,
-        )
-    for m in re.finditer(
-        r"https?://(?:www\.)?bbc\.(?:co\.uk|com)/(?:programmes|sounds/play|iplayer/episode)/([a-z0-9]{8})",
-        raw_html,
-        re.I,
-    ):
-        add_source(
-            "bbc",
-            f"https://www.bbc.co.uk/programmes/{m.group(1).lower()}",
-            "BBC Sounds",
-            True,
-        )
+    for plat, label, pattern, build_url, use_unescaped in _RAW_HTML_MEDIA_RULES:
+        haystack = unescaped_html if use_unescaped else raw_html
+        for m in pattern.finditer(haystack):
+            add_source(plat, build_url(m), label, True)
 
     # 3. #mediaTab1001 links
     for a in soup.select("#mediaTab1001 a[href]"):
@@ -402,5 +423,3 @@ def parse_tracklist_details_html(html: str, source_url: str) -> TracklistDetails
     )
 
 
-# Backwards-compatible private alias
-_extract_media_sources = extract_media_sources

@@ -124,7 +124,7 @@ def is_tailscale_cgnat_host(raw_url: str) -> bool:
             return False
         net = ipaddress.ip_network("100.64.0.0/10")
         return ip in net
-    except Exception:
+    except (ValueError, TypeError):
         return False
 
 
@@ -176,7 +176,7 @@ def mask_proxy_url(raw_url: str) -> str:
         port = f":{parsed.port}" if parsed.port else ""
         auth = "***@" if parsed.username else ""
         return f"{parsed.scheme}://{auth}{host}{port}"
-    except Exception:
+    except ValueError:
         return "configured"
 
 
@@ -249,7 +249,3 @@ def is_anti_bot_response(status: int, html: str) -> bool:
         ``True`` if rate-limiting or a Turnstile challenge is detected.
     """
     return describe_anti_bot_reason(status, html) is not None
-
-
-# Backwards-compatible private alias
-_clean_text = clean_text

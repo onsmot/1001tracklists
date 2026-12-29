@@ -76,7 +76,7 @@ def normalize_mixcloud_url(raw: str) -> str | None:
         return None
     try:
         parsed = urllib.parse.urlsplit(s)
-    except Exception:
+    except ValueError:
         return None
     host = (parsed.hostname or "").lower()
     if not (host == "mixcloud.com" or host.endswith(".mixcloud.com")):
@@ -108,8 +108,3 @@ def normalize_mixcloud_url(raw: str) -> str | None:
     if show_seg.lower() in _MIXCLOUD_PROFILE_TABS:
         return None
     return f"https://www.mixcloud.com/{user_seg}/{show_seg}/"
-
-
-# Backwards-compatible private aliases
-_MIXCLOUD_RESERVED_SEGMENTS = MIXCLOUD_RESERVED_SEGMENTS
-_normalize_mixcloud_url = normalize_mixcloud_url

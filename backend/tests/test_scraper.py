@@ -411,7 +411,7 @@ class ScraperUnitTests(unittest.TestCase):
         with (
             patch.object(
                 scraper_mod,
-                "_make_soup",
+                "make_soup",
                 side_effect=[_Soup([_Node("100")]), _Soup([_Node("101")])],
             ),
             patch.object(
@@ -426,7 +426,7 @@ class ScraperUnitTests(unittest.TestCase):
 
         # Same last_id stops pagination, and exception falls back cleanly
         with (
-            patch.object(scraper_mod, "_make_soup", return_value=_Soup([_Node("100")])),
+            patch.object(scraper_mod, "make_soup", return_value=_Soup([_Node("100")])),
             patch.object(sc, "throttled_post_form", return_value=(200, page1)),
             patch.object(scraper_mod, "parse_listing_html", return_value=[]),
         ):
@@ -435,7 +435,7 @@ class ScraperUnitTests(unittest.TestCase):
             )
 
         with patch.object(
-            scraper_mod, "_make_soup", side_effect=RuntimeError("soup fail")
+            scraper_mod, "make_soup", side_effect=RuntimeError("soup fail")
         ):
             self.assertEqual(
                 sc._enrich_homepage_ajax("<home/>", existing, max_items=30), existing
