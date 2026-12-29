@@ -80,9 +80,10 @@ export default function App() {
 		onAuthFailure(() => setAuthenticated(false));
 		fetchAuthStatus()
 			.then((status) => setAuthStatus(status))
-			.catch(() =>
-				setAuthStatus({ configured: true, needsSetup: false, mode: "env" }),
-			);
+			.catch((err) => {
+				console.warn("fetchAuthStatus failed:", err);
+				setAuthStatus({ configured: true, needsSetup: false, mode: "env" });
+			});
 		return () => onAuthFailure(null);
 	}, []);
 
