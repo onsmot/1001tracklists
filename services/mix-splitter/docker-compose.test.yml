@@ -3,8 +3,8 @@ services:
     build:
       context: .
     container_name: mix-splitter-test
-    ports:
-      - "127.0.0.1:8210:8210"
+    network_mode: host
+    command: ["uvicorn", "server:app", "--host", "127.0.0.1", "--port", "8210"]
     environment:
       MIX_SPLITTER_DATA_DIR: /data
       MIX_SPLITTER_MEDIA_DIR: /media
