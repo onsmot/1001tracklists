@@ -16,6 +16,7 @@ from backend.core import (
     env_str,
     mask_secret,
     normalize_chat_key,
+    set_telegram_webhook_health,
     verify_password,
 )
 from backend.modules.catalog import ScraperClient, mask_proxy_url
@@ -208,8 +209,6 @@ class SetCastServerState:
                     status["webhookPendingCount"] = pending_cnt
                     if wh.get("last_error_message"):
                         status["webhookLastError"] = str(wh["last_error_message"])
-                    from backend.core import set_telegram_webhook_health
-
                     expected_base = self.public_base_url.rstrip("/")
                     if expected_base.startswith("https://"):
                         set_telegram_webhook_health(

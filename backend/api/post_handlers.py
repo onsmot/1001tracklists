@@ -8,6 +8,7 @@ from typing import Any
 
 from backend.core import AppSettings, parse_cookies_payload
 from backend.modules.audio import validate_external_media_url
+from backend.modules.catalog import validate_proxy_url
 from backend.modules.delivery import (
     build_telegram_post_texts,
     delete_telegram_messages,
@@ -274,8 +275,6 @@ def handle_save_settings(
     val = body.get("value")
     try:
         if key == "app_settings":
-            from backend.modules.catalog import validate_proxy_url
-
             settings = AppSettings.from_dict(val if isinstance(val, dict) else body)
             if settings.scraper_proxy_url:
                 settings.scraper_proxy_url = validate_proxy_url(

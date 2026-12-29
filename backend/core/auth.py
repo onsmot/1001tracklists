@@ -75,7 +75,7 @@ def verify_telegram_init_data(
         pairs = urllib.parse.parse_qsl(
             raw, keep_blank_values=True, strict_parsing=False
         )
-    except Exception:
+    except ValueError:
         return None
     params: dict[str, str] = {}
     received_hash = ""

@@ -11,7 +11,13 @@ import time
 from pathlib import Path
 
 from backend.api import SetCastServerState, create_http_server
-from backend.core import configure_logging, env_int, env_str, utc_now_iso
+from backend.core import (
+    configure_logging,
+    env_int,
+    env_str,
+    set_telegram_webhook_health,
+    utc_now_iso,
+)
 from backend.core import parse_iso_timestamp as _parse_iso_ts
 from backend.modules.catalog import ScraperClient
 from backend.modules.delivery import telegram_request
@@ -70,8 +76,6 @@ def _ensure_webhook_registered(state: SetCastServerState) -> bool:
     if not token:
         return False
     expected_url = f"{base}/webhook/telegram"
-    from backend.core import set_telegram_webhook_health
-
     try:
         info = telegram_request(token, "getWebhookInfo", {}, timeout_s=15.0)
     except Exception as exc:

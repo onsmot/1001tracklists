@@ -16,6 +16,7 @@ from backend.core import (
     MTPROTO_SAFE_LIMIT_BYTES,
     MediaSource,
     env_str,
+    inc_audio_download,
 )
 
 from .bbc import (
@@ -799,6 +800,73 @@ def _transcode_audio(
                     Path(p_str).unlink(missing_ok=True)
 
 
+def _download_source_with_retry(
+    *,
+    source: MediaSource,
+    dl_dir: Path,
+    safe_id: str,
+    yt_dlp_base: list[str],
+    plugins_dir: Path,
+    has_plugins_dir: bool,
+    allow_large_mtproto: bool,
+    youtube_cookies_path: str | None,
+    mixcloud_cookies_path: str | None,
+    proxy_url: str,
+    on_stage: Callable[[str, str], None] | None,
+) -> tuple[Path | None, str, str]:
+    used_platform = source.platform
+    last_err = ""
+    for attempt in (1, 2):
+        downloaded_raw: Path | None = None
+        caught_err: Exception | None = None
+        try:
+            if on_stage:
+                on_stage(
+                    "downloading",
+                    f"Подключение к {source.label}{' (повтор)' if attempt > 1 else ''}...",
+                )
+            downloaded_raw, used_platform, err = _download_single_source(
+                source=source,
+                dl_dir=dl_dir,
+                safe_id=safe_id,
+                yt_dlp_base=yt_dlp_base,
+                plugins_dir=plugins_dir,
+                has_plugins_dir=has_plugins_dir,
+                allow_large_mtproto=allow_large_mtproto,
+                youtube_cookies_path=youtube_cookies_path,
+                mixcloud_cookies_path=mixcloud_cookies_path,
+                proxy_url=proxy_url,
+                on_stage=on_stage,
+            )
+            if err:
+                last_err = err
+            if downloaded_raw:
+                return downloaded_raw, used_platform, last_err
+        except Exception as err:
+            caught_err = err
+            last_err = str(err)
+        finally:
+            if not downloaded_raw:
+                _cleanup_leftover_sources(dl_dir, safe_id)
+
+        if caught_err is None and not last_err:
+            break
+        will_retry = attempt < 2 and (
+            _is_transient_download_error(caught_err, last_err)
+            or _is_retryable_strategy_error(last_err)
+        )
+        logger.warning(
+            "Audio download attempt %d failed platform=%s retry=%s: %s",
+            attempt,
+            used_platform or "unknown",
+            will_retry,
+            last_err,
+        )
+        if not will_retry:
+            break
+    return None, used_platform, last_err
+
+
 def download_and_prepare_audio(
     *,
     job_id: str,
@@ -841,57 +909,23 @@ def download_and_prepare_audio(
     last_err = ""
 
     for source in ordered:
-        for attempt in (1, 2):
-            caught_err: Exception | None = None
-            try:
-                if on_stage:
-                    on_stage(
-                        "downloading",
-                        f"Подключение к {source.label}{' (повтор)' if attempt > 1 else ''}...",
-                    )
-                downloaded_raw, used_platform, err = _download_single_source(
-                    source=source,
-                    dl_dir=dl_dir,
-                    safe_id=safe_id,
-                    yt_dlp_base=yt_dlp_base,
-                    plugins_dir=plugins_dir,
-                    has_plugins_dir=has_plugins_dir,
-                    allow_large_mtproto=allow_large_mtproto,
-                    youtube_cookies_path=youtube_cookies_path,
-                    mixcloud_cookies_path=mixcloud_cookies_path,
-                    proxy_url=proxy_url,
-                    on_stage=on_stage,
-                )
-                if err:
-                    last_err = err
-                if downloaded_raw:
-                    break
-            except Exception as err:
-                caught_err = err
-                last_err = str(err)
-            finally:
-                if not downloaded_raw:
-                    _cleanup_leftover_sources(dl_dir, safe_id)
-
-            if caught_err is None and not last_err:
-                break
-            will_retry = attempt < 2 and (
-                _is_transient_download_error(caught_err, last_err)
-                or _is_retryable_strategy_error(last_err)
-            )
-            logger.warning(
-                "Audio download attempt %d failed platform=%s retry=%s: %s",
-                attempt,
-                used_platform or "unknown",
-                will_retry,
-                last_err,
-            )
-            if not will_retry:
-                break
+        downloaded_raw, used_platform, err = _download_source_with_retry(
+            source=source,
+            dl_dir=dl_dir,
+            safe_id=safe_id,
+            yt_dlp_base=yt_dlp_base,
+            plugins_dir=plugins_dir,
+            has_plugins_dir=has_plugins_dir,
+            allow_large_mtproto=allow_large_mtproto,
+            youtube_cookies_path=youtube_cookies_path,
+            mixcloud_cookies_path=mixcloud_cookies_path,
+            proxy_url=proxy_url,
+            on_stage=on_stage,
+        )
+        if err:
+            last_err = err
         if downloaded_raw:
             break
-
-    from backend.core import inc_audio_download
 
     if not downloaded_raw or not downloaded_raw.exists():
         lower_last = (last_err or "").lower()

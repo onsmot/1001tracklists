@@ -507,6 +507,76 @@ def publish_to_telegram(
     }
 
 
+def _link_and_comment_late_audio(
+    *,
+    token: str,
+    channel_id: str,
+    numeric_channel_id: str,
+    linked_chat_id: str | None,
+    record: PublishedRecord,
+    details: TracklistDetails,
+    settings: AppSettings,
+    first_audio_msg_id: int,
+    tracklist_html: str,
+    forward_resolver: Callable[[str, int], tuple[int, int] | None] | None,
+    warnings: list[str],
+) -> TelegramTracklistTarget | None:
+    link_channel = channel_id if channel_id.startswith("@") else numeric_channel_id
+    audio_url = build_telegram_message_url(link_channel, first_audio_msg_id)
+    if record.telegram_photo_message_id and audio_url:
+        updated_header, _, _ = build_telegram_post_texts(
+            url=details.url or record.tracklist_url,
+            date=details.date or record.date or "",
+            genres=details.genres or record.genres,
+            tracks=details.tracks or record.tracks or [],
+            settings=settings,
+            title=details.title or record.title,
+            audio_message_url=audio_url,
+        )
+        if updated_header:
+            try:
+                safe_edit_caption(
+                    token,
+                    numeric_channel_id,
+                    record.telegram_photo_message_id,
+                    updated_header,
+                )
+            except Exception as exc:
+                msg = f"Failed to update cover caption ({record.telegram_photo_message_id}): {exc}"
+                warnings.append(msg)
+                logger.warning("%s", msg, exc_info=True)
+
+    if not tracklist_html:
+        return None
+    if not linked_chat_id:
+        inc_telegram_comment_dropped("no_linked_chat")
+        msg = (
+            f"Comment for late audio ({first_audio_msg_id}) skipped: "
+            "channel has no linked discussion group."
+        )
+        warnings.append(msg)
+        logger.warning("%s", msg)
+        return None
+    if forward_resolver is None:
+        inc_telegram_comment_dropped("no_forward_id")
+        msg = (
+            f"Comment for late audio ({first_audio_msg_id}) skipped: "
+            "auto-forward resolver is not configured."
+        )
+        warnings.append(msg)
+        logger.warning("%s", msg)
+        return None
+    return _try_send_comment(
+        token=token,
+        linked_chat_id=linked_chat_id,
+        anchor_id=first_audio_msg_id,
+        tracklist_html=tracklist_html,
+        wait_for_forward=lambda mid: forward_resolver(numeric_channel_id, mid),
+        warnings=warnings,
+        label="late audio",
+    )
+
+
 def attach_audio_to_published_post(
     *,
     token: str,
@@ -593,62 +663,21 @@ def attach_audio_to_published_post(
     warnings: list[str] = []
     next_target = record.telegram_tracklist_target
     if is_photo_mode and first_audio_msg_id:
-        link_channel = channel_id if channel_id.startswith("@") else numeric_channel_id
-        audio_url = build_telegram_message_url(link_channel, first_audio_msg_id)
-        if record.telegram_photo_message_id and audio_url:
-            updated_header, _, _ = build_telegram_post_texts(
-                url=details.url or record.tracklist_url,
-                date=details.date or record.date or "",
-                genres=details.genres or record.genres,
-                tracks=details.tracks or record.tracks or [],
-                settings=settings,
-                title=details.title or record.title,
-                audio_message_url=audio_url,
-            )
-            if updated_header:
-                try:
-                    safe_edit_caption(
-                        token,
-                        numeric_channel_id,
-                        record.telegram_photo_message_id,
-                        updated_header,
-                    )
-                except Exception as exc:
-                    msg = f"Failed to update cover caption ({record.telegram_photo_message_id}): {exc}"
-                    warnings.append(msg)
-                    logger.warning("%s", msg)
-
-        if tracklist_html:
-            if not linked_chat_id:
-                inc_telegram_comment_dropped("no_linked_chat")
-                msg = (
-                    f"Comment for late audio ({first_audio_msg_id}) skipped: "
-                    "channel has no linked discussion group."
-                )
-                warnings.append(msg)
-                logger.warning("%s", msg)
-            elif forward_resolver is None:
-                inc_telegram_comment_dropped("no_forward_id")
-                msg = (
-                    f"Comment for late audio ({first_audio_msg_id}) skipped: "
-                    "auto-forward resolver is not configured."
-                )
-                warnings.append(msg)
-                logger.warning("%s", msg)
-            else:
-                sent_target = _try_send_comment(
-                    token=token,
-                    linked_chat_id=linked_chat_id,
-                    anchor_id=first_audio_msg_id,
-                    tracklist_html=tracklist_html,
-                    wait_for_forward=lambda mid: forward_resolver(
-                        numeric_channel_id, mid
-                    ),
-                    warnings=warnings,
-                    label="late audio",
-                )
-                if sent_target is not None:
-                    next_target = sent_target
+        sent_target = _link_and_comment_late_audio(
+            token=token,
+            channel_id=channel_id,
+            numeric_channel_id=numeric_channel_id,
+            linked_chat_id=linked_chat_id,
+            record=record,
+            details=details,
+            settings=settings,
+            first_audio_msg_id=first_audio_msg_id,
+            tracklist_html=tracklist_html,
+            forward_resolver=forward_resolver,
+            warnings=warnings,
+        )
+        if sent_target is not None:
+            next_target = sent_target
     elif use_caption and first_audio_msg_id:
         if (
             record.telegram_tracklist_target

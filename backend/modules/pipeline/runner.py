@@ -20,6 +20,8 @@ from backend.core import (
     TrackedRelease,
     TrackItem,
     TracklistDetails,
+    inc_audio_fallback_no_audio,
+    record_publish_success,
     utc_now_iso,
 )
 from backend.core import iso_after_seconds as _iso_after_seconds
@@ -244,8 +246,6 @@ class JobRunner(JobIntakeMixin, TrackedReleasesMixin):
                 raise
             warning = str(audio_exc)
             result["audio_warning"] = warning
-            from backend.core import inc_audio_fallback_no_audio
-
             inc_audio_fallback_no_audio()
             logger.warning(
                 "Audio unavailable for %s, publishing post without audio and continuing queue: %s",
@@ -269,6 +269,88 @@ class JobRunner(JobIntakeMixin, TrackedReleasesMixin):
         )
         return result
 
+    @staticmethod
+    def _cleanup_temp_media(media: dict[str, Any]) -> None:
+        for temp_f in (
+            *(media.get("audio_paths") or ()),
+            media.get("cover_hq_path"),
+            media.get("thumb_path"),
+        ):
+            if temp_f:
+                Path(temp_f).unlink(missing_ok=True)
+
+    def _commit_published_record(
+        self,
+        *,
+        job: PublishJob,
+        details: TracklistDetails,
+        media: dict[str, Any],
+        eff_art: str,
+        cue_status: str,
+        publish_mode: str,
+        tg_res: dict[str, Any] | None = None,
+    ) -> None:
+        has_audio = len(media["audio_paths"]) > 0
+        has_tc = has_tracklist_timecodes(details.tracks)
+        published_at = utc_now_iso()
+        tg = tg_res or {}
+        # Commit history, seen-state, and tracked follow-up atomically so a crash
+        # cannot leave a published post unrecorded or spuriously re-queued.
+        with self.store.transaction():
+            self.store.save_history_record(
+                PublishedRecord(
+                    id=job.id,
+                    tracklist_id=details.id,
+                    tracklist_url=details.url,
+                    title=details.title,
+                    performer=details.performer,
+                    genres=details.genres,
+                    date=details.date,
+                    artwork_url=eff_art,
+                    format=job.format,
+                    bitrate_kbps=media["bitrate_kbps"],
+                    file_size_bytes=media["total_size_bytes"],
+                    duration_seconds=media["duration_seconds"],
+                    track_count=len(details.tracks),
+                    source_platform=media["source_platform"],
+                    publish_mode=publish_mode,
+                    telegram_channel_id=tg.get("channelId"),
+                    telegram_message_id=tg.get("messageId"),
+                    telegram_photo_message_id=tg.get("photoMessageId"),
+                    telegram_audio_message_id=tg.get("audioMessageId"),
+                    telegram_tracklist_target=tg.get("tracklistTarget"),
+                    telegram_message_url=tg.get("messageUrl"),
+                    tracks=details.tracks,
+                    cue_status=cue_status,
+                    published_at=published_at,
+                )
+            )
+            self.store.mark_tracklist_seen(
+                tracklist_id=details.id,
+                url=details.url,
+                title=details.title,
+                status="published",
+            )
+            if not has_audio or not has_tc:
+                self.store.save_tracked_release(
+                    TrackedRelease(
+                        tracklist_id=details.id,
+                        url=details.url,
+                        title=details.title,
+                        performer=details.performer,
+                        artwork_url=eff_art,
+                        has_audio=has_audio,
+                        has_timecodes=has_tc,
+                        telegram_message_id=tg.get("audioMessageId")
+                        or tg.get("messageId"),
+                        telegram_audio_message_id=tg.get("audioMessageId"),
+                        telegram_tracklist_target=tg.get("tracklistTarget"),
+                        updated_at=published_at,
+                    )
+                )
+            else:
+                self.store.remove_tracked_release(details.id)
+
     def _publish_and_record(
         self,
         *,
@@ -286,108 +368,66 @@ class JobRunner(JobIntakeMixin, TrackedReleasesMixin):
         has_tg = bool(token and channel_id)
         use_plexamp = is_plexamp_configured()
 
-        if use_plexamp and not has_tg:
-            self._update_job(
-                job.id,
-                status="uploading",
-                progress_text=f"Публикация в Plexamp / TG Drive ({total_size_bytes / 1024 / 1024:.1f} МБ)...",
-            )
-            try:
-                publish_to_plexamp(
-                    details=details,
-                    audio_paths=audio_paths,
-                    cover_hq_path=media["cover_hq_path"],
-                    on_progress=lambda txt: self._update_job(
-                        job.id, status="uploading", progress_text=txt
-                    ),
-                )
-                has_audio = len(audio_paths) > 0
-                has_tc = has_tracklist_timecodes(details.tracks)
-                with self.store.transaction():
-                    self.store.save_history_record(
-                        PublishedRecord(
-                            id=job.id,
-                            tracklist_id=details.id,
-                            tracklist_url=details.url,
-                            title=details.title,
-                            performer=details.performer,
-                            genres=details.genres,
-                            date=details.date,
-                            artwork_url=eff_art,
-                            format=job.format,
-                            bitrate_kbps=media["bitrate_kbps"],
-                            file_size_bytes=total_size_bytes,
-                            duration_seconds=media["duration_seconds"],
-                            track_count=len(details.tracks),
-                            source_platform=media["source_platform"],
-                            publish_mode="plexamp",
-                            tracks=details.tracks,
-                            cue_status=cue_status,
-                            published_at=utc_now_iso(),
-                        )
-                    )
-                    self.store.mark_tracklist_seen(
-                        tracklist_id=details.id,
-                        url=details.url,
-                        title=details.title,
-                        status="published",
-                    )
-                    if not has_audio or not has_tc:
-                        self.store.save_tracked_release(
-                            TrackedRelease(
-                                tracklist_id=details.id,
-                                url=details.url,
-                                title=details.title,
-                                performer=details.performer,
-                                artwork_url=eff_art,
-                                has_audio=has_audio,
-                                has_timecodes=has_tc,
-                                updated_at=utc_now_iso(),
-                            )
-                        )
-                    else:
-                        self.store.remove_tracked_release(details.id)
-                return None, None
-            finally:
-                for temp_f in (*audio_paths, media["cover_hq_path"], media["thumb_path"]):
-                    if temp_f:
-                        Path(temp_f).unlink(missing_ok=True)
-
-        if not has_tg:
-            raise RuntimeError("Telegram Bot Token или Channel ID не настроены.")
-
-        if use_plexamp and audio_paths:
-            self._update_job(
-                job.id,
-                status="uploading",
-                progress_text=f"Публикация в Plexamp / TG Drive ({total_size_bytes / 1024 / 1024:.1f} МБ)...",
-            )
-            try:
-                publish_to_plexamp(
-                    details=details,
-                    audio_paths=audio_paths,
-                    cover_hq_path=media["cover_hq_path"],
-                    on_progress=lambda txt: self._update_job(
-                        job.id, status="uploading", progress_text=txt
-                    ),
-                )
-            except Exception as plex_exc:
-                logger.warning(
-                    "Plexamp publish failed for %s (continuing to Telegram): %s",
-                    details.id,
-                    plex_exc,
-                )
-
-        self._update_job(
-            job.id,
-            status="uploading",
-            progress_text=(
-                f"Отправка в Telegram ({total_size_bytes / 1024 / 1024:.1f} МБ)..."
-                if audio_paths
-                else "Публикация релиза в Telegram (без аудио)..."
-            ),
-        )
         try:
+            if use_plexamp and not has_tg:
+                self._update_job(
+                    job.id,
+                    status="uploading",
+                    progress_text=f"Публикация в Plexamp / TG Drive ({total_size_bytes / 1024 / 1024:.1f} МБ)...",
+                )
+                publish_to_plexamp(
+                    details=details,
+                    audio_paths=audio_paths,
+                    cover_hq_path=media["cover_hq_path"],
+                    on_progress=lambda txt: self._update_job(
+                        job.id, status="uploading", progress_text=txt
+                    ),
+                )
+                self._commit_published_record(
+                    job=job,
+                    details=details,
+                    media=media,
+                    eff_art=eff_art,
+                    cue_status=cue_status,
+                    publish_mode="plexamp",
+                )
+                return None, None
+
+            if not has_tg:
+                raise RuntimeError("Telegram Bot Token или Channel ID не настроены.")
+
+            if use_plexamp and audio_paths:
+                self._update_job(
+                    job.id,
+                    status="uploading",
+                    progress_text=f"Публикация в Plexamp / TG Drive ({total_size_bytes / 1024 / 1024:.1f} МБ)...",
+                )
+                try:
+                    publish_to_plexamp(
+                        details=details,
+                        audio_paths=audio_paths,
+                        cover_hq_path=media["cover_hq_path"],
+                        on_progress=lambda txt: self._update_job(
+                            job.id, status="uploading", progress_text=txt
+                        ),
+                    )
+                except Exception as plex_exc:
+                    logger.warning(
+                        "Plexamp publish failed for %s (continuing to Telegram): %s",
+                        details.id,
+                        plex_exc,
+                        exc_info=True,
+                    )
+
+            self._update_job(
+                job.id,
+                status="uploading",
+                progress_text=(
+                    f"Отправка в Telegram ({total_size_bytes / 1024 / 1024:.1f} МБ)..."
+                    if audio_paths
+                    else "Публикация релиза в Telegram (без аудио)..."
+                ),
+            )
             tg_res = publish_to_telegram(
                 token=token,
                 channel_id=channel_id,
@@ -407,73 +447,19 @@ class JobRunner(JobIntakeMixin, TrackedReleasesMixin):
                     job.id, status="uploading", progress_text=txt
                 ),
             )
-            tg_msg_id = tg_res["messageId"]
-            tg_msg_url = tg_res.get("messageUrl")
-
-            has_audio = len(audio_paths) > 0
-            has_tc = has_tracklist_timecodes(details.tracks)
-            # Commit history, seen-state, and tracked follow-up atomically so a crash
-            # cannot leave a published post unrecorded or spuriously re-queued.
-            with self.store.transaction():
-                self.store.save_history_record(
-                    PublishedRecord(
-                        id=job.id,
-                        tracklist_id=details.id,
-                        tracklist_url=details.url,
-                        title=details.title,
-                        performer=details.performer,
-                        genres=details.genres,
-                        date=details.date,
-                        artwork_url=eff_art,
-                        format=job.format,
-                        bitrate_kbps=media["bitrate_kbps"],
-                        file_size_bytes=total_size_bytes,
-                        duration_seconds=media["duration_seconds"],
-                        track_count=len(details.tracks),
-                        source_platform=media["source_platform"],
-                        publish_mode=job.publish_mode,
-                        telegram_channel_id=tg_res["channelId"],
-                        telegram_message_id=tg_msg_id,
-                        telegram_photo_message_id=tg_res.get("photoMessageId"),
-                        telegram_audio_message_id=tg_res.get("audioMessageId"),
-                        telegram_tracklist_target=tg_res.get("tracklistTarget"),
-                        telegram_message_url=tg_msg_url,
-                        tracks=details.tracks,
-                        cue_status=cue_status,
-                        published_at=utc_now_iso(),
-                    )
-                )
-                self.store.mark_tracklist_seen(
-                    tracklist_id=details.id,
-                    url=details.url,
-                    title=details.title,
-                    status="published",
-                )
-                if not has_audio or not has_tc:
-                    self.store.save_tracked_release(
-                        TrackedRelease(
-                            tracklist_id=details.id,
-                            url=details.url,
-                            title=details.title,
-                            performer=details.performer,
-                            artwork_url=eff_art,
-                            has_audio=has_audio,
-                            has_timecodes=has_tc,
-                            telegram_message_id=tg_res.get("audioMessageId")
-                            or tg_msg_id,
-                            telegram_audio_message_id=tg_res.get("audioMessageId"),
-                            telegram_tracklist_target=tg_res.get("tracklistTarget"),
-                            updated_at=utc_now_iso(),
-                        )
-                    )
-                else:
-                    self.store.remove_tracked_release(details.id)
-            return tg_msg_id, tg_msg_url
+            self._commit_published_record(
+                job=job,
+                details=details,
+                media=media,
+                eff_art=eff_art,
+                cue_status=cue_status,
+                publish_mode=job.publish_mode,
+                tg_res=tg_res,
+            )
+            return tg_res["messageId"], tg_res.get("messageUrl")
         finally:
             # Always clean up transcoded media and artwork, even if upload or DB commit fails.
-            for temp_f in (*audio_paths, media["cover_hq_path"], media["thumb_path"]):
-                if temp_f:
-                    Path(temp_f).unlink(missing_ok=True)
+            self._cleanup_temp_media(media)
 
     def _handle_job_rate_limit(
         self, job: PublishJob, origin_status: str, exc: RateLimitError
@@ -665,8 +651,6 @@ class JobRunner(JobIntakeMixin, TrackedReleasesMixin):
                 telegram_message_id=tg_msg_id,
                 telegram_message_url=tg_msg_url,
             )
-            from backend.core import record_publish_success
-
             record_publish_success()
             logger.info(
                 "Completed job %s (%s): %s%s",

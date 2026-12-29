@@ -16,7 +16,7 @@ from backend.modules.catalog import (
     assert_safe_tracklist_url,
     extract_tracklist_id,
 )
-from backend.modules.delivery import format_network_error
+from backend.modules.delivery import format_network_error, is_plexamp_configured
 from backend.storage import LocalStore
 
 from .helpers import build_last_added_chronological_batch
@@ -456,8 +456,6 @@ class JobIntakeMixin:
 
     def run_auto_poll_once(self, max_enqueue: int = 8) -> dict[str, Any]:
         """Local Worker 1 fallback: fetch homepage ``Last Added`` (no RSS mixing) and ingest."""
-        from backend.modules.delivery import is_plexamp_configured
-
         settings = self.store.get_settings()
         token, channel_id = self.store.get_telegram_credentials()
         if not is_plexamp_configured() and (not token or not channel_id):
