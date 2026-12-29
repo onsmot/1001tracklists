@@ -32,20 +32,18 @@ class CacheRepoEdgeTests(unittest.TestCase):
             try:
                 self.assertIsNone(store.get_telegram_forward(-1001, 999))
 
-                # resolve_telegram_forward returns immediately when found on 2nd poll
-                with (
-                    patch.object(
-                        store.cache_repo,
-                        "get_telegram_forward",
-                        side_effect=[None, (-100555, 77)],
-                    ),
-                    patch("backend.storage.cache_repo.time.sleep") as mock_sleep,
-                ):
-                    self.assertEqual(
-                        store.resolve_telegram_forward(-1001, 1, timeout_s=5.0),
-                        (-100555, 77),
-                    )
-                    mock_sleep.assert_called_once()
+                # resolve_telegram_forward wakes up immediately when save_telegram_forward fires
+                def _deliver_forward() -> None:
+                    threading.Event().wait(0.05)
+                    store.save_telegram_forward(-1001, 1, -100555, 77)
+
+                t = threading.Thread(target=_deliver_forward, daemon=True)
+                t.start()
+                self.assertEqual(
+                    store.resolve_telegram_forward(-1001, 1, timeout_s=5.0),
+                    (-100555, 77),
+                )
+                t.join(timeout=2.0)
 
                 # resolve_telegram_forward returns None when deadline expires
                 with (
@@ -58,7 +56,7 @@ class CacheRepoEdgeTests(unittest.TestCase):
                     ),
                 ):
                     self.assertIsNone(
-                        store.resolve_telegram_forward(-1001, 1, timeout_s=1.0)
+                        store.resolve_telegram_forward(-1001, 9999, timeout_s=1.0)
                     )
 
                 # Corrupt cue_points JSON falls back to empty tracks list

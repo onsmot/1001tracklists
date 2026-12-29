@@ -71,6 +71,7 @@ class SetCastServerState:
     telegram_cache_lock: threading.Lock = field(default_factory=threading.Lock)
     telegram_meta_cache: dict[str, Any] = field(default_factory=dict)
     telegram_meta_checked_at: float = 0.0
+    telegram_refresh_in_flight: bool = False
     setup_lock: threading.Lock = field(default_factory=threading.Lock)
 
     def effective_enrich_mode(self) -> str:
@@ -157,13 +158,32 @@ class SetCastServerState:
                 "channelId": channel_id,
             }
         now = time.time()
+        should_bg_refresh = False
+        stale_copy: dict[str, Any] | None = None
         with self.telegram_cache_lock:
-            if (
-                not force
-                and self.telegram_meta_cache
-                and (now - self.telegram_meta_checked_at) < 300
-            ):
-                return dict(self.telegram_meta_cache)
+            if not force and self.telegram_meta_cache:
+                if (now - self.telegram_meta_checked_at) < 300:
+                    return dict(self.telegram_meta_cache)
+                stale_copy = dict(self.telegram_meta_cache)
+                if not self.telegram_refresh_in_flight:
+                    self.telegram_refresh_in_flight = True
+                    should_bg_refresh = True
+        if stale_copy is not None:
+            if should_bg_refresh:
+                def _refresh_bg() -> None:
+                    try:
+                        self._fetch_telegram_status(token, channel_id, time.time())
+                    finally:
+                        with self.telegram_cache_lock:
+                            self.telegram_refresh_in_flight = False
+
+                threading.Thread(target=_refresh_bg, daemon=True).start()
+            return stale_copy
+        return self._fetch_telegram_status(token, channel_id, now)
+
+    def _fetch_telegram_status(
+        self, token: str, channel_id: str, now: float
+    ) -> dict[str, Any]:
         status: dict[str, Any] = {
             "configured": True,
             "fromEnv": bool(env_str("TELEGRAM_BOT_TOKEN")),

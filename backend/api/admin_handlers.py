@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import threading
 import time
 from typing import Any
 
@@ -10,6 +11,28 @@ from backend.core import hash_password
 from backend.modules.delivery import handle_telegram_update, telegram_request
 
 from .state import SetCastServerState
+
+
+_AUTH_FAIL_LOCK = threading.Lock()
+_AUTH_FAIL_TIMES: list[float] = []
+_AUTH_WINDOW_S = 30.0
+_AUTH_MAX_FAILS = 10
+
+
+def _check_auth_rate_limit() -> bool:
+    """Return ``True`` when login attempts should be rejected with HTTP 429."""
+    now = time.monotonic()
+    with _AUTH_FAIL_LOCK:
+        cutoff = now - _AUTH_WINDOW_S
+        while _AUTH_FAIL_TIMES and _AUTH_FAIL_TIMES[0] < cutoff:
+            _AUTH_FAIL_TIMES.pop(0)
+        return len(_AUTH_FAIL_TIMES) >= _AUTH_MAX_FAILS
+
+
+def _record_auth_failure() -> None:
+    now = time.monotonic()
+    with _AUTH_FAIL_LOCK:
+        _AUTH_FAIL_TIMES.append(now)
 
 
 def handle_auth_post(
@@ -38,8 +61,10 @@ def handle_auth_post(
 
     if not state.is_auth_configured():
         return 409, {"error": "Initial admin password setup is required."}
+    if _check_auth_rate_limit():
+        return 429, {"error": "Too many failed login attempts. Try again shortly."}
     if not state.verify_admin_password(str(payload.get("password") or "")):
-        time.sleep(0.35)
+        _record_auth_failure()
         return 401, {"error": "Invalid password"}
     token, exp = state.sessions.create()
     return 200, {"token": token, "expiresAt": exp, "mode": state.auth_mode()}

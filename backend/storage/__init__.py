@@ -50,6 +50,7 @@ _REPO_DELEGATES: dict[str, tuple[str, ...]] = {
         "get_next_runnable_job",
         "has_local_preferred_discovered_job",
         "has_eligible_discovered_job",
+        "find_active_job_by_tracklist",
         "lease_jobs_for_enrich",
         "release_enrich_lease",
         "mark_job_ready",
@@ -63,6 +64,8 @@ _REPO_DELEGATES: dict[str, tuple[str, ...]] = {
     ),
     "history_repo": (
         "load_history",
+        "list_history_ids",
+        "history_metrics_snapshot",
         "get_history_record",
         "has_history_record",
         "save_history_record",

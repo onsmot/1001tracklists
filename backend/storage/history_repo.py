@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 from typing import Any
 
-from backend.core import PublishedRecord, TrackedRelease, utc_now_iso
+from backend.core import PublishedRecord, TrackedRelease, parse_iso_timestamp, utc_now_iso
 
 from .base import BaseRepository
 
@@ -15,6 +16,85 @@ logger = logging.getLogger("storage.history")
 
 class HistoryRepository(BaseRepository):
     """Persists published posts, follow-up tracking entries, and seen deduplication."""
+
+    def __init__(self, ctx: Any) -> None:
+        super().__init__(ctx)
+        self._metrics_lock = threading.Lock()
+        self._metrics_cache: dict[str, Any] | None = None
+
+    def _invalidate_metrics_cache(self) -> None:
+        with self._metrics_lock:
+            self._metrics_cache = None
+
+    def list_history_ids(self) -> set[str]:
+        """Return all published ``tracklist_id`` values without decoding JSON payloads."""
+        rows = self.fetch_all("SELECT tracklist_id FROM history")
+        return {str(r["tracklist_id"]) for r in rows}
+
+    def history_metrics_snapshot(self) -> dict[str, Any]:
+        """Return cached aggregate metrics for Prometheus without decoding history on every scrape."""
+        with self._metrics_lock:
+            if self._metrics_cache is not None:
+                return dict(self._metrics_cache)
+
+        platform_counts: dict[str, int] = {}
+        cue_counts: dict[str, int] = {
+            "complete": 0,
+            "partial": 0,
+            "missing": 0,
+            "manual": 0,
+        }
+        total = 0
+        audio_bytes = 0
+        missing_audio = 0
+        missing_target = 0
+        max_pub_ts = 0.0
+
+        rows = self.fetch_all(
+            """
+            SELECT
+                published_at,
+                CAST(COALESCE(json_extract(data, '$.fileSizeBytes'), 0) AS INTEGER) AS file_size_bytes,
+                json_extract(data, '$.telegramAudioMessageId') AS tg_audio_id,
+                json_extract(data, '$.telegramTracklistTarget') AS tg_target,
+                COALESCE(json_extract(data, '$.trackCount'), 0) AS track_count,
+                CASE WHEN json_type(data, '$.tracks') = 'array' THEN json_array_length(data, '$.tracks') ELSE 0 END AS tracks_len,
+                json_extract(data, '$.sourcePlatform') AS source_platform,
+                json_extract(data, '$.cueStatus') AS cue_status
+            FROM history
+            """
+        )
+        for r in rows:
+            total += 1
+            fsize = max(0, int(r["file_size_bytes"] or 0))
+            has_audio = bool(fsize > 0 or r["tg_audio_id"])
+            if not has_audio:
+                missing_audio += 1
+            if (int(r["track_count"] or 0) or int(r["tracks_len"] or 0)) > 0 and not r["tg_target"]:
+                missing_target += 1
+            plat = str(r["source_platform"] or "").strip().lower() or "direct"
+            platform_counts[plat] = platform_counts.get(plat, 0) + 1
+            audio_bytes += fsize
+            raw_cue = str(r["cue_status"] or "").strip().lower()
+            cue_st = "missing" if (not raw_cue or raw_cue == "none") else raw_cue
+            cue_counts[cue_st] = cue_counts.get(cue_st, 0) + 1
+            if r["published_at"]:
+                ts = parse_iso_timestamp(str(r["published_at"]))
+                if ts > max_pub_ts:
+                    max_pub_ts = ts
+
+        snap: dict[str, Any] = {
+            "total": total,
+            "audio_bytes": audio_bytes,
+            "missing_audio": missing_audio,
+            "missing_target": missing_target,
+            "platform_counts": platform_counts,
+            "cue_counts": cue_counts,
+            "last_publish_ts": max_pub_ts,
+        }
+        with self._metrics_lock:
+            self._metrics_cache = snap
+        return dict(snap)
 
     def load_history(self) -> list[PublishedRecord]:
         """Return all published records ordered newest first."""
@@ -81,6 +161,7 @@ class HistoryRepository(BaseRepository):
                 pub_at,
             ),
         )
+        self._invalidate_metrics_cache()
 
     def update_history_record(
         self, tracklist_id: str, **patch: Any
@@ -109,6 +190,7 @@ class HistoryRepository(BaseRepository):
                 "DELETE FROM seen_tracklists WHERE tracklist_id = ?", (tracklist_id,)
             )
             self.ctx.commit_if_outer()
+        self._invalidate_metrics_cache()
 
     def clear_history(self) -> None:
         """Delete all history, tracked releases, and seen records."""
@@ -117,6 +199,7 @@ class HistoryRepository(BaseRepository):
             self.ctx.conn.execute("DELETE FROM tracked_releases")
             self.ctx.conn.execute("DELETE FROM seen_tracklists")
             self.ctx.commit_if_outer()
+        self._invalidate_metrics_cache()
 
     def is_tracklist_seen_or_handled(self, tracklist_id: str) -> bool:
         """Return ``True`` if a tracklist is already published or has a non-failed job."""

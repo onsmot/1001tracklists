@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
 from typing import Any
 
@@ -16,6 +17,11 @@ logger = logging.getLogger("store")
 
 class CacheRepository(BaseRepository):
     """Stores scraped tracklist details, discussion-group forward IDs, and manual cues."""
+
+    def __init__(self, ctx: Any) -> None:
+        super().__init__(ctx)
+        self._fwd_cond = threading.Condition()
+        self._last_fwd_prune_s = 0
 
     def save_telegram_forward(
         self,
@@ -44,10 +50,14 @@ class CacheRepository(BaseRepository):
                 """,
                 (key, int(discussion_chat_id), int(discussion_message_id), now_s),
             )
-            self.ctx.conn.execute(
-                "DELETE FROM telegram_forwards WHERE created_at < ?", (cutoff,)
-            )
+            if now_s - self._last_fwd_prune_s >= 3600:
+                self._last_fwd_prune_s = now_s
+                self.ctx.conn.execute(
+                    "DELETE FROM telegram_forwards WHERE created_at < ?", (cutoff,)
+                )
             self.ctx.commit_if_outer()
+        with self._fwd_cond:
+            self._fwd_cond.notify_all()
 
     def get_telegram_forward(
         self, channel_id: str | int, channel_message_id: int
@@ -102,9 +112,14 @@ class CacheRepository(BaseRepository):
             found = self.get_telegram_forward(channel_id, channel_message_id)
             if found is not None:
                 return found
-            if time.monotonic() >= deadline:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
                 return None
-            time.sleep(0.5)
+            with self._fwd_cond:
+                found = self.get_telegram_forward(channel_id, channel_message_id)
+                if found is not None:
+                    return found
+                self._fwd_cond.wait(timeout=min(remaining, 2.0))
 
     def get_cue_points(self, tracklist_id: str) -> dict[str, Any] | None:
         """Return saved manual/Mini App cue points for ``tracklist_id``."""

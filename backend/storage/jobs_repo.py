@@ -163,15 +163,39 @@ class JobsRepository(BaseRepository):
         )
         return _parse_job_row(row)
 
+    def find_active_job_by_tracklist(self, tracklist_id: str) -> PublishJob | None:
+        """Return the first unfinished job matching *tracklist_id* via ``idx_jobs_tracklist_id``."""
+        tid = (tracklist_id or "").strip()
+        if not tid:
+            return None
+        row = self.fetch_one(
+            """
+            SELECT data FROM jobs
+            WHERE tracklist_id = ? AND status NOT IN ('completed', 'failed')
+            LIMIT 1
+            """,
+            (tid,),
+        )
+        return _parse_job_row(row)
+
     def has_local_preferred_discovered_job(self) -> bool:
         """Return ``True`` when at least one discovered job was handed off to the local VPS enricher."""
-        return bool(
-            self._query_enrich_candidates(
-                utc_now_iso(),
-                prefer_local_only=True,
-                limit=30,
+        now_iso = utc_now_iso()
+        row = self.fetch_one(
+            """
+            SELECT 1 FROM jobs j
+            LEFT JOIN tracklist_cache c ON c.tracklist_id = j.tracklist_id
+            WHERE (
+                (j.status = 'discovered' AND (j.next_retry_at IS NULL OR j.next_retry_at <= ?))
+                OR (j.status = 'scraping' AND (j.lease_until IS NULL OR j.lease_until <= ?))
             )
+              AND c.tracklist_id IS NULL
+              AND json_extract(j.data, '$.enrichPreferLocal') = 1
+            LIMIT 1
+            """,
+            (now_iso, now_iso),
         )
+        return row is not None
 
     def has_eligible_discovered_job(
         self,
@@ -181,14 +205,35 @@ class JobsRepository(BaseRepository):
         max_ahead: int | None = None,
     ) -> bool:
         """Return ``True`` if at least one job would currently be leased by ``lease_jobs_for_enrich``."""
-        return bool(
-            self._query_enrich_candidates(
-                utc_now_iso(),
-                include_local_preferred=include_local_preferred,
-                prefer_local_only=prefer_local_only,
-                max_ahead=max_ahead,
+        now_iso = utc_now_iso()
+        head_window_ids = self._head_window_ids(max_ahead)
+        if head_window_ids is not None and not head_window_ids:
+            return False
+        where_extra = ""
+        params: list[object] = [now_iso, now_iso]
+        if prefer_local_only:
+            where_extra += " AND json_extract(j.data, '$.enrichPreferLocal') = 1"
+        elif not include_local_preferred:
+            where_extra += " AND COALESCE(json_extract(j.data, '$.enrichPreferLocal'), 0) != 1"
+        if head_window_ids is not None:
+            ph = ",".join("?" for _ in head_window_ids)
+            where_extra += f" AND j.id IN ({ph})"
+            params.extend(head_window_ids)
+        row = self.fetch_one(
+            f"""
+            SELECT 1 FROM jobs j
+            LEFT JOIN tracklist_cache c ON c.tracklist_id = j.tracklist_id
+            WHERE (
+                (j.status = 'discovered' AND (j.next_retry_at IS NULL OR j.next_retry_at <= ?))
+                OR (j.status = 'scraping' AND (j.lease_until IS NULL OR j.lease_until <= ?))
             )
+              AND c.tracklist_id IS NULL
+              {where_extra}
+            LIMIT 1
+            """,
+            tuple(params),
         )
+        return row is not None
 
     def lease_jobs_for_enrich(
         self,
@@ -263,24 +308,26 @@ class JobsRepository(BaseRepository):
         error: str | None = None,
         retry_after_seconds: int = 0,
         increment_retry: bool = False,
+        *,
+        job: PublishJob | None = None,
     ) -> PublishJob | None:
         """Return a leased ``scraping`` job back to ``discovered`` without changing order."""
-        job = self.get_job(job_id)
-        if not job:
+        target = job if job is not None else self.get_job(job_id)
+        if not target:
             return None
-        job.status = "discovered"
-        job.lease_until = None
-        job.progress_text = progress_text
+        target.status = "discovered"
+        target.lease_until = None
+        target.progress_text = progress_text
         if error is not None:
-            job.error = error
+            target.error = error
         if increment_retry:
-            job.retry_count = int(job.retry_count or 0) + 1
-        job.next_retry_at = (
+            target.retry_count = int(target.retry_count or 0) + 1
+        target.next_retry_at = (
             iso_after_seconds(retry_after_seconds) if retry_after_seconds > 0 else None
         )
-        job.updated_at = utc_now_iso()
-        self.save_job(job)
-        return job
+        target.updated_at = utc_now_iso()
+        self.save_job(target)
+        return target
 
     def mark_job_ready(
         self,
@@ -291,28 +338,29 @@ class JobsRepository(BaseRepository):
         artwork_url: str = "",
         track_count: int = 0,
         progress_text: str = "Готов к загрузке (детали и ссылки собраны)",
+        job: PublishJob | None = None,
     ) -> PublishJob | None:
         """Transition a job to ``ready`` after details have been saved in ``tracklist_cache``."""
-        job = self.get_job(job_id)
-        if not job:
+        target = job if job is not None else self.get_job(job_id)
+        if not target:
             return None
-        job.status = "ready"
-        job.lease_until = None
-        job.next_retry_at = None
-        job.error = None
-        job.enrich_rate_limit_hits = 0
-        job.enrich_prefer_local = False
+        target.status = "ready"
+        target.lease_until = None
+        target.next_retry_at = None
+        target.error = None
+        target.enrich_rate_limit_hits = 0
+        target.enrich_prefer_local = False
         if title:
-            job.title = title
+            target.title = title
         if performer:
-            job.performer = performer
+            target.performer = performer
         if artwork_url:
-            job.artwork_url = artwork_url
-        job.track_count = int(track_count or 0)
-        job.progress_text = progress_text
-        job.updated_at = utc_now_iso()
-        self.save_job(job)
-        return job
+            target.artwork_url = artwork_url
+        target.track_count = int(track_count or 0)
+        target.progress_text = progress_text
+        target.updated_at = utc_now_iso()
+        self.save_job(target)
+        return target
 
     def queue_stats(self) -> dict[str, int]:
         """Return counts of pipeline stages for API and UI summaries."""

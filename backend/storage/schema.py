@@ -68,6 +68,7 @@ CREATE TABLE IF NOT EXISTS telegram_forwards (
   discussion_message_id INTEGER NOT NULL,
   created_at INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_telegram_forwards_created_at ON telegram_forwards(created_at);
 
 CREATE TABLE IF NOT EXISTS cue_points (
   tracklist_id TEXT PRIMARY KEY,

@@ -135,6 +135,7 @@ def _read_process_memory_bytes() -> tuple[int, int]:
 
 
 _EXPENSIVE_CACHE_TTL_S = 15.0
+_EXPENSIVE_CACHE_LOCK = threading.Lock()
 _CACHE_LOCK_TS = 0.0
 _CACHED_RSS: tuple[int, int] = (0, 0)
 _CACHED_DOWNLOADS_BYTES = 0
@@ -189,29 +190,29 @@ def _measure_storage_bytes(
 
 def _read_cached_rss_and_downloads(data_dir: Path) -> tuple[tuple[int, int], int]:
     global _CACHE_LOCK_TS, _CACHED_RSS, _CACHED_DOWNLOADS_BYTES, _CACHED_DOWNLOADS_DIR
-    now = time.monotonic()
     dir_key = str(data_dir)
-    if (
-        _CACHE_LOCK_TS > 0
-        and _CACHED_DOWNLOADS_DIR == dir_key
-        and (now - _CACHE_LOCK_TS) < _EXPENSIVE_CACHE_TTL_S
-    ):
-        return _CACHED_RSS, _CACHED_DOWNLOADS_BYTES
-    rss = _read_process_memory_bytes()
-    dl_bytes = _dir_size_bytes(data_dir / "downloads")
-    _CACHED_RSS = rss
-    _CACHED_DOWNLOADS_BYTES = dl_bytes
-    _CACHED_DOWNLOADS_DIR = dir_key
-    _CACHE_LOCK_TS = now
-    return rss, dl_bytes
+    with _EXPENSIVE_CACHE_LOCK:
+        now = time.monotonic()
+        if (
+            _CACHE_LOCK_TS > 0
+            and _CACHED_DOWNLOADS_DIR == dir_key
+            and (now - _CACHE_LOCK_TS) < _EXPENSIVE_CACHE_TTL_S
+        ):
+            return _CACHED_RSS, _CACHED_DOWNLOADS_BYTES
+        rss = _read_process_memory_bytes()
+        dl_bytes = _dir_size_bytes(data_dir / "downloads")
+        _CACHED_RSS = rss
+        _CACHED_DOWNLOADS_BYTES = dl_bytes
+        _CACHED_DOWNLOADS_DIR = dir_key
+        _CACHE_LOCK_TS = now
+        return rss, dl_bytes
 
 
-def _read_db_health_snapshot(state: _MetricsState) -> tuple[float, float, float]:
-    """Return ``(forwards_last_seen_ts, job_head_age_s, last_publish_db_ts)``."""
+def _read_db_health_snapshot(state: _MetricsState) -> tuple[float, float]:
+    """Return ``(forwards_last_seen_ts, job_head_age_s)``."""
     now_s = time.time()
     forwards_last_seen = 0.0
     job_head_age_s = 0.0
-    last_publish_db_ts = 0.0
     try:
         row = state.store.fetch_one(
             "SELECT MAX(created_at) AS max_ts FROM telegram_forwards"
@@ -236,22 +237,55 @@ def _read_db_health_snapshot(state: _MetricsState) -> tuple[float, float, float]
     except Exception as exc:
         logger.warning("Failed to query jobs head age metric: %s", exc)
         job_head_age_s = 0.0
-    try:
-        row = state.store.fetch_one(
-            "SELECT MAX(published_at) AS max_pub FROM history"
-        )
-        if row and row["max_pub"]:
-            last_publish_db_ts = parse_iso_timestamp(str(row["max_pub"]))
-    except Exception as exc:
-        logger.warning("Failed to query history last publish metric: %s", exc)
-        last_publish_db_ts = 0.0
-    return forwards_last_seen, job_head_age_s, last_publish_db_ts
+    return forwards_last_seen, job_head_age_s
+
+
+def _compute_history_metrics(store: Any) -> dict[str, Any]:
+    if hasattr(store, "history_metrics_snapshot"):
+        return store.history_metrics_snapshot()
+    history = store.load_history()
+    platform_counts: dict[str, int] = {}
+    cue_counts: dict[str, int] = {
+        "complete": 0,
+        "partial": 0,
+        "missing": 0,
+        "manual": 0,
+    }
+    audio_bytes = 0
+    missing_audio = 0
+    missing_target = 0
+    max_pub_ts = 0.0
+    for rec in history:
+        has_audio = bool(rec.file_size_bytes > 0 or rec.telegram_audio_message_id)
+        if not has_audio:
+            missing_audio += 1
+        if (rec.track_count or len(rec.tracks or [])) > 0 and not rec.telegram_tracklist_target:
+            missing_target += 1
+        plat = (rec.source_platform or "direct").strip().lower() or "direct"
+        platform_counts[plat] = platform_counts.get(plat, 0) + 1
+        audio_bytes += max(0, int(rec.file_size_bytes or 0))
+        raw_cue = (rec.cue_status or "").strip().lower()
+        cue_st = "missing" if (not raw_cue or raw_cue == "none") else raw_cue
+        cue_counts[cue_st] = cue_counts.get(cue_st, 0) + 1
+        if rec.published_at:
+            ts = parse_iso_timestamp(str(rec.published_at))
+            if ts > max_pub_ts:
+                max_pub_ts = ts
+    return {
+        "total": len(history),
+        "audio_bytes": audio_bytes,
+        "missing_audio": missing_audio,
+        "missing_target": missing_target,
+        "platform_counts": platform_counts,
+        "cue_counts": cue_counts,
+        "last_publish_ts": max_pub_ts,
+    }
 
 
 def render_prometheus_metrics(state: _MetricsState) -> str:
     """Render live SetCast queue, Telegram, audio, storage, process, and scraper metrics."""
     qstats = state.store.queue_stats()
-    history = state.store.load_history()
+    hist_snap = _compute_history_metrics(state.store)
     tracked = state.store.get_tracked_releases()
     gha_cd = state.store.get_enrich_cooldown_remaining_seconds(source="gha")
     local_cd = state.store.get_enrich_cooldown_remaining_seconds(source="local")
@@ -270,9 +304,7 @@ def render_prometheus_metrics(state: _MetricsState) -> str:
         cached_downloads_bytes=dl_bytes,
     )
     scraper_snap = state.scraper.metrics_snapshot()
-    forwards_last_seen, job_head_age_s, last_publish_db_ts = _read_db_health_snapshot(
-        state
-    )
+    forwards_last_seen, job_head_age_s = _read_db_health_snapshot(state)
 
     snap = telemetry_snapshot()
     tg_requests = snap["telegram_requests"]
@@ -286,32 +318,14 @@ def render_prometheus_metrics(state: _MetricsState) -> str:
     tracked_checks = snap["tracked_checks"]
     http_requests = snap["http_requests"]
     alerts_failed = snap["alerts_delivery_failed"]
-    last_publish_ts = max(snap["last_publish_ts"], last_publish_db_ts)
+    last_publish_ts = max(snap["last_publish_ts"], float(hist_snap["last_publish_ts"]))
 
-    platform_counts: dict[str, int] = {}
-    cue_counts: dict[str, int] = {
-        "complete": 0,
-        "partial": 0,
-        "missing": 0,
-        "manual": 0,
-    }
-    history_audio_bytes = 0
-    history_missing_audio = 0
-    history_missing_target = 0
-
-    for rec in history:
-        has_audio = bool(rec.file_size_bytes > 0 or rec.telegram_audio_message_id)
-        if not has_audio:
-            history_missing_audio += 1
-        if (rec.track_count or len(rec.tracks or [])) > 0 and not rec.telegram_tracklist_target:
-            history_missing_target += 1
-        plat = (
-            rec.source_platform or ("none" if not has_audio else "direct")
-        ).strip().lower() or "direct"
-        platform_counts[plat] = platform_counts.get(plat, 0) + 1
-        history_audio_bytes += max(0, int(rec.file_size_bytes or 0))
-        cue_st = (rec.cue_status or "missing").strip().lower()
-        cue_counts[cue_st] = cue_counts.get(cue_st, 0) + 1
+    history_total = int(hist_snap["total"])
+    platform_counts: dict[str, int] = hist_snap["platform_counts"]
+    cue_counts: dict[str, int] = hist_snap["cue_counts"]
+    history_audio_bytes = int(hist_snap["audio_bytes"])
+    history_missing_audio = int(hist_snap["missing_audio"])
+    history_missing_target = int(hist_snap["missing_target"])
 
     tracked_missing_audio = sum(1 for r in tracked if not r.has_audio)
     tracked_missing_timecodes = sum(1 for r in tracked if not r.has_timecodes)
@@ -363,7 +377,7 @@ def render_prometheus_metrics(state: _MetricsState) -> str:
         f"setcast_last_publish_timestamp_seconds {last_publish_ts:.0f}",
         "# HELP setcast_history_total Total published records stored in history.",
         "# TYPE setcast_history_total gauge",
-        f"setcast_history_total {len(history)}",
+        f"setcast_history_total {history_total}",
         "# HELP setcast_history_audio_bytes_total Total size of audio files across published history in bytes.",
         "# TYPE setcast_history_audio_bytes_total gauge",
         f"setcast_history_audio_bytes_total {history_audio_bytes}",
