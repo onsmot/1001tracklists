@@ -14,7 +14,7 @@ except ImportError:  # pragma: no cover
 
 from backend.core import GENRE_OPTIONS, TracklistSummary
 
-from .url_utils import clean_text, normalize_artwork_url
+from .url_utils import clean_text, extract_tracklist_id, normalize_artwork_url
 
 logger = logging.getLogger("catalog.parser")
 
@@ -71,11 +71,9 @@ def parse_listing_html(html: str) -> list[TracklistSummary]:
         if not href or not title or "/tracklist/" not in href:
             continue
 
-        m_id = re.search(r"/tracklist/([a-z0-9]+)/", href, re.I)
+        parsed_id = extract_tracklist_id(href)
         parts = href.split("/")
-        safe_id = (
-            m_id.group(1) if m_id else (parts[2] if len(parts) > 2 else str(item_id))
-        )
+        safe_id = parsed_id or (parts[2] if len(parts) > 2 else str(item_id))
         if not safe_id or safe_id in seen_ids:
             continue
         seen_ids.add(safe_id)
@@ -179,8 +177,7 @@ def parse_rss_tracklists_xml(xml_text: str) -> list[TracklistSummary]:
         if not raw_title or not link or "/tracklist/" not in link:
             continue
 
-        m_id = re.search(r"/tracklist/([a-z0-9]+)/", link, re.I)
-        safe_id = m_id.group(1) if m_id else ""
+        safe_id = extract_tracklist_id(link)
         if not safe_id or safe_id in seen_ids:
             continue
         seen_ids.add(safe_id)

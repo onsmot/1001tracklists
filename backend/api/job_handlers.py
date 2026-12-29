@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import logging
-import re
 import threading
 from typing import Any
 
 from backend.core import TracklistSummary, parse_bool, utc_now_iso
 from backend.modules.audio import search_audio_candidates, validate_external_media_url
-from backend.modules.catalog import assert_safe_tracklist_url, matches_genre_filter
+from backend.modules.catalog import (
+    assert_safe_tracklist_url,
+    extract_tracklist_id,
+    matches_genre_filter,
+)
 
 from .internal_handlers import _sanitize_details_payload
 from .state import SetCastServerState
@@ -43,7 +46,7 @@ def handle_get_tracklists(
             if isinstance(it, dict)
         ]
 
-    published_ids = {r.tracklist_id for r in state.store.load_history()}
+    published_ids = state.store.list_history_ids()
     filtered: list[dict[str, Any]] = []
     for it in raw_items:
         if genre and not matches_genre_filter(it, genre):
@@ -70,8 +73,7 @@ def handle_inspect(
     force_refresh = bool(body.get("forceRefresh", False))
     try:
         safe_url = assert_safe_tracklist_url(raw_url)
-        tid_m = re.search(r"/tracklist/([a-z0-9]+)/", safe_url, re.I)
-        tid = tid_m.group(1) if tid_m else ""
+        tid = extract_tracklist_id(safe_url)
         cached = (
             None
             if force_refresh or not tid
@@ -118,8 +120,7 @@ def handle_enqueue_job(
             validate_external_media_url(custom_audio)
         raw_url = str(body.get("tracklistUrl") or "").strip()
         raw_tid = str(body.get("tracklistId") or "").strip()
-        m_tid = re.search(r"/tracklist/([a-z0-9]+)/", raw_url, re.I)
-        cid = raw_tid or (m_tid.group(1) if m_tid else "")
+        cid = raw_tid or extract_tracklist_id(raw_url)
         has_cache = bool(
             cid and state.store.get_cached_tracklist_details(cid) is not None
         )

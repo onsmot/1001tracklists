@@ -7,6 +7,10 @@ import os
 _TRUE_VALUES = frozenset(("1", "true", "yes", "on"))
 _FALSE_VALUES = frozenset(("0", "false", "no", "off"))
 
+MTPROTO_SAFE_LIMIT_BYTES = 1950 * 1024 * 1024
+BOT_API_SAFE_LIMIT_BYTES = 48 * 1024 * 1024
+BOT_API_TRANSCODE_BUDGET_BYTES = 47 * 1024 * 1024
+
 
 def parse_bool(raw: object, default: bool = False) -> bool:
     """Parse a flexible string/boolean flag (``1/true/yes/on`` vs ``0/false/no/off``).

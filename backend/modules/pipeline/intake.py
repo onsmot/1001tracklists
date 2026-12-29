@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import os
-import re
 import time
 from typing import Any
 
@@ -15,6 +14,7 @@ from backend.modules.catalog import (
     RateLimitError,
     ScraperClient,
     assert_safe_tracklist_url,
+    extract_tracklist_id,
 )
 from backend.modules.delivery import format_network_error
 from backend.storage import LocalStore
@@ -88,6 +88,7 @@ class JobIntakeMixin:
         queue_order: int | None = None,
         max_retries: int = 2,
         initial_status: str = "queued",
+        track_count: int = 0,
     ) -> PublishJob:
         safe_url = assert_safe_tracklist_url(tracklist_url)
         validated_custom = (
@@ -98,18 +99,12 @@ class JobIntakeMixin:
         clean_custom_art = custom_artwork_url.strip() or None
         settings = self.store.get_settings()
 
-        m_id = re.search(r"/tracklist/([a-z0-9]+)/", safe_url, re.I) or re.match(
-            r"^https?://1001\.tl/([a-z0-9]+)", safe_url, re.I
-        )
-        canonical_id = tracklist_id or (m_id.group(1) if m_id else "")
+        canonical_id = tracklist_id or extract_tracklist_id(safe_url)
 
         if canonical_id:
-            for j in self.store.load_jobs(200):
-                if j.tracklist_id == canonical_id and j.status not in (
-                    "completed",
-                    "failed",
-                ):
-                    return j
+            existing_active = self.store.find_active_job_by_tracklist(canonical_id)
+            if existing_active is not None:
+                return existing_active
 
         job_id = f"job_{int(time.time() * 1000)}_{os.urandom(3).hex()}"
         tl_id = canonical_id or job_id
@@ -144,7 +139,7 @@ class JobIntakeMixin:
             custom_artwork_url=clean_custom_art,
             status=resolved_status,
             progress_text=progress_msg,
-            track_count=0,
+            track_count=max(0, int(track_count)),
             queue_order=order_val,
             batch_id=batch_id,
             retry_count=0,
@@ -201,8 +196,11 @@ class JobIntakeMixin:
             job = self.enqueue_publish_job(
                 tracklist_id=item.id,
                 tracklist_url=item.url,
-                title=item.title,
-                artwork_url=item.artwork_url,
+                title=cached.title if cached is not None else item.title,
+                performer=cached.performer if cached is not None else "",
+                artwork_url=(cached.artwork_url or item.artwork_url)
+                if cached is not None
+                else item.artwork_url,
                 audio_format=settings.audio_format,
                 publish_mode=settings.publish_mode,
                 send_to_telegram=True,
@@ -210,15 +208,8 @@ class JobIntakeMixin:
                 batch_id=batch_id,
                 queue_order=base_order + idx,
                 initial_status=init_status,
+                track_count=len(cached.tracks) if cached is not None else 0,
             )
-            if cached is not None:
-                self.store.mark_job_ready(
-                    job.id,
-                    title=cached.title,
-                    performer=cached.performer,
-                    artwork_url=cached.artwork_url or item.artwork_url,
-                    track_count=len(cached.tracks),
-                )
             enqueued_ids.append(job.id)
 
         if deduped:
@@ -279,6 +270,7 @@ class JobIntakeMixin:
                 artwork_url=eff_art,
                 track_count=len(details.tracks),
                 progress_text=note,
+                job=job,
             )
             logger.info(
                 "Enrich ready job=%s tracklist=%s source=%s tracks=%d media=%d",
@@ -302,6 +294,7 @@ class JobIntakeMixin:
                 error=None,
                 retry_after_seconds=0,
                 increment_retry=False,
+                job=job,
             )
         if rate_limited:
             wait_s = max(60, int(cooldown_seconds))
@@ -373,6 +366,7 @@ class JobIntakeMixin:
                 error=error or "Ошибка парсинга страницы",
                 retry_after_seconds=backoff_s,
                 increment_retry=True,
+                job=job,
             )
         err_msg = error or "Не удалось спарсить страницу треклиста"
         updated = self._update_job(

@@ -79,6 +79,19 @@ def assert_safe_tracklist_url(raw_url: str) -> str:
     return urllib.parse.urlunsplit(parsed)
 
 
+_TRACKLIST_ID_RE = re.compile(r"/tracklist/([a-z0-9]+)/", re.I)
+_SHORT_TRACKLIST_ID_RE = re.compile(r"^https?://1001\.tl/([a-z0-9]+)", re.I)
+
+
+def extract_tracklist_id(raw_url: str) -> str:
+    """Extract the canonical tracklist ID from a 1001Tracklists or 1001.tl URL."""
+    url = (raw_url or "").strip()
+    if not url:
+        return ""
+    match = _TRACKLIST_ID_RE.search(url) or _SHORT_TRACKLIST_ID_RE.match(url)
+    return match.group(1) if match else ""
+
+
 def split_performer_and_title(full_title: str) -> tuple[str, str]:
     """Split a release title like ``"Artist - Show Name 2026-01-01"``.
 

@@ -16,6 +16,7 @@ from .mixcloud import normalize_mixcloud_url
 from .url_utils import (
     assert_safe_tracklist_url,
     clean_text,
+    extract_tracklist_id,
     is_anti_bot_response,
     normalize_artwork_url,
     split_performer_and_title,
@@ -314,11 +315,9 @@ def parse_tracklist_details_html(html: str, source_url: str) -> TracklistDetails
             "Вставленный HTML не содержит страницу треклиста (или содержит страницу проверки)."
         )
 
-    m_id = re.search(r"/tracklist/([a-z0-9]+)/", resolved_url, re.I)
     tl_id = (
-        m_id.group(1)
-        if m_id
-        else base64.urlsafe_b64encode(resolved_url.encode("utf-8"))
+        extract_tracklist_id(resolved_url)
+        or base64.urlsafe_b64encode(resolved_url.encode("utf-8"))
         .decode("ascii")
         .rstrip("=")[:12]
     )

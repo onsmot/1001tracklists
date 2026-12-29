@@ -14,7 +14,11 @@ from typing import Any
 
 from backend.core import MediaSource, TracklistDetails, TracklistSummary
 from backend.modules.audio import validate_external_media_url
-from backend.modules.catalog import assert_safe_tracklist_url, sanitize_tracklist_cues
+from backend.modules.catalog import (
+    assert_safe_tracklist_url,
+    extract_tracklist_id,
+    sanitize_tracklist_cues,
+)
 
 from .state import SetCastServerState, parse_tracks_from_payload
 
@@ -26,6 +30,15 @@ _MAX_TRACKS = 300
 _SAFE_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{2,80}$")
 
 
+def _parse_cooldown_seconds(state: SetCastServerState, body: dict[str, Any]) -> int:
+    default_cd = state.store.get_settings().enrich_rate_limit_cooldown_minutes * 60
+    try:
+        cooldown_s = int(body.get("cooldownSeconds") or default_cd)
+    except (TypeError, ValueError):
+        cooldown_s = default_cd
+    return max(60, min(7200, cooldown_s))
+
+
 def _sanitize_summary_item(raw: Any) -> TracklistSummary | None:
     if not isinstance(raw, dict):
         return None
@@ -35,8 +48,7 @@ def _sanitize_summary_item(raw: Any) -> TracklistSummary | None:
     safe_url = assert_safe_tracklist_url(raw_url)
     tid = str(raw.get("id") or "").strip()
     if not tid:
-        m = re.search(r"/tracklist/([a-z0-9]+)/", safe_url, re.I)
-        tid = m.group(1) if m else ""
+        tid = extract_tracklist_id(safe_url)
     if not tid or not _SAFE_ID_RE.match(tid):
         return None
     item = TracklistSummary.from_dict({**raw, "id": tid, "url": safe_url})
@@ -318,11 +330,7 @@ def handle_internal_enrich_result(
         }
 
     if rate_limited:
-        default_cd = state.store.get_settings().enrich_rate_limit_cooldown_minutes * 60
-        try:
-            cooldown_s = int(body.get("cooldownSeconds") or default_cd)
-        except (TypeError, ValueError):
-            cooldown_s = default_cd
+        cooldown_s = _parse_cooldown_seconds(state, body)
         eff_mode = state.effective_enrich_mode()
         # In hybrid mode, hand off to the local VPS after the first GHA block;
         # in external mode, retry on GHA up to 3 times before giving up.
@@ -330,7 +338,7 @@ def handle_internal_enrich_result(
             job_id,
             rate_limited=True,
             error=error_text,
-            cooldown_seconds=max(60, min(7200, cooldown_s)),
+            cooldown_seconds=cooldown_s,
             source="gha",
             set_global_cooldown=set_global_cd,
             allow_local_handoff=(eff_mode == "hybrid"),
@@ -409,15 +417,8 @@ def handle_internal_tracked_result(
 
     if bool(body.get("rateLimited", False)):
         if bool(body.get("setGlobalCooldown", False)):
-            default_cd = (
-                state.store.get_settings().enrich_rate_limit_cooldown_minutes * 60
-            )
-            try:
-                cooldown_s = int(body.get("cooldownSeconds") or default_cd)
-            except (TypeError, ValueError):
-                cooldown_s = default_cd
             state.store.set_enrich_cooldown(
-                max(60, min(7200, cooldown_s)),
+                _parse_cooldown_seconds(state, body),
                 reason=str(body.get("error") or f"tracked {tid} anti-bot"),
                 source="gha",
             )

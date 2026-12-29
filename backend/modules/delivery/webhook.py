@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from collections.abc import Callable
 
 from backend.core import inc_telegram_forward_saved
+from backend.modules.catalog import extract_tracklist_id
 
 from .bot_api import notify_telegram_chat
 from .formatting import escape_html
@@ -223,10 +224,9 @@ def _dispatch_publish_command(
         return
     try:
         raw_url = m_url.group(0)
-        m_tid = re.search(r"/tracklist/([a-z0-9]+)/", raw_url, re.I)
+        tid = extract_tracklist_id(raw_url)
         has_cache = bool(
-            m_tid
-            and runner.store.get_cached_tracklist_details(m_tid.group(1)) is not None
+            tid and runner.store.get_cached_tracklist_details(tid) is not None
         )
         job = runner.enqueue_publish_job(
             tracklist_url=raw_url,

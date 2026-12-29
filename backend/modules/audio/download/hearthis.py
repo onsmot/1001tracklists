@@ -267,7 +267,7 @@ def download_direct_audio_stream(
                 fh.write(chunk)
                 received += len(chunk)
                 now = time.monotonic()
-                if on_stage and now - last_report > 0.7:
+                if on_stage and now - last_report > 2.5:
                     last_report = now
                     mb = received / (1024 * 1024)
                     if total_bytes > 0:

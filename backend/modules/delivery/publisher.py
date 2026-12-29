@@ -192,8 +192,9 @@ def _send_single_audio(
 
     if file_size > BOT_API_SAFE_LIMIT_BYTES:
         if not mtproto or not mtproto.get("api_id") or not mtproto.get("api_hash"):
+            bot_limit_mb = BOT_API_SAFE_LIMIT_BYTES // (1024 * 1024)
             raise RuntimeError(
-                f"Размер аудио ({size_mb:.1f} МБ) превышает лимит Bot API (50 МБ). "
+                f"Размер аудио ({size_mb:.1f} МБ) превышает безопасный лимит Bot API ({bot_limit_mb} МБ, максимум Telegram 50 МБ). "
                 "Укажите TELEGRAM_API_ID и TELEGRAM_API_HASH для загрузки через MTProto до 2 ГБ."
             )
         if on_progress:
@@ -205,7 +206,7 @@ def _send_single_audio(
 
         def _mt_progress(uploaded: int, total: int) -> None:
             now = time.monotonic()
-            if uploaded < total and now - last_report[0] < 0.7:
+            if uploaded < total and now - last_report[0] < 2.5:
                 return
             last_report[0] = now
             if on_progress:

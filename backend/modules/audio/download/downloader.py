@@ -11,7 +11,12 @@ from pathlib import Path
 from typing import Any
 from collections.abc import Callable
 
-from backend.core import MediaSource, env_str
+from backend.core import (
+    BOT_API_TRANSCODE_BUDGET_BYTES,
+    MTPROTO_SAFE_LIMIT_BYTES,
+    MediaSource,
+    env_str,
+)
 
 from .bbc import (
     download_bbc_stream_fallback,
@@ -307,7 +312,7 @@ def _run_yt_dlp_strategies(
                 )
                 if m and on_stage:
                     now = time.monotonic()
-                    if now - last_pct_report[0] > 0.7:
+                    if now - last_pct_report[0] > 2.5:
                         last_pct_report[0] = now
                         speed = f" · {m.group(3)}" if m.group(3) else ""
                         on_stage(
@@ -714,7 +719,9 @@ def _transcode_audio(
         raw_mb = raw_size / (1024 * 1024)
         # Leave headroom below Telegram's hard upload limits (2 GB MTProto, 50 MB Bot API).
         target_max_bytes = (
-            1950 * 1024 * 1024 if allow_large_mtproto else 47 * 1024 * 1024
+            MTPROTO_SAFE_LIMIT_BYTES
+            if allow_large_mtproto
+            else BOT_API_TRANSCODE_BUDGET_BYTES
         )
         transport_label = (
             "MTProto (<=1.95 GB)" if allow_large_mtproto else "Bot API (<=47 MB)"
@@ -760,7 +767,7 @@ def _transcode_audio(
             m = re.match(r"^out_time_us=(\d+)", line)
             if m and duration_seconds > 0 and on_stage:
                 now = time.monotonic()
-                if now - last_ff_report[0] > 0.7:
+                if now - last_ff_report[0] > 2.5:
                     last_ff_report[0] = now
                     sec = int(m.group(1)) / 1_000_000
                     pct = min(99, max(0, round((sec / duration_seconds) * 100)))

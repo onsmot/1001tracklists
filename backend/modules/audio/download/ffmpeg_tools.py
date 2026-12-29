@@ -12,7 +12,11 @@ import urllib.request
 from pathlib import Path
 from collections.abc import Callable
 
-from backend.core import redact_secrets
+from backend.core import (
+    BOT_API_TRANSCODE_BUDGET_BYTES,
+    MTPROTO_SAFE_LIMIT_BYTES,
+    redact_secrets,
+)
 
 from .security import is_safe_http_url, resolve_safe_download_path
 
@@ -241,7 +245,11 @@ def select_bitrate_kbps(duration_seconds: int, allow_large_mtproto: bool) -> int
     Returns:
         Target bitrate in kbps (minimum ``24``).
     """
-    target_max_bytes = 1950 * 1024 * 1024 if allow_large_mtproto else 47 * 1024 * 1024
+    target_max_bytes = (
+        MTPROTO_SAFE_LIMIT_BYTES
+        if allow_large_mtproto
+        else BOT_API_TRANSCODE_BUDGET_BYTES
+    )
     dur = max(1, duration_seconds)
     max_safe_kbps = math.floor((target_max_bytes * 8) / (dur * 1000))
     ladder = (

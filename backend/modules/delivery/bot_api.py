@@ -15,13 +15,12 @@ try:
 except ImportError:  # pragma: no cover
     httpx = None  # type: ignore
 
-from backend.core import inc_telegram_request
+from backend.core import BOT_API_SAFE_LIMIT_BYTES, inc_telegram_request
 
 from .formatting import format_network_error
 
 logger = logging.getLogger("telegram")
 
-BOT_API_SAFE_LIMIT_BYTES = 48 * 1024 * 1024
 _RETRYABLE_NET_ERRORS: tuple[type[BaseException], ...] = (
     ConnectionError,
     TimeoutError,
